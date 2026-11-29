@@ -912,6 +912,36 @@ void                                jo_3d_set_mesh_polygon_light(jo_3d_mesh * co
  */
 void                                jo_3d_set_mesh_light(jo_3d_mesh * const mesh, const bool enabled);
 
+#ifdef JO_COMPILE_WITH_3D_SMOOTH_LIGHT_SUPPORT
+
+/** @brief Light a mesh at its vertices: the light of the engine (jo_3d_light()) on each vertex (the mean of the normals of
+ *  its lit polygons), blended over each polygon by the gouraud shading of the VDP1 (a round shape without the steps of a
+ *  level per polygon). Needs JO_COMPILE_WITH_3D_SMOOTH_LIGHT_MODULE = 1 in the makefile
+ *  @param mesh Mesh (its lit polygons: JO_3D_USE_LIGHT, the material option jo_light 1)
+ *  @param enabled true: lit at its vertices, false: one level per polygon again
+ *  @return false if out of memory (12 bytes per point), of gouraud tables or of meshes (16 at most)
+ *  @remarks Each polygon lit with different levels at its vertices takes a gouraud table of the frame (8 bytes of the VRAM
+ *           of the VDP1, 3 sets for the frames in progress): the tables of the polygons of the largest mesh are reserved,
+ *           jo_3d_set_smooth_light_tables() for more (several objects drawn in a frame). Out of tables: one level per polygon
+ *  @remarks Drawn by the C loop (the light of 4 vertices per polygon instead of one: about 3 times the time of the polygons
+ *           of the assembly loop), by both CPUs. With the cel shading, the vertices take the level of their band
+ *           (jo_3d_set_light_bands()): the bands blend over one polygon instead of steps
+ *  @remarks One level per polygon: a matrix that scales the object differently on its axes, the palette lighting
+ *           (jo_3d_set_palette_light()), a polygon with its 4 vertices at the same level, a textured polygon in high
+ *           resolution, a shadow. The polygon data drawn must be the one of the mesh (not jo_3d_model_draw_morph() or
+ *           jo_3d_model_draw_pose()); jo_3d_free_mesh() stops its light at the vertices
+ */
+bool                                jo_3d_set_mesh_smooth_light(const jo_3d_mesh * const mesh, const bool enabled);
+
+/** @brief Gouraud tables for the light at the vertices (see jo_3d_set_mesh_smooth_light()): the polygons lit at their
+ *  vertices that all the objects drawn in a frame can have (both CPUs)
+ *  @param polygons Polygons per frame (only grows: the largest mesh lit at its vertices at least)
+ *  @return false if out of VDP1 VRAM (8 bytes x 3 per polygon)
+ */
+bool                                jo_3d_set_smooth_light_tables(const unsigned int polygons);
+
+#endif
+
 /** @brief Enable/Disable light on the quad
  *  @param quad Address to a jo_3d_quad allocated struct
  *  @param enabled true to enable light support

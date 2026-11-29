@@ -410,6 +410,19 @@ void                                        jo_3d_model_pool_free(jo_3d_model_po
  */
 jo_3d_model                                 *jo_3d_load_model(const char * const filename);
 
+#ifdef JO_COMPILE_WITH_3D_SMOOTH_LIGHT_SUPPORT
+/** @brief Light a model at its vertices: a round shape without the steps of a level of light per polygon (see
+ *  jo_3d_set_mesh_smooth_light(), JO_COMPILE_WITH_3D_SMOOTH_LIGHT_MODULE = 1 in the makefile)
+ *  @param model Model drawn by jo_3d_model_draw() (not its vertex animations or its poses)
+ *  @param enabled true: lit at its vertices, false: one level per polygon again
+ *  @return false if out of memory, of gouraud tables or of meshes
+ */
+static  __jo_force_inline bool              jo_3d_model_set_smooth_light(const jo_3d_model * const model, const bool enabled)
+{
+    return (jo_3d_set_mesh_smooth_light(model->mesh, enabled));
+}
+#endif
+
 /** @brief The next models created or loaded get a gouraud table per polygon, in the order of the polygons (default: the
  *  polygons with the same 4 colors share a table): for a model whose tables the game writes again polygon by polygon (the
  *  light on a car)

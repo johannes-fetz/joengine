@@ -27,8 +27,9 @@
 */
 /*
 ** Cel shading: the head of a cat drawn as a cartoon, the light in a few flat bands (jo_3d_set_light_bands()) and
-** black outlines on its silhouette (jo_3d_create_outline(), jo_3d_draw_outline()). Needs
-** JO_COMPILE_WITH_3D_CEL_SHADING_MODULE = 1 in the makefile.
+** black outlines on its silhouette (jo_3d_create_outline(), jo_3d_draw_outline()), the light at its vertices
+** (jo_3d_model_set_smooth_light(): the edges of the bands blended by the gouraud shading instead of steps). Needs
+** JO_COMPILE_WITH_3D_CEL_SHADING_MODULE = 1 and JO_COMPILE_WITH_3D_SMOOTH_LIGHT_MODULE = 1 in the makefile.
 **
 ** The head: models/cat.obj and models/cat.mtl (made by models/make_cat.py: ellipsoids, flat colors lit by the light of
 ** the engine), converted by the converter of the Jo Engine:
@@ -40,6 +41,7 @@
 ** where they run out.
 **
 ** A: bands of the light (2, 3, 4, none), B: outline on / off, C: thickness of the outline (1 or 2 pixels),
+** X: light at the vertices (smooth) or one level per polygon,
 ** left / right: turn the head, up / down: tilt it, START: the head turns by itself or not
 */
 
@@ -71,6 +73,7 @@ static int                  band_choice = 1;
 static bool                 outlined = true;
 static int                  thickness = 1;
 static bool                 turning = true;
+static bool                 smooth = true;
 static int                  angle = 0;
 static int                  tilt = START_TILT;
 static int                  lines = 0;
@@ -86,6 +89,11 @@ static void                 read_pad(void)
         outlined = !outlined;
     if (jo_is_pad1_key_down(JO_KEY_C))
         thickness = thickness == 1 ? 2 : 1;
+    if (jo_is_pad1_key_down(JO_KEY_X))
+    {
+        smooth = !smooth;
+        jo_3d_model_set_smooth_light(cat, smooth);
+    }
     if (jo_is_pad1_key_down(JO_KEY_START))
         turning = !turning;
     if (jo_is_pad1_key_pressed(JO_KEY_LEFT))
@@ -119,6 +127,7 @@ static void                 draw(void)
     else
         jo_printf(TEXT_X, TEXT_TOP, "Bands of the light (A): none");
     jo_printf(TEXT_X, TEXT_TOP + 1, "Outline (B): %s  Thickness (C): %d", outlined ? "on " : "off", thickness);
+    jo_printf(TEXT_X, TEXT_TOP + 2, "Light (X): %s", smooth ? "smooth     " : "per polygon");
     jo_printf(TEXT_X, TEXT_BOTTOM, "Polygons: %d  Lines: %d   ", jo_3d_get_displayed_polygon_count(), lines);
 }
 
@@ -131,6 +140,7 @@ void                        jo_main(void)
     // The edges of the head, found once (about 17 bytes per polygon)
     outline = jo_3d_create_outline(&cat->mesh->data);
     jo_3d_set_light_bands(band_choices[band_choice]);
+    jo_3d_model_set_smooth_light(cat, smooth);
     jo_core_add_callback(draw);
     jo_core_run();
 }

@@ -259,6 +259,19 @@ typedef struct
 }                                           jo_3d_fog;
 #endif
 
+#ifdef JO_COMPILE_WITH_3D_SMOOTH_LIGHT_SUPPORT
+/** @brief Meshes lit at their vertices at most (see jo_3d_set_mesh_smooth_light()) */
+# define JO_3D_SMOOTH_LIGHT_MESHES          (16)
+
+/** @brief A mesh lit at its vertices: the normal of each point (the mean of the normals of its lit polygons) */
+typedef struct
+{
+    const jo_3d_polygon_data                *key;
+    jo_pos3D_fixed                          *normals;
+    unsigned int                            point_count;
+}                                           jo_3d_smooth_light;
+#endif
+
 /** @brief State of the drawing of the 3D polygons by a CPU: the master CPU (jo_3d_mesh_draw(), etc) or the slave CPU
  *  (jo_3d_slave_mesh_draw()) draw at the same time with their own state (internal usage)
  */
@@ -299,6 +312,11 @@ typedef struct
     const jo_3d_fog                         *fog;               // See jo_3d_set_fog() (the slave CPU: its copy)
     unsigned int                            fog_table_first;    // Gouraud tables of the fog: taken as the ones of the clipped
     unsigned int                            fog_table_count;    // polygons (see jo_3d_frame_table())
+#endif
+#ifdef JO_COMPILE_WITH_3D_SMOOTH_LIGHT_SUPPORT
+    const jo_3d_smooth_light                *smooth;            // The object lit at its vertices (see jo_3d_set_mesh_smooth_light()), JO_NULL: none
+    unsigned int                            smooth_table_first; // Its gouraud tables: taken as the ones of the clipped polygons
+    unsigned int                            smooth_table_count; // (see jo_3d_frame_table())
 #endif
 }                                           jo_3d_cpu_context;
 
@@ -1026,6 +1044,19 @@ static volatile unsigned int                __jo_3d_fog_tables_used[2] = {0, 0};
 static unsigned int                         __jo_3d_fog_last_count = 0;
 #endif
 
+#ifdef JO_COMPILE_WITH_3D_SMOOTH_LIGHT_SUPPORT
+/** @brief The meshes lit at their vertices (see jo_3d_set_mesh_smooth_light()) and their count */
+static jo_3d_smooth_light                   __jo_3d_smooth_lights[JO_3D_SMOOTH_LIGHT_MESHES];
+static int                                  __jo_3d_smooth_light_count = 0;
+/** @brief Their gouraud tables: JO_3D_CLIP_GOURAUD_SETS sets of __jo_3d_smooth_tables_per_frame (one set per frame, the
+ *  same turns as the tables of the clipped polygons: the VDP1 draws a frame with its set while the next one is written) */
+static unsigned short                       __jo_3d_smooth_tables = 0;
+static unsigned int                         __jo_3d_smooth_tables_per_frame = 0;
+static unsigned int                         __jo_3d_smooth_table_base = 0;
+/** @brief Tables used in the frame by the master CPU and by the slave CPU (see jo_3d_frame_table()) */
+static volatile unsigned int                __jo_3d_smooth_tables_used[2] = {0, 0};
+#endif
+
 /* State of the master CPU */
 static jo_3d_cpu_context                    __jo_3d_master = {__jo_3d_vertices, JO_3D_MAX_VERTICES, __jo_3d_view, JO_NULL, 0, -1, &__jo_vdp1_depth_bias, 0, 0,
                                                               JO_3D_CLIP_GOURAUD_TABLES,
@@ -1034,6 +1065,9 @@ static jo_3d_cpu_context                    __jo_3d_master = {__jo_3d_vertices, 
                                                               JO_NULL, 0, &__jo_vdp1_projection_distance, &__jo_vdp1_near_z,
 #ifdef JO_COMPILE_WITH_3D_FOG_SUPPORT
                                                               &__jo_3d_fog, 0, 0,
+#endif
+#ifdef JO_COMPILE_WITH_3D_SMOOTH_LIGHT_SUPPORT
+                                                              JO_NULL, 0, 0,
 #endif
                                                              };
 
@@ -1063,6 +1097,16 @@ void                                        __jo_3d_end_frame(void)
     if (__jo_3d_fog_table_base >= __jo_3d_fog_tables_per_frame * JO_3D_CLIP_GOURAUD_SETS)
         JO_ZERO(__jo_3d_fog_table_base);
     __jo_3d_master.fog_table_first = __jo_3d_fog_table_base;
+#endif
+#ifdef JO_COMPILE_WITH_3D_SMOOTH_LIGHT_SUPPORT
+    // (the tables of the light at the vertices: the same turns)
+    *(volatile unsigned int *)JO_CACHE_THROUGH(&__jo_3d_smooth_tables_used[0]) = 0;
+    *(volatile unsigned int *)JO_CACHE_THROUGH(&__jo_3d_smooth_tables_used[1]) = 0;
+    JO_ZERO(__jo_3d_master.smooth_table_count);
+    __jo_3d_smooth_table_base += __jo_3d_smooth_tables_per_frame;
+    if (__jo_3d_smooth_table_base >= __jo_3d_smooth_tables_per_frame * JO_3D_CLIP_GOURAUD_SETS)
+        JO_ZERO(__jo_3d_smooth_table_base);
+    __jo_3d_master.smooth_table_first = __jo_3d_smooth_table_base;
 #endif
     // (the tables of the slave CPU: taken again by the first jo_3d_slave_begin() of the next frame)
     __jo_3d_slave_tables_taken = false;
@@ -1771,6 +1815,37 @@ void                                        jo_3d_set_palette_light(const int le
     __jo_3d_palette_light_stride = stride;
 }
 
+#ifdef JO_COMPILE_WITH_3D_CEL_SHADING_SUPPORT
+/** @brief The level of its band (see jo_3d_set_light_bands()) */
+# define JO_3D_LIGHT_BAND(LEVEL)            ((LEVEL) = jo_3d_light_bands()[(LEVEL)])
+#else
+# define JO_3D_LIGHT_BAND(LEVEL)            ((void)0)
+#endif
+
+/** @brief Level of the light of a cosine (0 to JO_3D_LIGHT_MAX_LEVEL, JO_3D_LIGHT_NEUTRAL_LEVEL: the color unchanged): a
+ *  macro, the same code in jo_3d_apply_light() as before the light at the vertices (jo_3d_apply_smooth_light())
+ *  @param D Cosine between the normal and the light direction (Q16.16, a variable: clamped, its sign changed)
+ *  @param ATTRIBUTE Polygon attribute (a textured polygon is lit on both sides)
+ *  @param LEVEL Variable of the level (the level of its band with the cel shading)
+ */
+# define JO_3D_LIGHT_LEVEL(D, ATTRIBUTE, LEVEL) \
+    do \
+    { \
+        /* Facing the light: brighter (up to +15), facing away: darker (down to -16) */ \
+        if ((D) > JO_FIXED_1) \
+            (D) = JO_FIXED_1; \
+        else if ((D) < -JO_FIXED_1) \
+            (D) = -JO_FIXED_1; \
+        /* Textured polygons are lit on both sides */ \
+        if (((ATTRIBUTE)->sort & JO_3D_USE_TEXTURE) && (D) > 0) \
+            (D) = -(D); \
+        /* D in [-1, 1]: (-16 D +/- 1) >> 16 in [-16, 15], so LEVEL in [0, JO_3D_LIGHT_MAX_LEVEL] */ \
+        (LEVEL) = JO_3D_LIGHT_NEUTRAL_LEVEL; \
+        if (D) \
+            (LEVEL) += (-JO_MULT_BY_16(D) + ((D) > 0 ? 1 : -1)) >> 16; \
+        JO_3D_LIGHT_BAND(LEVEL); \
+    } while (0)
+
 /** @brief Apply the lighting to a VDP1 command
  *  @param cmd VDP1 command
  *  @param context Lighting context of the object
@@ -1793,22 +1868,7 @@ static  __jo_force_inline void              jo_3d_apply_light(jo_vdp1_command *c
         d = jo_fixed_mult(jo_fixed_dot((const jo_fixed *)&polygon->normal, (const jo_fixed *)&context->light), context->inverse_scale);
     else
         d = jo_3d_light_intensity_generic(context, &polygon->normal);
-    // Facing the light: brighter (up to +15), facing away: darker (down to -16)
-    if (d > JO_FIXED_1)
-        d = JO_FIXED_1;
-    else if (d < -JO_FIXED_1)
-        d = -JO_FIXED_1;
-    // Textured polygons are lit on both sides
-    if ((attribute->sort & JO_3D_USE_TEXTURE) && d > 0)
-        d = -d;
-    // d in [-1, 1]: (-16 d +/- 1) >> 16 in [-16, 15], so level in [0, JO_3D_LIGHT_MAX_LEVEL]
-    level = JO_3D_LIGHT_NEUTRAL_LEVEL;
-    if (d)
-        level += (-JO_MULT_BY_16(d) + (d > 0 ? 1 : -1)) >> 16;
-#ifdef JO_COMPILE_WITH_3D_CEL_SHADING_SUPPORT
-    // Cel shading: the level of its band (see jo_3d_set_light_bands())
-    level = jo_3d_light_bands()[level];
-#endif
+    JO_3D_LIGHT_LEVEL(d, attribute, level);
     if (__jo_3d_palette_light_levels && (attribute->sort & JO_3D_USE_TEXTURE ?
         (attribute->draw_mode & JO_VDP1_COLOR_MODE_MASK) == JO_VDP1_COLOR_MODE_16_BANK : !(attribute->color & JO_COLOR_SATURN_MSB)))
     {
@@ -3227,6 +3287,87 @@ static bool                                 jo_3d_fog_reaches(const jo_3d_cpu_co
 }
 #endif
 
+#ifdef JO_COMPILE_WITH_3D_SMOOTH_LIGHT_SUPPORT
+/** @brief The light at the vertices of a mesh (see jo_3d_set_mesh_smooth_light()), JO_NULL: none */
+static const jo_3d_smooth_light             *jo_3d_smooth_light_of(const jo_3d_polygon_data * const pdata)
+{
+    int                                     k;
+
+    if (__jo_3d_smooth_light_count == 0)
+        return (JO_NULL);
+    for (JO_ZERO(k); k < JO_3D_SMOOTH_LIGHT_MESHES; ++k)
+        if (__jo_3d_smooth_lights[k].key == pdata)
+            return (&__jo_3d_smooth_lights[k]);
+    return (JO_NULL);
+}
+
+/** @brief Light of a polygon lit by jo_3d_apply_light() at its 4 vertices: a gouraud table of the frame with the level of
+ *  each vertex (its normal, see jo_3d_set_mesh_smooth_light()), the color of the polygon unchanged
+ *  @param ctx CPU (its object lit at its vertices)
+ *  @param cmd The command of the polygon (lit by jo_3d_apply_light())
+ *  @param v Its 4 vertices, in the order of the command
+ *  @param a Attribute of the polygon
+ *  @param light Lighting context of the object (ready)
+ *  @remarks The light of jo_3d_apply_light() stays: a matrix without a uniform scale, the palette lighting, a polygon not
+ *           lit with gouraud (a shadow, a texture in high resolution), the same level at the 4 vertices, no table left
+ */
+static __attribute__((noinline)) void       jo_3d_apply_smooth_light(jo_3d_cpu_context * const ctx, jo_vdp1_command * const cmd,
+                                                                     const jo_3d_vertex * const * const v,
+                                                                     const jo_3d_polygon_attribute * const a,
+                                                                     const jo_3d_light_context * const light)
+{
+    volatile unsigned int                   *table;
+    unsigned short                          packed[4];
+    unsigned int                            point;
+    unsigned int                            grda;
+    unsigned int                            i;
+    jo_fixed                                d;
+    int                                     level[4];
+    int                                     index;
+    int                                     mode;
+    bool                                    textured;
+
+    if (!light->uniform_scale || __jo_3d_palette_light_levels)
+        return;
+    textured = (a->sort & JO_3D_USE_TEXTURE) != 0;
+    mode = cmd->pmod & JO_VDP1_COLOR_CALC_MASK;
+    if (textured ? !(mode & JO_VDP1_COLOR_CALC_GOURAUD) : !(a->color & JO_COLOR_SATURN_MSB) || mode == JO_VDP1_COLOR_CALC_SHADOW)
+        return;
+    for (JO_ZERO(i); i < 4; ++i)
+    {
+        point = (unsigned int)(v[i] - ctx->vertices);
+        if (point >= ctx->smooth->point_count)
+            return;
+        d = jo_fixed_mult(jo_fixed_dot((const jo_fixed *)&ctx->smooth->normals[point], (const jo_fixed *)&light->light),
+                          light->inverse_scale);
+        JO_3D_LIGHT_LEVEL(d, a, level[i]);
+    }
+    if (level[0] == level[1] && level[0] == level[2] && level[0] == level[3])
+        return;
+    index = jo_3d_frame_table(ctx->slave, &ctx->smooth_table_count, ctx->smooth_table_first, __jo_3d_smooth_tables_per_frame,
+                              (volatile unsigned int *)JO_CACHE_THROUGH(__jo_3d_smooth_tables_used));
+    if (index < 0)
+        return;
+    for (JO_ZERO(i); i < 4; ++i)
+        packed[i] = (unsigned short)(JO_COLOR_SATURN_RGB(level[i], level[i], level[i]) & ~JO_COLOR_SATURN_MSB);
+    // (2 32 bits writes: an access to the VRAM is slow, the table is 8 bytes aligned)
+    grda = __jo_3d_smooth_tables + (unsigned int)index;
+    table = (volatile unsigned int *)(JO_VDP1_VRAM + JO_MULT_BY_8(grda));
+    table[0] = ((unsigned int)packed[0] << 16) | packed[1];
+    table[1] = ((unsigned int)packed[2] << 16) | packed[3];
+    // (an untextured polygon: its own color, the light in the table; the half transparency or luminance kept, as the light
+    // of a textured polygon)
+    if (!textured)
+    {
+        cmd->colr = a->color;
+        mode &= JO_VDP1_COLOR_CALC_HALF_TRANSPARENT;
+        cmd->pmod = (unsigned short)((cmd->pmod & ~JO_VDP1_COLOR_CALC_MASK) | JO_VDP1_COLOR_CALC_GOURAUD |
+                                     (mode >= JO_VDP1_COLOR_CALC_HALF_LUMINANCE ? mode : JO_VDP1_COLOR_CALC_REPLACE));
+    }
+    cmd->grda = (unsigned short)grda;
+}
+#endif
+
 /** @brief Add a polygon to the VDP1 command table
  *  @param colors Gouraud colors of the 4 vertices (a gouraud table is allocated), or JO_NULL to use the table of the polygon
  *  @return false if the command table is full
@@ -3490,6 +3631,19 @@ static  __jo_force_inline bool              jo_3d_emit_polygon(jo_3d_cpu_context
     {
         jo_profile_begin(JO_PROFILE_3D_LIGHT);
         jo_3d_apply_light(cmd, light, p, a);
+#ifdef JO_COMPILE_WITH_3D_SMOOTH_LIGHT_SUPPORT
+        if (ctx->smooth != JO_NULL)
+        {
+            const jo_3d_vertex              *corners[4];
+
+            // (the vertices in the order of the command: rotated by one, see jo_3d_polygon_rotation_is_faster())
+            corners[0] = rotation ? v1 : v0;
+            corners[1] = rotation ? v2 : v1;
+            corners[2] = rotation ? v3 : v2;
+            corners[3] = rotation ? v0 : v3;
+            jo_3d_apply_smooth_light(ctx, cmd, corners, a, light);
+        }
+#endif
         jo_profile_end(JO_PROFILE_3D_LIGHT);
     }
 #ifdef JO_COMPILE_WITH_3D_FOG_SUPPORT
@@ -8719,6 +8873,11 @@ static bool                                 jo_3d_draw_polygons(jo_3d_cpu_contex
     // (an environment map: the tile of each polygon is chosen by the C loop)
     ctx->environment = jo_3d_environment_of(pdata);
     fast = !ctx->mirror && ctx->front_shift < 0 && ctx->forced_key < 0 && ctx->texture_words == 0 && ctx->environment < 0;
+#ifdef JO_COMPILE_WITH_3D_SMOOTH_LIGHT_SUPPORT
+    // (the light at the vertices: the C loop, see jo_3d_apply_smooth_light())
+    ctx->smooth = jo_3d_smooth_light_of(pdata);
+    fast = fast && ctx->smooth == JO_NULL;
+#endif
 #ifdef JO_COMPILE_WITH_3D_FOG_SUPPORT
     // (the fog: the C loop, see jo_3d_apply_fog())
     fast = fast && !jo_3d_fog_reaches(ctx, count);
@@ -8754,6 +8913,9 @@ static bool                                 jo_3d_draw_polygons(jo_3d_cpu_contex
             {
                 ctx->gouraud_offset = 0;
                 ctx->environment = -1;
+#ifdef JO_COMPILE_WITH_3D_SMOOTH_LIGHT_SUPPORT
+                ctx->smooth = JO_NULL;
+#endif
                 jo_profile_end(JO_PROFILE_3D_POLYGONS);
                 return (false);
             }
@@ -8768,12 +8930,18 @@ static bool                                 jo_3d_draw_polygons(jo_3d_cpu_contex
             {
                 ctx->gouraud_offset = 0;
                 ctx->environment = -1;
+#ifdef JO_COMPILE_WITH_3D_SMOOTH_LIGHT_SUPPORT
+                ctx->smooth = JO_NULL;
+#endif
                 jo_profile_end(JO_PROFILE_3D_POLYGONS);
                 return (false);
             }
     }
     ctx->gouraud_offset = 0;
     ctx->environment = -1;
+#ifdef JO_COMPILE_WITH_3D_SMOOTH_LIGHT_SUPPORT
+    ctx->smooth = JO_NULL;
+#endif
     jo_profile_end(JO_PROFILE_3D_POLYGONS);
 #ifdef JO_COMPILE_WITH_PROFILER_SUPPORT
     jo_profile_count(JO_PROFILE_3D_PIXELS, ctx->pixels);
@@ -9392,6 +9560,9 @@ static jo_3d_cpu_context                    __jo_3d_slave = {__jo_3d_slave_verti
 #ifdef JO_COMPILE_WITH_3D_FOG_SUPPORT
                                                              &__jo_3d_slave_fog, 0, 0,
 #endif
+#ifdef JO_COMPILE_WITH_3D_SMOOTH_LIGHT_SUPPORT
+                                                             JO_NULL, 0, 0,
+#endif
                                                             };
 
 /** @brief A job of the slave CPU: the end of the copy of its commands by its DMA controller (the next job draws in the
@@ -9449,6 +9620,11 @@ void                                        jo_3d_slave_begin(void)
         __jo_3d_slave.fog_table_first = __jo_3d_fog_table_base + __jo_3d_fog_tables_per_frame - 1;
         __jo_3d_slave.fog_table_count = 0;
         *(volatile unsigned int *)JO_CACHE_THROUGH(&__jo_3d_fog_tables_used[1]) = 0;
+#endif
+#ifdef JO_COMPILE_WITH_3D_SMOOTH_LIGHT_SUPPORT
+        __jo_3d_slave.smooth_table_first = __jo_3d_smooth_table_base + __jo_3d_smooth_tables_per_frame - 1;
+        __jo_3d_slave.smooth_table_count = 0;
+        *(volatile unsigned int *)JO_CACHE_THROUGH(&__jo_3d_smooth_tables_used[1]) = 0;
 #endif
     }
     JO_ZERO(__jo_3d_slave_command_count);
@@ -10262,6 +10438,9 @@ void                        jo_3d_free_mesh(const jo_3d_mesh * const mesh)
     // one, 16 meshes freed and the tints did not work anymore)
     __jo_3d_forget_tint(&mesh->data);
     __jo_3d_forget_environment(&mesh->data);
+#ifdef JO_COMPILE_WITH_3D_SMOOTH_LIGHT_SUPPORT
+    jo_3d_set_mesh_smooth_light(mesh, false);
+#endif
     jo_3d_free_polygon_indexes(&mesh->data);
     jo_free(mesh->data.points);
     jo_free(mesh->data.polygons);
@@ -10482,6 +10661,110 @@ void                        jo_3d_set_mesh_light(jo_3d_mesh * const mesh, const 
     for (JO_ZERO(i); i < mesh->data.polygon_count; ++i)
         jo_3d_set_mesh_polygon_light(mesh, enabled, i);
 }
+
+#ifdef JO_COMPILE_WITH_3D_SMOOTH_LIGHT_SUPPORT
+/*
+** Light at the vertices (see jo_3d_set_mesh_smooth_light())
+*/
+
+bool                        jo_3d_set_smooth_light_tables(const unsigned int polygons)
+{
+    unsigned short          tables;
+
+    if (polygons <= __jo_3d_smooth_tables_per_frame)
+        return (true);
+    // (the old tables: drawn by the frames in progress, given back when they are the last sprite)
+    if (__jo_3d_smooth_tables != 0)
+        jo_3d_free_gouraud_tables(__jo_3d_smooth_tables, __jo_3d_smooth_tables_per_frame * JO_3D_CLIP_GOURAUD_SETS);
+    JO_ZERO(__jo_3d_smooth_tables_per_frame);
+    tables = jo_3d_add_gouraud_tables(JO_NULL, polygons * JO_3D_CLIP_GOURAUD_SETS);
+    __jo_3d_smooth_tables = tables;
+    if (tables == 0)
+        return (false);
+    __jo_3d_smooth_tables_per_frame = polygons;
+    JO_ZERO(__jo_3d_smooth_table_base);
+    __jo_3d_master.smooth_table_first = 0;
+    JO_ZERO(__jo_3d_master.smooth_table_count);
+    return (true);
+}
+
+/** @brief The normal of each point of a mesh: the mean of the normals of its lit polygons (JO_NULL: out of memory) */
+static jo_pos3D_fixed       *jo_3d_vertex_normals(const jo_3d_polygon_data * const pdata)
+{
+    jo_pos3D_fixed          *normals;
+    jo_pos3D_fixed          n;
+    const unsigned short    *v;
+    unsigned int            i;
+    unsigned int            j;
+
+    normals = (jo_pos3D_fixed *)jo_malloc(pdata->point_count * sizeof(jo_pos3D_fixed));
+    if (normals == JO_NULL)
+        return (JO_NULL);
+    jo_memset(normals, 0, pdata->point_count * sizeof(jo_pos3D_fixed));
+    for (JO_ZERO(i); i < pdata->polygon_count; ++i)
+    {
+        if (!(pdata->attributes[i].sort & JO_3D_USE_LIGHT))
+            continue;
+        n = pdata->polygons[i].normal;
+        jo_3d_normalize(&n);
+        v = pdata->polygons[i].vertices;
+        for (JO_ZERO(j); j < 4; ++j)
+        {
+            // (a triangle repeats its last vertex: counted once)
+            if (v[j] >= pdata->point_count || (j > 0 && v[j] == v[j - 1]) || (j == 3 && v[j] == v[0]))
+                continue;
+            normals[v[j]].x += n.x;
+            normals[v[j]].y += n.y;
+            normals[v[j]].z += n.z;
+        }
+    }
+    for (JO_ZERO(i); i < pdata->point_count; ++i)
+        jo_3d_normalize(&normals[i]);
+    return (normals);
+}
+
+bool                        jo_3d_set_mesh_smooth_light(const jo_3d_mesh * const mesh, const bool enabled)
+{
+    jo_3d_smooth_light      *free_slot;
+    jo_pos3D_fixed          *normals;
+    int                     k;
+
+#ifdef JO_DEBUG
+    if (mesh == JO_NULL)
+    {
+        jo_core_error("mesh is null");
+        return (false);
+    }
+#endif
+    free_slot = JO_NULL;
+    for (JO_ZERO(k); k < JO_3D_SMOOTH_LIGHT_MESHES; ++k)
+    {
+        if (__jo_3d_smooth_lights[k].key == &mesh->data)
+        {
+            if (enabled)
+                return (true);
+            jo_free(__jo_3d_smooth_lights[k].normals);
+            __jo_3d_smooth_lights[k].key = JO_NULL;
+            --__jo_3d_smooth_light_count;
+            return (true);
+        }
+        if (free_slot == JO_NULL && __jo_3d_smooth_lights[k].key == JO_NULL)
+            free_slot = &__jo_3d_smooth_lights[k];
+    }
+    if (!enabled)
+        return (true);
+    if (free_slot == JO_NULL || !jo_3d_set_smooth_light_tables(mesh->data.polygon_count))
+        return (false);
+    normals = jo_3d_vertex_normals(&mesh->data);
+    if (normals == JO_NULL)
+        return (false);
+    free_slot->normals = normals;
+    free_slot->point_count = mesh->data.point_count;
+    free_slot->key = &mesh->data;
+    ++__jo_3d_smooth_light_count;
+    return (true);
+}
+#endif
 
 void                        jo_3d_set_mesh_polygon_texture(jo_3d_mesh * const mesh, const int sprite_id, const unsigned int index)
 {
