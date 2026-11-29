@@ -1911,6 +1911,10 @@ bool                jo_audio_load_wav(const char * const filename, jo_sound *sou
 # define JO_AUDIO_MUSIC_RING_SAMPLES        (4 * JO_AUDIO_MUSIC_BLOCK_SAMPLES)
 # define JO_AUDIO_MUSIC_RING_MASK           (JO_AUDIO_MUSIC_RING_SAMPLES - 1)
 # define JO_AUDIO_MUSIC_AHEAD               (3 * JO_AUDIO_MUSIC_BLOCK_SAMPLES)
+/** @brief IMA ADPCM decoded by the 68000: the samples decoded before the music plays (the 2 blocks of the margin of
+ *  jo_audio_music_decode()), JO_AUDIO_MUSIC_PRIME_STEP more given to it at each frame (it decodes them meanwhile) */
+# define JO_AUDIO_MUSIC_PRIME_SAMPLES       (2 * JO_AUDIO_MUSIC_BLOCK_SAMPLES)
+# define JO_AUDIO_MUSIC_PRIME_STEP          (JO_AUDIO_MUSIC_BLOCK_SAMPLES / 4)
 /** @brief The bytes of a side in sound RAM: its ring, then a copy of its first sample (the SCSP interpolates the last sample
  *  of the loop with the next one in the memory, at a rate other than 44.1 kHz) and 2 bytes (4 bytes aligned) */
 # define JO_AUDIO_MUSIC_SIDE_SIZE           (JO_AUDIO_MUSIC_RING_SAMPLES * 2 + 4)
@@ -1982,6 +1986,7 @@ static struct
     volatile bool                   ended;
     unsigned char                   volume;
     bool                            starting;       // Read without stopping the game, then played (jo_audio_music_start())
+    bool                            priming;        // Its first samples decoded (jo_audio_music_start())
     unsigned int                    file_size;
     const char                      *filename;
 }                                   __jo_audio_music = { .volume = JO_DEFAULT_AUDIO_VOLUME };
@@ -2626,16 +2631,36 @@ static void                         jo_audio_music_start(void)
         }
     }
     if (__jo_audio_music.paused ||
-        (__jo_audio_music.in - __jo_audio_music.out < JO_AUDIO_MUSIC_BUFFER_SIZE / 2 &&
+        (!__jo_audio_music.priming && __jo_audio_music.in - __jo_audio_music.out < JO_AUDIO_MUSIC_BUFFER_SIZE / 2 &&
          __jo_audio_music.cursor < __jo_audio_music.data_end))
         return;
-    __jo_audio_music.starting = false;
-    // (twice the samples played per frame, by 8: the decoding catches up a late start in a few frames)
-    __jo_audio_music.frame_samples = __jo_audio_music.rate / jo_core_get_refresh_rate();
-    __jo_audio_music.quota = (2 * __jo_audio_music.frame_samples + 8) & ~7U;
-    jo_audio_ima_tables();
-    JO_ZERO(__jo_audio_music.played_blocks);
+    if (!__jo_audio_music.priming)
+    {
+        __jo_audio_music.priming = true;
+        // (twice the samples played per frame, by 8: the decoding catches up a late start in a few frames)
+        __jo_audio_music.frame_samples = __jo_audio_music.rate / jo_core_get_refresh_rate();
+        __jo_audio_music.quota = (2 * __jo_audio_music.frame_samples + 8) & ~7U;
+        jo_audio_ima_tables();
+        JO_ZERO(__jo_audio_music.played_blocks);
+    }
+#ifdef JO_COMPILE_WITH_AUDIO_DRIVER_SUPPORT
+    // The first samples decoded by the 68000 a part at each frame, the music played once they are all done (given at once,
+    // the SH-2 waited for them: 22 frames for IMA ADPCM at 22050 Hz in stereo)
+    if (__jo_audio_music.format == JoAudioMusicImaAdpcm && jo_audio_ima_on_68k(__jo_audio_music.rate, __jo_audio_music.channels))
+    {
+        if (__jo_audio_music.written < JO_AUDIO_MUSIC_PRIME_SAMPLES)
+        {
+            jo_audio_music_post_ima(JO_MIN(JO_AUDIO_MUSIC_PRIME_SAMPLES - __jo_audio_music.written, JO_AUDIO_MUSIC_PRIME_STEP));
+            return;
+        }
+        if (jo_audio_jobs_pending() != 0)
+            return;
+    }
+    else
+#endif
     jo_audio_music_decode(JO_AUDIO_MUSIC_AHEAD, JO_AUDIO_MUSIC_NO_QUOTA);
+    __jo_audio_music.starting = false;
+    __jo_audio_music.priming = false;
     jo_audio_music_key_on();
     __jo_audio_music.playing = true;
 }
@@ -2766,6 +2791,7 @@ bool                                jo_audio_play_music(const char * const filen
     __jo_audio_music.playing = false;
     // (the file read from its start: its header first, see jo_audio_music_start())
     __jo_audio_music.starting = true;
+    __jo_audio_music.priming = false;
     JO_ZERO(__jo_audio_music.data_start);
     __jo_audio_music.data_end = __jo_audio_music.file_size;
     JO_ZERO(__jo_audio_music.cursor);
@@ -2792,6 +2818,7 @@ void                                jo_audio_stop_music(void)
     if (__jo_audio_music.buffer == JO_NULL)
         return;
     __jo_audio_music.starting = false;
+    __jo_audio_music.priming = false;
     __jo_audio_music.playing = false;
     jo_audio_music_key_off();
 #ifdef JO_COMPILE_WITH_AUDIO_DRIVER_SUPPORT
