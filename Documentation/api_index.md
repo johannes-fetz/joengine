@@ -893,6 +893,7 @@ In the makefile of the game: JO_COMPILE_WITH_3D_MODULE = 1.
 - `JO_FIXED_DECIMAL_MASK`: Decimal part mask of a jo_fixed
 - `JO_FLOAT_TO_FIXED(X)`: Convert a float to jo_fixed
 - `JO_DEG_TO_ANGLE(X)`: Convert a degree to jo_angle
+- `JO_ANGLE_TURN`: A whole turn in jo_angle units (65536: a jo_angle wraps around after it)
 - `JO_RAD_TO_ANGLE(X)`: Convert a radian to jo_angle
 - `jo_int2fixed(const int x) -> jo_fixed`: Convert int to jo engine fixed
 - `jo_fixed2int(const jo_fixed x) -> int`: Convert jo engine fixed to int
@@ -959,6 +960,8 @@ In the makefile of the game: JO_COMPILE_WITH_3D_MODULE = 1.
 - `jo_atan2_fixed(const jo_fixed y, const jo_fixed x) -> jo_angle`: ATAN2 as a jo_angle without floating point (fixed numbers)
 - `jo_atan2_degrees(const jo_fixed y, const jo_fixed x) -> int`: ATAN2 in degree without floating point (fixed numbers)
 - `jo_turn_toward(const int angle, const int target, const int max_step) -> int`: Turn an angle toward another angle, by the shortest way
+- `jo_angle_turn_toward(const jo_angle angle, const jo_angle target, const jo_angle max_step) -> jo_angle`: Turn a jo_angle toward another one, by the shortest way
+- `jo_angle_to_direction(const jo_angle angle, const int directions, bool * const flip) -> int`: The sprite of an angle among sprites drawn in directions directions, the left half mirrored (a vehicle, a character seen from above): the sprites 0 to directions / 2 go from the angle 0 to a half...
 - `jo_vector_fixed_compute_bezier_point(const jo_fixed t, jo_vector_fixed p0, jo_vector_fixed p1, jo_vector_fixed p2, jo_vector_fixed p3, jo_vector_fixed *result) -> void`: Compute cubic bezier curve point for vectors (using fixed numbers)
 - `jo_vector_fixed_add(const jo_vector_fixed * const a, const jo_vector_fixed * const b, jo_vector_fixed * const result) -> void`: Add 2 vectors (using fixed numbers)
 - `jo_vector_fixed_muls(const jo_vector_fixed * const a, const jo_fixed s, jo_vector_fixed * const result) -> void`: Multiply value to vector (using fixed numbers)
@@ -1608,6 +1611,7 @@ In the makefile of the game: JO_COMPILE_WITH_TGA_MODULE = 1.
 - `jo_dma_fill32(void * const dest, const unsigned int value, const unsigned int size) -> void`: Fill memory with a 32 bits value using the DMA controller of the current CPU (waits for the end)
 - `JO_NULL`: NULL implementation
 - `JO_UNUSED_ARG(ARG)`: Mark function argument as unused
+- `JO_COUNT_OF(ARRAY)`: Number of elements of an array (an array, not a pointer: computed by the compiler)
 - `jo_tools_is_whitespace(const char c) -> bool`: Check if the character is a whitespace
 - `jo_4_char_hash(const char * const str) -> int`: Create an hash code based on the first four character of the string
 - `jo_datetime`: DateTime struct

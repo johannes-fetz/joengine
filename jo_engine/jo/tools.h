@@ -269,6 +269,11 @@ void            jo_dma_fill32(void * const dest, const unsigned int value, const
  */
 # define JO_UNUSED_ARG(ARG)                     ((void)ARG)
 
+/** @brief Number of elements of an array (an array, not a pointer: computed by the compiler)
+ *  @param ARRAY The array
+ */
+# define JO_COUNT_OF(ARRAY)                     ((int)(sizeof(ARRAY) / sizeof((ARRAY)[0])))
+
 /** @brief Check if the character is a whitespace
  *  @param c variable of char type
  *  @return true if the character is a whitespace otherwise false

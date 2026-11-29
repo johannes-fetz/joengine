@@ -479,6 +479,8 @@
  *  (|X| < 262144), the same values as before
  */
 # define JO_DEG_TO_ANGLE(X)         ((jo_angle)(int)((X) * 8192 / 45))
+/** @brief A whole turn in jo_angle units (65536: a jo_angle wraps around after it) */
+# define JO_ANGLE_TURN              (65536)
 /** @brief Convert a radian to jo_angle
  *  @param X Radian (constant expression friendly, usable in static initializers)
  *  @remarks For a constant: a radian computed at run time is converted by jo_fixed_rad2ANGLE(jo_float2fixed(X))
@@ -1500,6 +1502,44 @@ static __jo_force_inline int    jo_turn_toward(const int angle, const int target
     if (d >= 360 || d <= -360)
         return (__jo_wrap_360(d));
     return (d < 0 ? d + 360 : d);
+}
+
+/** @brief Turn a jo_angle toward another one, by the shortest way
+ *  @param angle Current angle (jo_angle: 65536 per turn)
+ *  @param target Target angle
+ *  @param max_step Largest change (positive, under a half turn)
+ *  @return New angle
+ */
+static __jo_force_inline jo_angle   jo_angle_turn_toward(const jo_angle angle, const jo_angle target, const jo_angle max_step)
+{
+    short                           d;
+
+    // (the difference of 2 angles in 16 bits: the shortest way, -32768 to 32767)
+    d = (short)(target - angle);
+    if (d > max_step)
+        return ((jo_angle)(angle + max_step));
+    if (d < -max_step)
+        return ((jo_angle)(angle - max_step));
+    return (target);
+}
+
+/** @brief The sprite of an angle among sprites drawn in directions directions, the left half mirrored (a vehicle, a
+ *  character seen from above): the sprites 0 to directions / 2 go from the angle 0 to a half turn, clockwise; the other
+ *  angles show one of them flipped horizontally
+ *  @param angle Angle (jo_angle: 65536 per turn)
+ *  @param directions Number of directions in a turn (a power of 2: 8, 16, 32; a constant: the divisions become shifts)
+ *  @param flip Output: true if the sprite is drawn flipped
+ *  @return The sprite: 0 to directions / 2
+ */
+static __jo_force_inline int        jo_angle_to_direction(const jo_angle angle, const int directions, bool * const flip)
+{
+    unsigned int                    step;
+    unsigned int                    d;
+
+    step = JO_ANGLE_TURN / (unsigned int)directions;
+    d = (((unsigned short)angle + step / 2) & (JO_ANGLE_TURN - 1)) / step;
+    *flip = d > (unsigned int)directions / 2;
+    return ((int)(*flip ? (unsigned int)directions - d : d));
 }
 
 /*
