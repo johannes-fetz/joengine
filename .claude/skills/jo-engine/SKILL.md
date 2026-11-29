@@ -38,7 +38,9 @@ most of the hardware; use it, and follow its rules.
   model drawn often. Big data read rarely can go to the slow work RAM.
 - **Both CPUs**: the master CPU runs the game, `jo_core_exec_on_slave()` gives a job to the slave CPU (draw half of the
   scene, compute the physics), `jo_core_wait_for_slave()` waits for it. A job reads the shared data without the cache of
-  the other CPU: see the header (`core.h`). The slave stack is small: no big local arrays in its jobs.
+  the other CPU: see the header (`core.h`). The slave stack is small: no big local arrays in its jobs. A work on rows
+  (a picture drawn by the CPUs, a decoder, a list of items): `jo_core_split_rows()` shares it and moves the split so that
+  both CPUs take the same time. A loop that waits for the other CPU: `jo_cpu_pause()` (no bus access).
 - **One mesh per object**: `jo_3d_mesh_draw()` or a JOM model, not quads drawn one by one with `jo_3d_draw()` or
   `jo_3d_draw_array()` (about 1.7 times slower: each call transforms and prepares on its own). A sprite facing the
   camera in 3D: `jo_3d_draw_billboard()` or `jo_3d_draw_standing_sprite()`, about a third of `jo_3d_draw_sprite()`.
@@ -68,14 +70,14 @@ Details and the costs: `references/performance.md`.
 | Input | `jo_is_pad1_key_pressed()`, `jo_is_pad1_key_down()`, `input.h` for the other ports and devices |
 | 2D | `jo_sprite_add_tga()`, `jo_sprite_draw3D()`, `jo_sprite_draw3D_and_rotate()`, the sprite packs (`jo_sprite_add_pack()`: 16 colors sprites with their anchors, `jo_sprite_draw_anchored()`, `jo_sprite_draw_anchored_turned_fixed()`, `jo_sprite_draw_anchored_scaled_fixed()`), `jo_hitbox_detection()`, `map.h`, `sprite_animator.h`, `physics.h` (a platform game, in `jo_fixed`) |
 | Colors of sprites | `jo_sprite_set_lut()` (a palette swap: the same pixels in other colors), `jo_sprite_add_4bits_image()` and `jo_sprite_set_palette_4bits()` (16 colors sprites in sub-palettes of the color RAM), `jo_sprite_set_palette_code()` |
-| Backgrounds | `vdp2.h`, `background.h`, `palette.h`, `tga.h`; `jo_effect_tint()` (the light of a place), `jo_vdp2_blend_sprites_of_priority()` (sprites mixed by the VDP2) |
+| Backgrounds | `vdp2.h`, `background.h`, `palette.h`, `tga.h`; `jo_effect_tint()` (the light of a place), `jo_vdp2_blend_sprites_of_priority()` (sprites mixed by the VDP2), `jo_vdp2_start_framebuffer()` (a bitmap drawn by the CPUs: a video, a software renderer) |
 | 3D | `jo_3d_load_model()`, `jo_3d_model_draw()`, `jo_3d_camera_*()`, `jo_3d_push_matrix()`, `jo_3d_translate_matrix_fixed()`, `jo_3d_rotate_matrix()`, `jo_3d_set_depth_bias()` |
 | Levels, entities | `level.h`, `cell.h` (rooms and portals), `entity.h`, `water.h`, `light.h` |
-| Files | `jo_fs_read_file()` (reads the files compressed by `jo_lz.py`), `jo_fs_open()` for streaming, `jo_fs_get_read_stats()` (the time of a loading) |
-| Sound | `jo_audio_load_wav()`, `jo_audio_load_pcm()`, `jo_audio_play_sound()`, `jo_audio_play_sound_on_channel()`, `jo_audio_set_channel_sample_rate()` (pitch), `jo_audio_play_music()` (a WAV streamed, PCM or IMA ADPCM), `jo_audio_set_music_volume()`, `jo_audio_play_cd_track()` |
+| Files | `jo_fs_read_file()` (reads the files compressed by `jo_lz.py`), `jo_fs_open()` for streaming, `jo_fs_records_open()` and `jo_fs_records_read()` (records read ahead while the game runs, a frame never waits for the drive), `jo_fs_get_read_stats()` (the time of a loading) |
+| Sound | `jo_audio_load_wav()`, `jo_audio_load_pcm()`, `jo_audio_play_sound()`, `jo_audio_play_sound_on_channel()`, `jo_audio_set_channel_sample_rate()` (pitch), `jo_audio_play_music()` (a WAV streamed, PCM or IMA ADPCM), `jo_audio_set_music_volume()`, `jo_audio_play_cd_track()`, `jo_audio_stream_open()` and `jo_audio_stream_write()` (a ring of samples fed by the game: the sound of a video, voices); with `JO_COMPILE_WITH_AUDIO_DRIVER_MODULE = 1` the 68000 decodes the IMA ADPCM (`JO_AUDIO_DRIVER_IMA_MAX_RATE`) |
 | A 3D view in a texture | `render_to_image.h` (`jo_3d_render_to_image_init()`) |
 | Save | `backup.h` |
-| Profiling | `JO_COMPILE_WITH_PROFILER_MODULE = 1`, `jo_profile_begin()`, `jo_profile_end()`, `jo_profile_print()` |
+| Profiling | `JO_COMPILE_WITH_PROFILER_MODULE = 1`, `jo_profile_begin()`, `jo_profile_end()`, `jo_profile_print()`; the hot instructions: `jo_profile_sampling_start()` with `JO_PROFILE_SAMPLING_BIN_SIZE=2`, then `tools/pcprof_report.py` |
 
 ## 3D without glitches (short)
 
