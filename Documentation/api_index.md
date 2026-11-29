@@ -238,6 +238,7 @@ In the makefile of the game: JO_COMPILE_WITH_AUDIO_MODULE = 1.
 - `jo_audio_set_channel_reverb(const unsigned char channel, const unsigned char level) -> void`: Change the send of the sound played on a channel to the reverberation (JO_COMPILE_WITH_AUDIO_DSP_MODULE)
 - `jo_audio_reverb` (JO_COMPILE_WITH_AUDIO_DSP_MODULE = 1): The reverberation of a room (the DSP of the SCSP: jo_audio_set_reverb())
 - `jo_audio_set_reverb(const jo_audio_reverb * const reverb) -> void` (JO_COMPILE_WITH_AUDIO_DSP_MODULE = 1): Set the reverberation of the DSP of the SCSP (a room: the sounds whose field reverb is not 0 go there)
+- `JO_AUDIO_DRIVER_IMA_MAX_RATE` (JO_COMPILE_WITH_AUDIO_DRIVER_MODULE = 1): The 68000 decodes the IMA ADPCM of the music and of the stream up to this rate (samples per second, of all the channels: 48000 is 48000 Hz mono or 24000 Hz stereo), the SH-2 beyond. Its decoder takes...
 - `jo_tone_waveform` (JO_COMPILE_WITH_AUDIO_DRIVER_MODULE = 1): Waveform of a tone
 - `jo_audio_tone` (JO_COMPILE_WITH_AUDIO_DRIVER_MODULE = 1): A tone made by the SCSP (no sample: a sine, FM, or the noise generator), see jo_audio_play_tone()
 - `jo_audio_play_tone(const jo_audio_tone * const tone, const unsigned char channel) -> void` (JO_COMPILE_WITH_AUDIO_DRIVER_MODULE = 1): Play a tone made by the SCSP on a channel (FM, glide, tremolo, noise: no sample in the sound RAM)
@@ -257,6 +258,15 @@ In the makefile of the game: JO_COMPILE_WITH_AUDIO_MODULE = 1.
 - `jo_audio_is_music_paused(void) -> bool` (JO_COMPILE_WITH_FS_MODULE, on by default): Check if the music is paused (jo_audio_pause_music())
 - `jo_audio_set_music_volume(const unsigned char volume) -> void` (JO_COMPILE_WITH_FS_MODULE, on by default): Set the volume of the music (jo_audio_play_music())
 - `jo_audio_get_music_underruns(void) -> unsigned int` (JO_COMPILE_WITH_FS_MODULE, on by default): Count the times the music had no data to play (the drive was too late: a silence of about 0.1 s)
+- `jo_audio_stream_format` (JO_COMPILE_WITH_FS_MODULE, on by default): The samples of a stream (see jo_audio_stream_write())
+- `jo_audio_stream_open(const jo_audio_stream_format format, const int channels, const int rate, const int ring_samples) -> bool` (JO_COMPILE_WITH_FS_MODULE, on by default): Open a stream: a ring of samples in the sound RAM, played in a loop by the SCSP, that the game fills at its pace (the sound of a video, voices read from the CD, sounds made by the game)
+- `jo_audio_stream_write(const void * const data, const unsigned int samples) -> bool` (JO_COMPILE_WITH_FS_MODULE, on by default): Add samples after the ones written (they play after them)
+- `jo_audio_stream_room(void) -> unsigned int` (JO_COMPILE_WITH_FS_MODULE, on by default): Samples per channel that can be written now (jo_audio_stream_write())
+- `jo_audio_stream_play(void) -> void` (JO_COMPILE_WITH_FS_MODULE, on by default): Start to play the stream, from its first sample (the samples written before play first)
+- `jo_audio_stream_played(void) -> unsigned int` (JO_COMPILE_WITH_FS_MODULE, on by default): Samples per channel played since jo_audio_stream_play(): the clock of the stream (a video shows its frames at the time of its sound)
+- `jo_audio_stream_written(void) -> unsigned int` (JO_COMPILE_WITH_FS_MODULE, on by default): Samples per channel written since jo_audio_stream_open()
+- `jo_audio_stream_set_volume(const unsigned char volume) -> void` (JO_COMPILE_WITH_FS_MODULE, on by default): Set the volume of the stream
+- `jo_audio_stream_close(void) -> void` (JO_COMPILE_WITH_FS_MODULE, on by default): Stop the stream and free its place in the sound RAM
 - `jo_audio_make_resident(jo_sound *sound) -> bool`: Keep a sound in the sound RAM (512 KB) and free its copy in the work RAM (the jo_malloc() memory)
 - `jo_audio_free_resident(void) -> void`: Forget all the resident sounds (a new level): their room in the sound RAM is free again
 - `jo_audio_free_pcm(jo_sound *sound) -> void`: Free pcm sound loaded with jo_audio_load_pcm()

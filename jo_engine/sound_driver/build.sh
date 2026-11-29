@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds the sound driver of the 68000 (driver.c) and writes ../audio_driver_68k.h (the binary as a C array, included
+# Builds the sound driver of the 68000 (driver.c, ima.S) and writes ../audio_driver_68k.h (the binary as a C array, included
 # by audio.c). Linux: sudo apt install gcc-m68k-linux-gnu
 set -e
 cd "$(dirname "$0")"
@@ -7,7 +7,7 @@ CC=${CC:-m68k-linux-gnu-gcc}
 OBJCOPY=${OBJCOPY:-m68k-linux-gnu-objcopy}
 $CC -m68000 -Os -ffreestanding -fno-builtin -nostdlib -fno-pic -fomit-frame-pointer -W -Wall -Wextra -Werror \
     --param=min-pagesize=0 \
-    -Wl,--build-id=none -Wl,--no-warn-rwx-segments -Wl,-z,noexecstack -T driver.ld -o driver.elf crt0.S driver.c -lgcc
+    -Wl,--build-id=none -Wl,--no-warn-rwx-segments -Wl,-z,noexecstack -T driver.ld -o driver.elf crt0.S driver.c ima.S -lgcc
 $OBJCOPY -O binary driver.elf driver.bin
 python3 - <<'PY'
 data = open('driver.bin', 'rb').read()

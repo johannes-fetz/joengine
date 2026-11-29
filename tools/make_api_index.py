@@ -51,6 +51,20 @@ def brief_of(comment):
     return text
 
 
+def without_attributes(decl):
+    """A declaration without its __attribute__((...)) (deprecated, aligned...)"""
+    while True:
+        k = decl.find('__attribute__')
+        if k < 0:
+            return clean(decl)
+        depth = 0
+        for j in range(decl.index('(', k), len(decl)):
+            depth += {'(': 1, ')': -1}.get(decl[j], 0)
+            if depth == 0:
+                break
+        decl = decl[:k] + ' ' + decl[j + 1:]
+
+
 def declaration_after(text, pos):
     """The declaration after a doc comment: (kind, name, signature) or None"""
     rest = text[pos:].lstrip()
@@ -67,7 +81,7 @@ def declaration_after(text, pos):
         k = rest.find(stop)
         if k >= 0:
             end = min(end, k)
-    decl = clean(rest[:end])
+    decl = without_attributes(rest[:end])
     if decl.startswith('typedef'):
         if rest[end:end + 1] == '{':
             # (typedef struct { ... } name;)

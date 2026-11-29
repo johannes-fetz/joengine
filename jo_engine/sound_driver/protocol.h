@@ -31,10 +31,13 @@
 ** sound RAM. Included by the driver (sound_driver/driver.c) and by the engine (audio.c).
 **
 ** The sound RAM (offsets, the 68000 sees them at the same addresses):
-**   0x0000 - 0x0AFF   the driver: its vectors, its code, its data, its stack
-**   0x0B00 - 0x0B0F   the mailbox: the state of the driver, the indexes of the queue
+**   0x0000 - 0x0AFF   the driver: its vectors, its code, its constants
+**   0x0B00 - 0x0B0F   the mailbox: the state of the driver, the indexes of the queues
+**   0x0B10 - 0x0B8F   the queue of the decoding jobs: 8 jobs of 16 bytes (IMA ADPCM, see JO_DRIVER_JOBS)
 **   0x0C00 - 0x0FFF   the queue of the commands: 32 commands of 32 bytes, written by the SH-2, run by the 68000
-**   0x1000 - ...      the sounds (and the waveform of the tones)
+**   0x1000 - 0x263F   the table of the IMA ADPCM decoder, built by the driver at its start
+**   0x2640 - 0x27FF   the variables of the driver, its stack (from 0x2800 down)
+**   0x2800 - ...      the sounds (and the waveform of the tones)
 **
 ** The SH-2 writes a command at the head of the queue, then the head; the 68000 runs the commands from the tail to the
 ** head, then writes the tail. The commands of a batch (written between 2 reads of the head) start together: the slots
@@ -45,7 +48,7 @@
 #ifndef __JO_SOUND_DRIVER_PROTOCOL_H__
 # define __JO_SOUND_DRIVER_PROTOCOL_H__
 
-/** @brief End of the driver (its stack is below) */
+/** @brief End of the code of the driver (its variables and its stack: below JO_DRIVER_AREA_END) */
 # define JO_DRIVER_CODE_END             (0x0B00)
 /** @brief The driver writes JO_DRIVER_MAGIC there when it runs */
 # define JO_DRIVER_STATE                (0x0B00)
@@ -56,12 +59,49 @@
 # define JO_DRIVER_TAIL                 (0x0B04)
 /** @brief Milliseconds counted by the driver (its timer: the SH-2 can see that it runs) */
 # define JO_DRIVER_TICKS                (0x0B06)
+/** @brief The head of the queue of the jobs (written by the SH-2) */
+# define JO_DRIVER_JOB_HEAD             (0x0B08)
+/** @brief The tail of the queue of the jobs (written by the 68000 when a job is done) */
+# define JO_DRIVER_JOB_TAIL             (0x0B0A)
 /** @brief The queue of the commands */
 # define JO_DRIVER_QUEUE                (0x0C00)
 # define JO_DRIVER_QUEUE_LENGTH         (32)
 # define JO_DRIVER_COMMAND_SIZE         (32)
+/** @brief The table of the IMA ADPCM decoder: for each step index (89) and each code (16), a long: the difference
+ *  added to the sample (bits 31-16, signed), the next step index x 64 (bits 15-0: the offset of its entries in bytes) */
+# define JO_DRIVER_IMA_TABLE            (0x1000)
 /** @brief The first byte of the sound RAM after the driver */
-# define JO_DRIVER_AREA_END             (0x1000)
+# define JO_DRIVER_AREA_END             (0x2800)
+
+/*
+** The jobs: IMA ADPCM decoded by the 68000 into a ring of samples of the sound RAM (16 bits, played by a slot). The
+** jobs are done in order, a few samples at a time between the commands (a key on waits for 2 ms at most). The SH-2
+** writes the job at the head, then the head; the 68000 writes the tail when the job is done: its compressed bytes can
+** be overwritten then
+*/
+/** @brief The queue of the jobs */
+# define JO_DRIVER_JOBS                 (0x0B10)
+# define JO_DRIVER_JOB_LENGTH           (8)
+# define JO_DRIVER_JOB_SIZE             (16)
+/** @brief A job (16 bytes, the words in this order):
+ *  word 0: flags (JO_DRIVER_JOB_xxx), word 1: samples per channel, words 2-3: the compressed bytes (sound RAM offset),
+ *  words 4-5: the ring of the first channel (sound RAM offset; the second channel at ring + ring samples x 2 + 4: a copy
+ *  of the first sample after the ring, for the interpolation of the SCSP), word 6: ring samples - 1 (a power of 2 - 1),
+ *  word 7: the place of the first sample in the ring */
+/** @brief Flags: 2 channels */
+# define JO_DRIVER_JOB_STEREO           (0x0001)
+/** @brief Flags: the bytes of a block of a WAV file (IMA ADPCM, Microsoft): the low code of each byte first; in stereo, 4
+ *  bytes of the left channel (8 samples), then 4 of the right one */
+# define JO_DRIVER_JOB_WAV              (0x0000)
+/** @brief Flags: a chunk: for each channel, a header (the sample: 16 bits big endian, the step index: 8 bits, 0) then its
+ *  codes, the high code of each byte first (the header gives the state: its sample is not played) */
+# define JO_DRIVER_JOB_CHUNK            (0x0002)
+/** @brief Flags (JO_DRIVER_JOB_WAV): the start of a block: its header first (for each channel: the sample, 16 bits little
+ *  endian, the step index, 0), its sample is the first sample of the job. Without it, the job goes on with the state of
+ *  the last job of the same stream */
+# define JO_DRIVER_JOB_BLOCK_START      (0x0004)
+/** @brief Flags: the stream (2 streams decoded by the driver: 0 and 1, each one has its state) */
+# define JO_DRIVER_JOB_STREAM(N)        ((N) << 3)
 
 /*
 ** The commands: word 0: the command (bits 15-8) and the slot (bits 7-0)

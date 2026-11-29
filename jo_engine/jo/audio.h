@@ -205,6 +205,14 @@ void    jo_audio_set_reverb(const jo_audio_reverb * const reverb);
 
 #ifdef JO_COMPILE_WITH_AUDIO_DRIVER_SUPPORT
 
+#ifndef JO_AUDIO_DRIVER_IMA_MAX_RATE
+/** @brief The 68000 decodes the IMA ADPCM of the music and of the stream up to this rate (samples per second, of all the
+ *  channels: 48000 is 48000 Hz mono or 24000 Hz stereo), the SH-2 beyond. Its decoder takes about 1 % of the 68000 per
+ *  1000 samples per second (44100 Hz stereo: 83 %, too much with the commands of the sounds)
+ *  @remarks CCFLAGS += -DJO_AUDIO_DRIVER_IMA_MAX_RATE=64000 (for example) to change it */
+# define JO_AUDIO_DRIVER_IMA_MAX_RATE   (48000)
+#endif
+
 /** @brief Waveform of a tone */
 typedef enum
 {
@@ -325,6 +333,9 @@ bool     jo_audio_load_wav(const char * const filename, jo_sound *sound);
  *  @remarks ffmpeg -i MUSIC.MP3 -acodec adpcm_ima_wav -ar 32000 MUSIC.WAV
  *  @remarks ffmpeg -i MUSIC.MP3 -acodec pcm_s16le -ar 22050 MUSIC.WAV
  *  @remarks Not with the CD audio tracks (jo_audio_play_cd_track()): both use the drive
+ *  @remarks IMA ADPCM with the sound driver (JO_COMPILE_WITH_AUDIO_DRIVER_MODULE = 1): the 68000 decodes it (up to
+ *  JO_AUDIO_DRIVER_IMA_MAX_RATE), the SH-2 only copies the bytes read to the sound RAM. Without it, the master SH-2 decodes
+ *  it at each frame
  *  @remarks The call doesn't wait for the drive: the game goes on while it seeks the file and reads its start, the music
  *  plays a few frames later (jo_audio_is_music_playing() is true meanwhile). A file that can't be played stops it then
  *  (JO_DEBUG: an error)
@@ -360,6 +371,77 @@ void     jo_audio_set_music_volume(const unsigned char volume);
  *  @return Count since jo_audio_play_music()
  */
 unsigned int    jo_audio_get_music_underruns(void);
+
+/*
+** Streams: samples given by the game at its pace
+*/
+
+/** @brief The samples of a stream (see jo_audio_stream_write()) */
+typedef enum
+{
+    /** @brief Signed 8 bits */
+    JoAudioStreamPcm8,
+    /** @brief Signed 16 bits, big endian (the order of the Saturn) */
+    JoAudioStreamPcm16,
+    /** @brief IMA ADPCM chunks (4 bits per sample): for each channel, a header (the sample before the chunk: 16 bits big
+     *  endian, the step index: 8 bits, then 0), then the codes, the high code of each byte first (an odd count: the low
+     *  code of the last byte is not used). With the sound driver (JO_COMPILE_WITH_AUDIO_DRIVER_MODULE = 1), the 68000
+     *  decodes them (up to JO_AUDIO_DRIVER_IMA_MAX_RATE): the SH-2 only copies the chunk to the sound RAM */
+    JoAudioStreamImaAdpcm
+}                   jo_audio_stream_format;
+
+/** @brief Open a stream: a ring of samples in the sound RAM, played in a loop by the SCSP, that the game fills at its
+ *  pace (the sound of a video, voices read from the CD, sounds made by the game)
+ *  @param format Format of the samples given to jo_audio_stream_write()
+ *  @param channels 1 or 2 (2: left and right)
+ *  @param rate Samples per second (4000 to 88200: 22050 for a voice, 44100 for a music)
+ *  @param ring_samples Samples per channel in the ring: 4096 to 65536, a power of 2 (16384: 0.37 s at 44100 Hz). The
+ *  game can write the ring ahead by this many samples (minus the block of 4096 played)
+ *  @return false if the sound RAM has no room (the ring: ring_samples x 2 bytes per channel, 8 KB more for IMA ADPCM with
+ *  the sound driver)
+ *  @remarks The music (jo_audio_play_music()) stops: the stream takes its slots. The sounds of the channels play
+ *  @remarks The ring is silent until the samples are written: write the first ones, then jo_audio_stream_play()
+ */
+bool            jo_audio_stream_open(const jo_audio_stream_format format, const int channels, const int rate,
+                                     const int ring_samples);
+
+/** @brief Add samples after the ones written (they play after them)
+ *  @param data The samples: with 2 channels, those of the left channel, then the same count for the right one (IMA
+ *  ADPCM: the chunk of the left channel, then the chunk of the right one)
+ *  @param samples Samples per channel (65535 at most for IMA ADPCM)
+ *  @return false if the ring has no room for them (jo_audio_stream_room(): they are not written, give them later)
+ *  @remarks The data can be freed after the call
+ */
+bool            jo_audio_stream_write(const void * const data, const unsigned int samples);
+
+/** @brief Samples per channel that can be written now (jo_audio_stream_write())
+ *  @return Count
+ */
+unsigned int    jo_audio_stream_room(void);
+
+/** @brief Start to play the stream, from its first sample (the samples written before play first)
+ *  @remarks With the sound driver, it waits for the 68000 to decode the samples given before (a few ms)
+ */
+void            jo_audio_stream_play(void);
+
+/** @brief Samples per channel played since jo_audio_stream_play(): the clock of the stream (a video shows its frames at
+ *  the time of its sound)
+ *  @return Count (estimated between 2 blocks of 4096 samples from the frames: a frame of precision)
+ */
+unsigned int    jo_audio_stream_played(void);
+
+/** @brief Samples per channel written since jo_audio_stream_open()
+ *  @return Count (jo_audio_stream_written() - jo_audio_stream_played(): the samples ahead)
+ */
+unsigned int    jo_audio_stream_written(void);
+
+/** @brief Set the volume of the stream
+ *  @param volume Volume (JO_MIN_AUDIO_VOLUME to JO_MAX_AUDIO_VOLUME)
+ */
+void            jo_audio_stream_set_volume(const unsigned char volume);
+
+/** @brief Stop the stream and free its place in the sound RAM */
+void            jo_audio_stream_close(void);
 
 #endif
 
