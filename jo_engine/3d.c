@@ -1724,6 +1724,47 @@ static int                                  __jo_3d_palette_light_levels = 0;
 /** @brief Color codes between 2 shades of a color (see jo_3d_set_palette_light()) */
 static int                                  __jo_3d_palette_light_stride = 0;
 
+#ifdef JO_COMPILE_WITH_3D_CEL_SHADING_SUPPORT
+
+/** @brief Levels of the light (0 to JO_3D_LIGHT_MAX_LEVEL): the level of each band (see jo_3d_set_light_bands()), the
+ *  identity without bands. Read by jo_3d_apply_light() and the assembly polygon loop (jo_3d_polygon_loop.light_bands) */
+static unsigned char                        __jo_3d_light_bands[JO_3D_LIGHT_MAX_LEVEL + 1];
+/** @brief The levels of the bands are this many times nearer to the neutral level than the middle of their band */
+# define JO_3D_LIGHT_BAND_SOFTNESS          (2)
+static bool                                 __jo_3d_light_bands_ready = false;
+
+void                                        jo_3d_set_light_bands(const int count)
+{
+    register int                            level;
+    int                                     band;
+    int                                     middle;
+
+    for (JO_ZERO(level); level <= JO_3D_LIGHT_MAX_LEVEL; ++level)
+    {
+        if (count < 2 || count > JO_3D_LIGHT_MAX_LEVEL + 1)
+        {
+            __jo_3d_light_bands[level] = (unsigned char)level;
+            continue;
+        }
+        // (the band of the level, then the middle of the band, half as far from the neutral level: the bands of the
+        // ends were black and white; computed once, the divisions don't matter)
+        band = level * count / (JO_3D_LIGHT_MAX_LEVEL + 1);
+        middle = (JO_MULT_BY_2(band) + 1) * (JO_3D_LIGHT_MAX_LEVEL + 1) / JO_MULT_BY_2(count);
+        __jo_3d_light_bands[level] = (unsigned char)(JO_3D_LIGHT_NEUTRAL_LEVEL + (middle - JO_3D_LIGHT_NEUTRAL_LEVEL) / JO_3D_LIGHT_BAND_SOFTNESS);
+    }
+    __jo_3d_light_bands_ready = true;
+}
+
+/** @brief The table of the bands (the identity until jo_3d_set_light_bands() is called) */
+static  __jo_force_inline const unsigned char *jo_3d_light_bands(void)
+{
+    if (!__jo_3d_light_bands_ready)
+        jo_3d_set_light_bands(0);
+    return (__jo_3d_light_bands);
+}
+
+#endif /* JO_COMPILE_WITH_3D_CEL_SHADING_SUPPORT */
+
 void                                        jo_3d_set_palette_light(const int levels, const int stride)
 {
     __jo_3d_palette_light_levels = levels > 0 && levels <= JO_3D_LIGHT_MAX_LEVEL + 1 ? levels : 0;
@@ -1764,6 +1805,10 @@ static  __jo_force_inline void              jo_3d_apply_light(jo_vdp1_command *c
     level = JO_3D_LIGHT_NEUTRAL_LEVEL;
     if (d)
         level += (-JO_MULT_BY_16(d) + (d > 0 ? 1 : -1)) >> 16;
+#ifdef JO_COMPILE_WITH_3D_CEL_SHADING_SUPPORT
+    // Cel shading: the level of its band (see jo_3d_set_light_bands())
+    level = jo_3d_light_bands()[level];
+#endif
     if (__jo_3d_palette_light_levels && (attribute->sort & JO_3D_USE_TEXTURE ?
         (attribute->draw_mode & JO_VDP1_COLOR_MODE_MASK) == JO_VDP1_COLOR_MODE_16_BANK : !(attribute->color & JO_COLOR_SATURN_MSB)))
     {
@@ -6555,6 +6600,9 @@ typedef struct
     int                                     palette_light_stride; // 92
     const unsigned char                     *light_clamp;   // 96: jo_3d_light_clamp
     unsigned int                            hires;          // 100: __jo_screen.hires (no gouraud for the lit textures)
+#ifdef JO_COMPILE_WITH_3D_CEL_SHADING_SUPPORT
+    const unsigned char                     *light_bands;   // 104: the level of each level (see jo_3d_set_light_bands())
+#endif
 }                                           jo_3d_polygon_loop;
 _Static_assert(__builtin_offsetof(jo_3d_polygon_loop, gouraud_offset) == 52, "__jo_3d_polygon_loop: offset of gouraud_offset");
 _Static_assert(__builtin_offsetof(jo_3d_polygon_loop, no_subdivision) == 56, "__jo_3d_polygon_loop: offset of no_subdivision");
@@ -6567,6 +6615,9 @@ _Static_assert(__builtin_offsetof(jo_3d_polygon_loop, attributes) == 80 && __bui
                __builtin_offsetof(jo_3d_polygon_loop, palette_light_stride) == 92 &&
                __builtin_offsetof(jo_3d_polygon_loop, light_clamp) == 96 && __builtin_offsetof(jo_3d_polygon_loop, hires) == 100,
                "__jo_3d_polygon_loop: offsets of the light");
+#ifdef JO_COMPILE_WITH_3D_CEL_SHADING_SUPPORT
+_Static_assert(__builtin_offsetof(jo_3d_polygon_loop, light_bands) == 104, "__jo_3d_polygon_loop: offset of light_bands");
+#endif
 /* The light in the assembly loop (label 42, as jo_3d_apply_light()): the layout of its context, the values it tests */
 _Static_assert(__builtin_offsetof(jo_3d_light_context, ready) == 0 && __builtin_offsetof(jo_3d_light_context, uniform_scale) == 1 &&
                sizeof(bool) == 1 && __builtin_offsetof(jo_3d_light_context, light) == 4 &&
@@ -8090,7 +8141,15 @@ __asm__(
 "    add r1, r3\n"
      /* the palette lighting (jo_3d_set_palette_light()): a texture in a color bank, or a color of the palette: the color +
         ((level x levels) >> 5) x stride */
-"1:  mov #88, r0\n"
+"1:\n"
+#ifdef JO_COMPILE_WITH_3D_CEL_SHADING_SUPPORT
+     /* cel shading: the level of its band (jo_3d_polygon_loop.light_bands, see jo_3d_set_light_bands()) */
+"    mov #104, r0\n"
+"    mov.l @(r0, r14), r1\n"
+"    mov r3, r0\n"
+"    mov.b @(r0, r1), r3\n"
+#endif
+"    mov #88, r0\n"
 "    mov.l @(r0, r14), r1\n"
 "    tst r1, r1\n"
 "    bt 63f\n"
@@ -8637,6 +8696,9 @@ static bool                                 jo_3d_draw_polygons(jo_3d_cpu_contex
     loop.palette_light_stride = __jo_3d_palette_light_stride;
     loop.light_clamp = jo_3d_light_clamp;
     loop.hires = __jo_screen.hires ? 1 : 0;
+#ifdef JO_COMPILE_WITH_3D_CEL_SHADING_SUPPORT
+    loop.light_bands = jo_3d_light_bands();
+#endif
     // (a tint: the tinted copy of the gouraud tables of the object, see jo_3d_set_tint(); both loops add the offset. The
     // tinted objects went through the C loop: the characters of a lit room, 19 microseconds per polygon instead of 5)
     ctx->gouraud_offset = ctx->slave ? jo_3d_slave_tint_offset(pdata) : jo_3d_tint_offset(pdata);
@@ -9074,6 +9136,12 @@ bool                                        __jo_3d_draw_ranges(const jo_3d_poly
 
 const jo_3d_polygon_data                    *(*__jo_3d_master_polygon_filter)(const jo_3d_polygon_data * const pdata) = JO_NULL;
 
+#ifdef JO_COMPILE_WITH_3D_CEL_SHADING_SUPPORT
+/** @brief The polygon data drawn last by the master CPU (see __jo_3d_draw_ranges_from()): its vertices are those of the
+ *  CPU. Cleared by jo_3d_draw_outline(): an object not drawn after it (out of the view) has no outline */
+static const jo_3d_polygon_data             *__jo_3d_outline_last_drawn = JO_NULL;
+#endif
+
 bool                                        __jo_3d_draw_ranges_from(const jo_3d_polygon_data * pdata, const unsigned int first_point,
                                                                      const unsigned int point_count,
                                                                      const jo_3d_polygon_range * const ranges, const int range_count)
@@ -9084,6 +9152,10 @@ bool                                        __jo_3d_draw_ranges_from(const jo_3d
     unsigned int                            used;
     bool                                    result;
 
+#ifdef JO_COMPILE_WITH_3D_CEL_SHADING_SUPPORT
+    // (its vertices: those of the master CPU until the next object, see jo_3d_draw_outline())
+    __jo_3d_outline_last_drawn = pdata;
+#endif
     if (__jo_3d_master_polygon_filter != JO_NULL && (pdata = __jo_3d_master_polygon_filter(pdata)) == JO_NULL)
         return (true);
     __jo_3d_master.matrix = JO_3D_CURRENT_MATRIX;
@@ -9878,6 +9950,304 @@ jo_3d_mesh                  *jo_3d_create_sphere(const int radius, const unsigne
         mesh->data.attributes[slice].plane = JO_3D_SINGLE_PLANE;
     return (mesh);
 }
+
+#ifdef JO_COMPILE_WITH_3D_CEL_SHADING_SUPPORT
+
+/*
+** Outlines of the cel shading (jo_3d_draw_outline()): the edges between a polygon facing the camera and a polygon facing
+** away (the silhouette, and the open edges of a polygon facing the camera), drawn by the VDP1 as lines over the polygons
+** of the object. The edges are found once (jo_3d_create_outline()); each frame, the facing of each polygon is the sign of
+** the cross product of its diagonals on the screen (as the polygon loop), with the vertices transformed by the drawing of
+** the object just before (the vertices of the master CPU).
+*/
+
+/** @brief The second polygon of an open edge */
+# define JO_3D_OUTLINE_NO_POLYGON           (0xFFFF)
+/** @brief Facing of a polygon (jo_3d_outline.facing): away from the camera, to the camera, unknown (a vertex behind the
+ *  near plane or far outside of the screen: its position on the screen is not computed) */
+# define JO_3D_OUTLINE_BACK                 (0)
+# define JO_3D_OUTLINE_FRONT                (1)
+# define JO_3D_OUTLINE_UNKNOWN              (2)
+/** @brief The vertex codes that leave the facing unknown */
+# define JO_3D_OUTLINE_UNKNOWN_CODES        (JO_3D_CODE_NEAR | JO_3D_CODE_GUARD | JO_3D_CODE_VIEW)
+/** @brief Sort keys the lines are nearer than the nearest point of their polygon facing the camera (drawn over it) */
+# define JO_3D_OUTLINE_DEPTH_OFFSET         (1)
+/** @brief Thickest line (pixels) */
+# define JO_3D_OUTLINE_MAX_THICKNESS        (2)
+/** @brief The draw mode of the lines: one RGB color */
+# define JO_3D_OUTLINE_DRAW_MODE            (JO_VDP1_COLOR_MODE_RGB | JO_VDP1_END_CODE_DISABLE | JO_VDP1_TRANSPARENT_PIXEL_DISABLE)
+
+/** @brief An edge of 2 polygons (sort key of the edges: the 2 vertices, the smallest one in the high half) */
+typedef struct
+{
+    unsigned int                            key;
+    unsigned short                          polygon;
+}                                           jo_3d_outline_side;
+
+/** @brief Sort the sides of the edges by their key (heap sort: no recursion, no memory, at the creation only) */
+static void                                 jo_3d_outline_sort(jo_3d_outline_side * const sides, const unsigned int count)
+{
+    jo_3d_outline_side                      tmp;
+    unsigned int                            start;
+    unsigned int                            end;
+    unsigned int                            root;
+    unsigned int                            child;
+
+    if (count < 2)
+        return;
+    for (start = JO_DIV_BY_2(count); start-- > 0;)
+        for (root = start; (child = JO_MULT_BY_2(root) + 1) < count; root = child)
+        {
+            if (child + 1 < count && sides[child + 1].key > sides[child].key)
+                ++child;
+            if (sides[root].key >= sides[child].key)
+                break;
+            tmp = sides[root];
+            sides[root] = sides[child];
+            sides[child] = tmp;
+        }
+    for (end = count - 1; end > 0; --end)
+    {
+        tmp = sides[0];
+        sides[0] = sides[end];
+        sides[end] = tmp;
+        for (root = 0; (child = JO_MULT_BY_2(root) + 1) < end; root = child)
+        {
+            if (child + 1 < end && sides[child + 1].key > sides[child].key)
+                ++child;
+            if (sides[root].key >= sides[child].key)
+                break;
+            tmp = sides[root];
+            sides[root] = sides[child];
+            sides[child] = tmp;
+        }
+    }
+}
+
+JO_LOW_WORK_RAM_CODE
+jo_3d_outline                               *jo_3d_create_outline(const jo_3d_polygon_data * const pdata)
+{
+    jo_3d_outline                           *outline;
+    jo_3d_outline_side                      *sides;
+    unsigned int                            side_count;
+    unsigned int                            i;
+    unsigned int                            j;
+    unsigned int                            k;
+    unsigned int                            a;
+    unsigned int                            b;
+    const unsigned short                    *v;
+
+    if (pdata == JO_NULL || pdata->polygons == JO_NULL || pdata->polygon_count == 0 || pdata->polygon_count >= JO_3D_OUTLINE_NO_POLYGON)
+        return (JO_NULL);
+    // The 4 sides of each polygon (3 for a triangle: its last 2 vertices are the same), sorted by their 2 vertices: the
+    // sides of an edge are next to each other
+    sides = (jo_3d_outline_side *)jo_malloc(JO_MULT_BY_4(pdata->polygon_count) * sizeof(jo_3d_outline_side));
+    if (sides == JO_NULL)
+        return (JO_NULL);
+    JO_ZERO(side_count);
+    for (JO_ZERO(i); i < pdata->polygon_count; ++i)
+    {
+        v = pdata->polygons[i].vertices;
+        for (JO_ZERO(j); j < 4; ++j)
+        {
+            a = v[j];
+            b = v[(j + 1) & 3];
+            if (a == b)
+                continue;
+            sides[side_count].key = a < b ? JO_MULT_BY_65536(a) | b : JO_MULT_BY_65536(b) | a;
+            sides[side_count++].polygon = (unsigned short)i;
+        }
+    }
+    jo_3d_outline_sort(sides, side_count);
+    // One edge for each key of 2 polygons or more: its first 2 (a fin: its other polygons are ignored). A side of one
+    // polygon (an open edge) is not outlined: the end of a part pushed into another one (a leg in a body)
+    JO_ZERO(k);
+    for (JO_ZERO(i); i < side_count; i = j)
+    {
+        for (j = i + 1; j < side_count && sides[j].key == sides[i].key; ++j)
+            ;
+        if (j > i + 1)
+            ++k;
+    }
+    outline = (jo_3d_outline *)jo_malloc(sizeof(jo_3d_outline) + k * sizeof(jo_3d_outline_edge) + pdata->polygon_count);
+    if (outline == JO_NULL)
+    {
+        jo_free(sides);
+        return (JO_NULL);
+    }
+    outline->edges = (jo_3d_outline_edge *)(outline + 1);
+    outline->facing = (unsigned char *)(outline->edges + k);
+    outline->edge_count = k;
+    outline->polygons = pdata->polygons;
+    outline->polygon_count = pdata->polygon_count;
+    JO_ZERO(k);
+    for (JO_ZERO(i); i < side_count; i = j)
+    {
+        for (j = i + 1; j < side_count && sides[j].key == sides[i].key; ++j)
+            ;
+        if (j == i + 1)
+            continue;
+        outline->edges[k].a = (unsigned short)JO_DIV_BY_65536(sides[i].key);
+        outline->edges[k].b = (unsigned short)(sides[i].key & JO_3D_INDEX_LOW_MASK);
+        outline->edges[k].p = sides[i].polygon;
+        outline->edges[k].q = sides[i + 1].polygon;
+        ++k;
+    }
+    jo_free(sides);
+    return (outline);
+}
+
+void                                        jo_3d_free_outline(jo_3d_outline * const outline)
+{
+    jo_free(outline);
+}
+
+/** @brief Write the command of an edge of the outline: a line (step 0), or a polygon one pixel wide (a, b, b + step,
+ *  a + step: the VDP1 draws its 2 long sides, a line 2 pixels thick in one command)
+ *  @return false if the command table is full
+ */
+static  __jo_force_inline bool              jo_3d_outline_command(jo_vdp1_command * const commands, unsigned short * const keys,
+                                                                  const unsigned int reserved, unsigned int * const used,
+                                                                  const int a, const int b, const int step,
+                                                                  const unsigned short key, const unsigned int mode_color)
+{
+    jo_3d_command_word                      *words;
+
+    if (*used >= reserved)
+        return (false);
+    keys[*used] = key;
+    words = (jo_3d_command_word *)&commands[(*used)++];
+    words[0] = (unsigned int)(step == 0 ? JO_VDP1_CMD_LINE : JO_VDP1_CMD_POLYGON) << 16;
+    words[1] = mode_color;
+    JO_ZERO(words[2]);
+    words[3] = (unsigned int)a;
+    words[4] = (unsigned int)b;
+    words[5] = (unsigned int)(b + step);
+    words[6] = (unsigned int)(a + step);
+    JO_ZERO(words[7]);
+    return (true);
+}
+
+/** @brief A position packed as in a VDP1 command (x in the high half) moved by one pixel */
+# define JO_3D_OUTLINE_STEP_X               (0x10000)
+# define JO_3D_OUTLINE_STEP_Y               (1)
+
+/** @brief Check if polygon data has the polygons of an outline: the same ones, or a copy with the same vertices (the
+ *  polygon data of a vertex animation, see jo_3d_model_draw_morph(): its own normals)
+ */
+static bool                                 jo_3d_is_outline_of(const jo_3d_outline * const outline, const jo_3d_polygon_data * const pdata)
+{
+    const unsigned short                    *a;
+    const unsigned short                    *b;
+    unsigned int                            i;
+    register unsigned int                   k;
+
+    if (pdata == JO_NULL || outline == JO_NULL || pdata->polygon_count != outline->polygon_count)
+        return (false);
+    if (pdata->polygons == outline->polygons)
+        return (true);
+    // (once per draw: the vertices of the first and the last polygons)
+    for (JO_ZERO(i); i < outline->polygon_count; i += outline->polygon_count - 1)
+    {
+        a = pdata->polygons[i].vertices;
+        b = outline->polygons[i].vertices;
+        for (JO_ZERO(k); k < 4; ++k)
+            if (a[k] != b[k])
+                return (false);
+        if (outline->polygon_count == 1)
+            break;
+    }
+    return (true);
+}
+
+int                                         jo_3d_draw_outline(jo_3d_outline * const outline, const jo_color color, const int thickness)
+{
+    const jo_3d_polygon_data                *pdata;
+    const jo_3d_cpu_context                 *ctx;
+    const jo_3d_vertex                      *v[4];
+    const jo_3d_vertex                      *va;
+    const jo_3d_vertex                      *vb;
+    const jo_3d_outline_edge                *e;
+    const jo_3d_outline_edge                *end;
+    unsigned char                           *facing;
+    jo_vdp1_command                         *commands;
+    unsigned short                          *keys;
+    unsigned int                            reserved;
+    unsigned int                            used;
+    unsigned int                            i;
+    unsigned int                            codes;
+    unsigned int                            mode_color;
+    unsigned int                            fp;
+    unsigned int                            fq;
+    const unsigned short                    *front_vertices;
+    jo_fixed                                z;
+    int                                     cross;
+    int                                     key;
+    int                                     step;
+    bool                                    front;
+
+    // (the vertices of the CPU are those of the object drawn last only, just after it is drawn)
+    pdata = __jo_3d_outline_last_drawn;
+    __jo_3d_outline_last_drawn = JO_NULL;
+    if (!jo_3d_is_outline_of(outline, pdata))
+        return (0);
+    ctx = &__jo_3d_master;
+    facing = outline->facing;
+    for (JO_ZERO(i); i < pdata->polygon_count; ++i)
+    {
+        v[0] = &ctx->vertices[pdata->polygons[i].vertices[0]];
+        v[1] = &ctx->vertices[pdata->polygons[i].vertices[1]];
+        v[2] = &ctx->vertices[pdata->polygons[i].vertices[2]];
+        v[3] = &ctx->vertices[pdata->polygons[i].vertices[3]];
+        codes = JO_3D_VERTEX_CODE(v[0]) | JO_3D_VERTEX_CODE(v[1]) | JO_3D_VERTEX_CODE(v[2]) | JO_3D_VERTEX_CODE(v[3]);
+        if (codes & JO_3D_OUTLINE_UNKNOWN_CODES)
+        {
+            facing[i] = JO_3D_OUTLINE_UNKNOWN;
+            continue;
+        }
+        // (a dual plane polygon faces the camera on both sides: its open edges are outlined)
+        if (pdata->attributes[i].plane != JO_3D_SINGLE_PLANE)
+        {
+            facing[i] = JO_3D_OUTLINE_FRONT;
+            continue;
+        }
+        cross = (JO_3D_VERTEX_X(v[2]) - JO_3D_VERTEX_X(v[0])) * (JO_3D_VERTEX_Y(v[3]) - JO_3D_VERTEX_Y(v[1])) -
+                (JO_3D_VERTEX_X(v[3]) - JO_3D_VERTEX_X(v[1])) * (JO_3D_VERTEX_Y(v[2]) - JO_3D_VERTEX_Y(v[0]));
+        front = ctx->mirror ? cross <= 0 : cross >= 0;
+        facing[i] = front ? JO_3D_OUTLINE_FRONT : JO_3D_OUTLINE_BACK;
+    }
+    commands = __jo_vdp1_reserve_commands(JO_3D_RESERVE_ALL_COMMANDS, &keys, &reserved);
+    JO_ZERO(used);
+    mode_color = ((unsigned int)(JO_3D_OUTLINE_DRAW_MODE | ctx->clip_mode) << 16) | (unsigned short)(color | JO_COLOR_SATURN_MSB);
+    for (e = outline->edges, end = e + outline->edge_count; e < end; ++e)
+    {
+        fp = facing[e->p];
+        fq = facing[e->q];
+        // The silhouette: one side to the camera, the other one away (unknown: not drawn)
+        if (fp == fq || fp == JO_3D_OUTLINE_UNKNOWN || fq == JO_3D_OUTLINE_UNKNOWN)
+            continue;
+        va = &ctx->vertices[e->a];
+        vb = &ctx->vertices[e->b];
+        // Sorted in front of the nearest point of its polygon facing the camera: the polygon (sorted on its center,
+        // nearer than the edge on the silhouette of a round shape) was drawn over the line
+        front_vertices = pdata->polygons[fp == JO_3D_OUTLINE_FRONT ? e->p : e->q].vertices;
+        z = JO_MIN(JO_MIN(JO_3D_VERTEX_Z(&ctx->vertices[front_vertices[0]]), JO_3D_VERTEX_Z(&ctx->vertices[front_vertices[1]])),
+                   JO_MIN(JO_3D_VERTEX_Z(&ctx->vertices[front_vertices[2]]), JO_3D_VERTEX_Z(&ctx->vertices[front_vertices[3]])));
+        key = JO_FIXED_TO_INT(z) + *ctx->depth_bias - JO_3D_OUTLINE_DEPTH_OFFSET;
+        key = key < 0 ? 0 : (key > JO_VDP1_MAX_KEY ? JO_VDP1_MAX_KEY : key);
+        // 2 pixels: one pixel more below a line more horizontal than vertical, on the right of the others
+        JO_ZERO(step);
+        if (thickness >= JO_3D_OUTLINE_MAX_THICKNESS)
+            step = JO_ABS(JO_3D_VERTEX_X(vb) - JO_3D_VERTEX_X(va)) > JO_ABS(JO_3D_VERTEX_Y(vb) - JO_3D_VERTEX_Y(va)) ? JO_3D_OUTLINE_STEP_Y :
+                   JO_3D_OUTLINE_STEP_X;
+        if (!jo_3d_outline_command(commands, keys, reserved, &used, va->xy, vb->xy, step, (unsigned short)key, mode_color))
+            break;
+    }
+    __jo_vdp1_commit_commands(used);
+    return ((int)used);
+}
+
+#endif /* JO_COMPILE_WITH_3D_CEL_SHADING_SUPPORT */
 
 void                        jo_3d_free_mesh(const jo_3d_mesh * const mesh)
 {

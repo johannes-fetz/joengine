@@ -541,6 +541,79 @@ bool                        jo_3d_set_polygon_indexes(const jo_3d_polygon_data *
  */
 void                        jo_3d_free_polygon_indexes(const jo_3d_polygon_data * const pdata);
 
+#ifdef JO_COMPILE_WITH_3D_CEL_SHADING_SUPPORT
+
+/*
+** Cel shading (JO_COMPILE_WITH_3D_CEL_SHADING_MODULE = 1 in the makefile): the light in a few flat bands, and black
+** outlines around the objects (their silhouette), as a cartoon
+*/
+
+/** @brief The light of the engine (jo_3d_light()) in bands: each lit polygon (JO_3D_USE_LIGHT, the material option
+ *  jo_light 1) takes one level for its whole band instead of its own level: flat shades, no gradient. The levels of the
+ *  bands are softer than the light (half as far from the color of the polygon: a shadow, not black)
+ *  @param count Number of bands: 2 (shadow and light), 3 (shadow, middle, light), up to 32; 0 or 1: no bands (the
+ *         levels of the light as without the cel shading)
+ *  @remarks All the lit polygons drawn from now on, both CPUs, every way the light is applied (colors, textures with
+ *           their gouraud tables of the light, the palette lighting of jo_3d_set_palette_light()). The light is one
+ *           level per polygon: a smooth model (many small polygons) gives shapes that follow its curves
+ *  @remarks Its cost: one read of a table of 32 bytes for each lit polygon (even without bands, the option compiled)
+ */
+void                        jo_3d_set_light_bands(const int count);
+
+/** @brief An edge of an outline (see jo_3d_create_outline()): its 2 vertices, its 2 polygons */
+typedef struct
+{
+    unsigned short          a;
+    unsigned short          b;
+    unsigned short          p;
+    unsigned short          q;
+}                           jo_3d_outline_edge;
+
+/** @brief The edges of a mesh for its outline (jo_3d_create_outline()) */
+typedef struct
+{
+    jo_3d_outline_edge      *edges;
+    unsigned int            edge_count;
+    const jo_3d_polygon     *polygons;      // The polygons of the mesh (checked by jo_3d_draw_outline())
+    unsigned int            polygon_count;
+    unsigned char           *facing;        // Each polygon, each frame: facing the camera or not (internal usage)
+}                           jo_3d_outline;
+
+/** @brief Find the edges of a mesh for its outline (when it is loaded: a sort of its edges)
+ *  @param pdata Polygon data (a mesh: &mesh->data, a model: &model->mesh->data)
+ *  @return The outline (one allocation: 8 bytes per edge, 1 byte per polygon, about 17 bytes per polygon for a closed
+ *          mesh), JO_NULL if out of memory or more than 65534 polygons
+ *  @remarks An edge is the side of 2 polygons that share its 2 vertices (the vertices welded by the converter, see
+ *           jo_model.py); a side of one polygon (an open edge: the end of a part pushed into another one, a leg in a
+ *           body) is not outlined. Free it with jo_3d_free_outline()
+ */
+jo_3d_outline               *jo_3d_create_outline(const jo_3d_polygon_data * const pdata);
+
+/** @brief Free an outline of jo_3d_create_outline()
+ *  @param outline Outline (JO_NULL: nothing)
+ */
+void                        jo_3d_free_outline(jo_3d_outline * const outline);
+
+/** @brief Draw the outline of the object just drawn (jo_3d_mesh_draw(), jo_3d_model_draw(), jo_3d_model_draw_morph(),
+ *  jo_3d_model_draw_pose()): VDP1 lines on its silhouette, the edges between a polygon facing the camera and a polygon
+ *  facing away
+ *  @param outline The outline of the object (jo_3d_create_outline() of its mesh or of its model)
+ *  @param color Color of the lines (JO_COLOR_Black for a cartoon)
+ *  @param thickness 1 or 2 pixels (2: a polygon one pixel wide for each edge, the same number of commands)
+ *  @return The number of lines (one VDP1 command each); 0 if the object of the outline was not drawn just before (out of
+ *          the view: see jo_3d_set_model_culling(), or another object drawn after it)
+ *  @remarks Master CPU only. It uses the positions on the screen of the vertices of the object (the drawing before, a
+ *           vertex animation or a pose included): call it right after the drawing. The lines are sorted a little in
+ *           front of the nearest point of the polygon of their edge that faces the camera (over it). The edges with a
+ *           vertex behind the near plane or far out of the screen are not drawn
+ *  @remarks Cost: the facing of each polygon (a cross product), a test per edge, a command per line (the VDP1 draws a
+ *           line about as fast as its length in pixels). The lines take commands of the frame (about a third of the
+ *           polygons of a round object, see JO_VDP1_MAX_COMMANDS): when the frame is full, the last lines are not drawn
+ */
+int                         jo_3d_draw_outline(jo_3d_outline * const outline, const jo_color color, const int thickness);
+
+#endif /* JO_COMPILE_WITH_3D_CEL_SHADING_SUPPORT */
+
 /** @brief Create a four vertices polygon (Quadrilateral shape)
  *  @param quad Address to a jo_3d_quad allocated struct
  *  @param vertices Vertices coords (table of 4 jo_vertice)
