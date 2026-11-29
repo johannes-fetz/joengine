@@ -1085,6 +1085,33 @@ const unsigned short    *jo_vdp2_get_registers(void);
  */
 void                    jo_vdp2_restore(void);
 
+/*
+** Frame buffer
+*/
+
+/** @brief Show a frame buffer: a bitmap of NBG0 in the whole VRAM of the VDP2, that the CPUs draw (a video, a software
+ *  renderer, an effect drawn pixel by pixel). The other backgrounds are hidden (their VRAM is overwritten)
+ *  @param bits16 true: 32768 colors (jo_color, the screens of 320 and 352 pixels: 512 pixels per line, 256 or 512 lines),
+ *  false: 256 colors of a palette (8 bits, all the screens: 512 or 1024 pixels per line; the 640 and 704 pixels screens
+ *  read 8 bits per pixel at most)
+ *  @param palette_id The palette of the 256 colors (jo_create_palette(), 0 to 7), ignored in 32768 colors
+ *  @param pitch Bytes per line (JO_NULL: not wanted): 1024 in 32768 colors, 512 or 1024 in 256 colors
+ *  @return The pixel (0, 0) (VRAM), JO_NULL if the screen can't have it (32768 colors in 640 or 704 pixels)
+ *  @remarks The bitmap is cleared (black). It is shown from the next VBLANK, the size of the screen at the call:
+ *  change the resolution first (jo_core_set_screen_resolution())
+ *  @remarks The VDP2 reads NBG0 in 4 (16 bits) or 2 (8 bits) of the 8 accesses of each bank: the others are free for the
+ *  CPUs. Write 32 bits at once (2 pixels of 16 bits, 4 of 8 bits): the VRAM is on the B bus (slow)
+ *  @remarks jo_printf() writes nothing meanwhile (its text is in the VRAM). The sprites and the 3D of the VDP1 are shown
+ *  over the frame buffer (a HUD); jo_vdp2_set_sprite_priorities(0, 0, 0, 0) hides them
+ *  @remarks No double buffer (the VRAM is full in 512 lines): draw the lines after the beam, or accept a tear
+ */
+void                    *jo_vdp2_start_framebuffer(const bool bits16, const int palette_id, int * const pitch);
+
+/** @brief Hide the frame buffer (jo_vdp2_start_framebuffer()): the registers of the engine again, the VRAM cleared, the
+ *  font of jo_printf() and the back screen color drawn again (see jo_vdp2_restore()): the game sets its backgrounds again
+ */
+void                    jo_vdp2_stop_framebuffer(void);
+
 #endif /* !__JO_VDP2_H__ */
 
 /*

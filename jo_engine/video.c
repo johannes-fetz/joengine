@@ -284,6 +284,43 @@ static const unsigned char      *jo_video_file_data(const unsigned int offset, c
     return (m->buffer + (offset - m->window_start));
 }
 
+/** @brief Sectors read ahead at most per frame (see jo_video_prefetch()) */
+# define JO_VIDEO_PREFETCH_SECTORS          (8)
+/** @brief Bytes read ahead at most after the next sample (the window is moved down when it is full: the bytes read ahead
+ *  are copied then) */
+# define JO_VIDEO_PREFETCH_AHEAD            (32 * 1024)
+
+/** @brief Read ahead in the window of the file the sectors the drive has already read, without waiting: the next frames
+ *  find their data there (jo_video_file_data() waited for the drive at each frame)
+ */
+static void                     jo_video_prefetch(void)
+{
+    jo_video_movie              *m;
+    unsigned int                room;
+    unsigned int                count;
+    int                         read;
+
+    m = &__jo_video_movie;
+    // (the end of the window on a sector of the file: not after a compaction that cut a sector)
+    if (m->file == JO_NULL || m->window_end != m->file_sector * JO_VIDEO_SECTOR_SIZE)
+        return;
+    if (m->next_sample < m->sample_count &&
+        m->window_end > jo_video_be32(m->stab + JO_MULT_BY_16(m->next_sample)) + m->header_size + JO_VIDEO_PREFETCH_AHEAD)
+        return;
+    room = m->window_start + m->buffer_size - m->window_end;
+    if (room < 2 * JO_VIDEO_SECTOR_SIZE)
+        return;
+    // (a sector of room kept, as jo_video_file_data() does)
+    count = JO_MIN(room / JO_VIDEO_SECTOR_SIZE - 1, JO_VIDEO_PREFETCH_SECTORS);
+    __jo_fs_seek_sector(m->file, (int)m->file_sector);
+    read = __jo_fs_take_file_sectors(m->file, (int)count, m->buffer + (m->window_end - m->window_start),
+                                     (int)(count * JO_VIDEO_SECTOR_SIZE));
+    if (read <= 0)
+        return;
+    m->window_end += (unsigned int)read;
+    m->file_sector += ((unsigned int)read + JO_VIDEO_SECTOR_SIZE - 1) / JO_VIDEO_SECTOR_SIZE;
+}
+
 /** @brief Read the FILM header (FDSC and STAB chunks)
  *  @return false if the file is not a FILM file or if the header is too big
  */
@@ -940,7 +977,11 @@ static void                     jo_video_task(void)
             continue;
         }
         if ((stamp & JO_VIDEO_TIME_STAMP_MASK) > now || m->frame_ready)
+        {
+            // (a frame without a picture to decode: the time to take the sectors read by the drive)
+            jo_video_prefetch();
             return;
+        }
         if ((data = jo_video_file_data(offset, length)) != JO_NULL)
             jo_video_decode_frame(data, length);
 #ifdef JO_DEBUG
