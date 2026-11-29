@@ -35,6 +35,10 @@
 #ifndef __JO_CORE_H__
 # define __JO_CORE_H__
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #ifdef JO_DEBUG
 
 /** @brief Error handling (Internal usage)
@@ -398,7 +402,7 @@ void                jo_dump_vdp2_registers(void);
  */
 static  __jo_force_inline char * jo_get_last_error(void)
 {
-    return ("");
+    return ((char *)"");
 }
 
 #endif
@@ -478,6 +482,10 @@ static  __jo_force_inline unsigned int  jo_core_get_late_frame_count(void)
 {
     return (__jo_core_late_frames);
 }
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* !__JO_CORE_H__ */
 

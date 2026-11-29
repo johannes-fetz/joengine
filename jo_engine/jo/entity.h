@@ -49,6 +49,10 @@
 
 # include "level.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /** @brief Entities at most (they are allocated with their count when a level is loaded) */
 # define JO_ENTITY_MAX                      (1024)
 /** @brief Classes at most (the engine uses 8) */
@@ -489,6 +493,10 @@ bool                                jo_actor_is_done(const jo_entity * const ent
 bool                                jo_actor_is_playing(const jo_entity * const entity, const char * const name);
 
 #endif /* !JO_COMPILE_WITH_FS_SUPPORT && JO_COMPILE_WITH_3D_SUPPORT */
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* !__JO_ENTITY_H__ */
 

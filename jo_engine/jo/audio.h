@@ -35,6 +35,10 @@
 #ifndef __JO_AUDIO_H__
 # define __JO_AUDIO_H__
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #ifdef JO_COMPILE_WITH_AUDIO_SUPPORT
 
 /** @brief Channels of sounds (2 slots of the SCSP each; the slots 16 and 17 take the CD audio; the last channel plays the
@@ -471,6 +475,10 @@ void     jo_audio_free_pcm(jo_sound *sound);
 int                         jo_audio_usage_percent(void);
 
 #endif /* !JO_COMPILE_WITH_AUDIO_SUPPORT */
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* !__JO_AUDIO_H__ */
 

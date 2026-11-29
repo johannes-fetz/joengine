@@ -8,6 +8,10 @@
 #ifndef __JO_LEVEL_FORMAT_H__
 # define __JO_LEVEL_FORMAT_H__
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /** @brief File magic */
 # define JO_LEVEL_MAGIC                     (0x4A4F4C56)
 /** @brief Version of the file format (header and directory) */
@@ -445,6 +449,10 @@ typedef struct
 # define JO_LEVEL_ENTITY_FLAG_DISABLED      (0x0001)
 # define JO_LEVEL_ENTITY_FLAG_SOLID         (0x0002)
 # define JO_LEVEL_ENTITY_FLAG_HIDDEN        (0x0004)
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* !__JO_LEVEL_FORMAT_H__ */
 

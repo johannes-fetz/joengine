@@ -35,6 +35,10 @@
 #ifndef __JO_3D_H__
 # define __JO_3D_H__
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #ifdef JO_COMPILE_WITH_3D_SUPPORT
 
 /** @brief Plane vertice table */
@@ -1274,7 +1278,7 @@ static  __jo_force_inline unsigned int       jo_3d_get_mesh_polygon_count(jo_3d_
  */
 static __jo_force_inline void       __jo_poylgon_draw_iterator(jo_node *node)
 {
-    jo_3d_draw((jo_3d_quad * const)node->data.ptr);
+    jo_3d_draw((jo_3d_quad *)node->data.ptr);
 }
 
 /** @brief Draw a list of quadrilateral
@@ -2140,6 +2144,10 @@ bool                                jo_3d_set_mesh_environment(jo_3d_mesh * cons
 bool                                jo_3d_set_mesh_polygon_environment(jo_3d_mesh * const mesh, const unsigned int index);
 
 #endif /* !JO_COMPILE_WITH_3D_SUPPORT */
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* !__JO_3D_H__ */
 

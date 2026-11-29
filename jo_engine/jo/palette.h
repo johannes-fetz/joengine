@@ -35,6 +35,10 @@
 #ifndef __JO_PALETTE_H__
 # define __JO_PALETTE_H__
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /** @brief Define the maximum of color entry available on each palette
  *  @warning MC Hammer: don't touch this
 */
@@ -183,6 +187,10 @@ static  __jo_force_inline void        jo_set_printf_palette_color(const unsigned
     jo_set_palette_register(1 + JO_MULT_BY_16(index), color);
 }
 
+#endif
+
+#ifdef __cplusplus
+}
 #endif
 
 #endif /* !__JO_PALETTE_H__ */

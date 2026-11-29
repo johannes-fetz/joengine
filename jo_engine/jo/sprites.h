@@ -35,6 +35,10 @@
 #ifndef __JO_SPRITES_H__
 # define __JO_SPRITES_H__
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /*
 ██╗███╗   ██╗████████╗███████╗██████╗ ███╗   ██╗ █████╗ ██╗
 ██║████╗  ██║╚══██╔══╝██╔════╝██╔══██╗████╗  ██║██╔══██╗██║
@@ -994,6 +998,10 @@ int                                   jo_sprite_usage_percent(void);
  *  @return Free bytes for the next sprites
  */
 unsigned int                          jo_sprite_free_memory(void);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* !__JO_SPRITES_H__ */
 

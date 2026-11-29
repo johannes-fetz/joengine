@@ -35,6 +35,10 @@
 #ifndef __JO_TIME_H__
 # define __JO_TIME_H__
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 # define JO_TIME_CKS_32_MODE        (1)
 # define JO_TIME_M_CKS              (3)
 
@@ -126,6 +130,10 @@ extern jo_fixed     delta_time;
  *	@warning run only once per frame!
  */
 void			    jo_fixed_point_time(void);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* !__JO_TIME_H__ */
 

@@ -90,6 +90,10 @@
 #ifndef __JO_MODEL_H__
 # define __JO_MODEL_H__
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #ifdef JO_COMPILE_WITH_3D_SUPPORT
 
 /** @brief Version of the JOM files read by this engine */
@@ -666,6 +670,10 @@ static  __jo_force_inline void              jo_3d_model_draw(const jo_3d_model *
 }
 
 #endif /* !JO_COMPILE_WITH_3D_SUPPORT */
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* !__JO_MODEL_H__ */
 

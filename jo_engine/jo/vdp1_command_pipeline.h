@@ -35,6 +35,10 @@
 #ifndef __JO_VDP1_COMMAND_PIPELINE_H__
 # define __JO_VDP1_COMMAND_PIPELINE_H__
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /*
 ** VDP1 VRAM layout:
 **
@@ -385,6 +389,10 @@ int                         jo_vdp1_frame_command_count(void);
 
 /** @brief Most VDP1 commands in a frame (the next ones are not drawn) */
 int                         jo_vdp1_command_max(void);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* !__JO_VDP1_COMMAND_PIPELINE_H__ */
 

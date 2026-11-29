@@ -35,6 +35,10 @@
 #ifndef __JO_MATH_H__
 # define __JO_MATH_H__
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /*
 ███╗   ███╗ █████╗ ████████╗██╗  ██╗     ██████╗ ██████╗ ███╗   ██╗███████╗████████╗███████╗
 ████╗ ████║██╔══██╗╚══██╔══╝██║  ██║    ██╔════╝██╔═══██╗████╗  ██║██╔════╝╚══██╔══╝██╔════╝
@@ -1858,7 +1862,7 @@ float jo_vectorf_angle_between_radf(const jo_vectorf * const a, const jo_vectorf
  */
 static __jo_force_inline void   jo_matrix_identity(jo_matrix * const result)
 {
-    register int                i;
+    int                         i;
 
     for (i = 1; i < 15; ++i)
         JO_ZERO(result->table[i]);
@@ -1873,7 +1877,7 @@ static __jo_force_inline void   jo_matrix_identity(jo_matrix * const result)
  */
 static __jo_force_inline void   jo_matrixf_identity(jo_matrixf * const result)
 {
-    register int                i;
+    int                         i;
 
     for (i = 1; i < 15; ++i)
         result->table[i] = 0;
@@ -2124,7 +2128,7 @@ static __jo_force_inline void   jo_matrix_mul_vector4(const jo_matrix * const m,
 {
     jo_fixed                    columns[4][4];
     jo_fixed                    in[4];
-    register int                i;
+    int                         i;
 
     // (a copy: v and result can be the same vector)
     in[0] = v->x;
@@ -2155,8 +2159,8 @@ static __jo_force_inline void   jo_matrix_mul_vector4(const jo_matrix * const m,
 static __jo_force_inline void   jo_matrix_mul(const jo_matrix * const a, const jo_matrix * const b, jo_matrix * const result)
 {
     jo_matrix                   at;
-    register int                i;
-    register int                j;
+    int                         i;
+    int                         j;
 
     // The columns of a become contiguous rows: result->m[i][j] = sum of a->m[k][j] * b->m[i][k]
     jo_matrix_transpose(a, &at);
@@ -2330,6 +2334,10 @@ static __jo_force_inline short jo_direction_to_angle(const jo_8_directions direc
         return (0);
     }
 }
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* !__JO_MATH_H__ */
 

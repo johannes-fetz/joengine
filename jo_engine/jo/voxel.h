@@ -35,6 +35,10 @@
 #ifndef __JO_VOXEL_H__
 # define __JO_VOXEL_H__
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /** @brief Voxel computation cache (internal engine usage)
  *  @warning MC Hammer: don't touch this
  */
@@ -235,6 +239,10 @@ static  __jo_force_inline void      jo_voxel_rotate_right(jo_voxel * const voxel
     voxel_data->camera.angle += angle_rad;
     jo_voxel_do_angle_computation(voxel_data);
 }
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* !__JO_VOXEL_H__ */
 

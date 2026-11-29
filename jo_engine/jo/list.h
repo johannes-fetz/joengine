@@ -35,6 +35,10 @@
 #ifndef __JO_LIST_H__
 # define __JO_LIST_H__
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /** @brief Node type */
 typedef struct __jo_node jo_node;
 
@@ -109,7 +113,10 @@ jo_node                             *jo_list_add(jo_list * const list, const jo_
  */
 static  __jo_force_inline jo_node   *jo_list_add_ptr(jo_list * const list, void *ptr)
 {
-    return (jo_list_add(list, (jo_list_data)ptr));
+    jo_list_data    data;
+
+    data.ptr = ptr;
+    return (jo_list_add(list, data));
 }
 
 /** @brief Remove an item on the list
@@ -279,6 +286,10 @@ static  __jo_force_inline void	    jo_list_append(const jo_list * const list, jo
     for (tmp = list->first; tmp != JO_NULL; tmp = tmp->next)
         jo_list_add(output, tmp->data);
 }
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* !__JO_LIST_H__ */
 

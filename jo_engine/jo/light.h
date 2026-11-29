@@ -50,6 +50,10 @@
 #ifndef __JO_LIGHT_H__
 # define __JO_LIGHT_H__
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #ifdef JO_COMPILE_WITH_3D_SUPPORT
 
 /** @brief Point lights at most */
@@ -166,6 +170,10 @@ void                                jo_3d_point_lights_sample(const jo_pos3D_fix
 void                                jo_3d_point_lights_clear(void);
 
 #endif /* !JO_COMPILE_WITH_3D_SUPPORT */
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* !__JO_LIGHT_H__ */
 

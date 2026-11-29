@@ -35,6 +35,10 @@
 #ifndef __JO_INPUT_H__
 # define __JO_INPUT_H__
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 # define JO_INPUT_MAX_DEVICE            (12)
 
 /** @brief Index in jo_inputs of the first peripheral of each port (6 peripherals per port, see jo_get_inputs_vblank()) */
@@ -394,6 +398,10 @@ static  __jo_force_inline bool	jo_is_pad2_key_down(jo_gamepad_keys key)
     port = jo_get_player_input_port(1);
     return (port >= 0 && jo_is_input_key_down(port, key));
 }
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* !__JO_INPUT_H__ */
 

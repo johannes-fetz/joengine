@@ -44,6 +44,10 @@
 #ifndef __JO_VDP2_H__
 # define __JO_VDP2_H__
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /** @brief sprintf prototypes
  *  @param str String
  *  @param format Format string
@@ -1111,6 +1115,10 @@ void                    *jo_vdp2_start_framebuffer(const bool bits16, const int 
  *  font of jo_printf() and the back screen color drawn again (see jo_vdp2_restore()): the game sets its backgrounds again
  */
 void                    jo_vdp2_stop_framebuffer(void);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* !__JO_VDP2_H__ */
 

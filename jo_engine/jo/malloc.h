@@ -35,6 +35,10 @@
 #ifndef __JO_MALLOC_H__
 # define __JO_MALLOC_H__
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /** @brief Define the total of memory zone available through jo_add_memory_zone()
   * @remarks MAIN RAM + 32MB RAM Extension
   * @warning Minimum is 9 for the engine with all modules
@@ -270,6 +274,10 @@ int             jo_memory_usage_percent(void);
  *  @remarks jo_printf(0, 0, "Dynamic memory fragmentation count: %d  ", jo_memory_fragmentation());
  */
 int             jo_memory_fragmentation(void);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* !__JO_MALLOC_H__ */
 

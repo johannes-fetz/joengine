@@ -35,6 +35,10 @@
 #ifndef __JO_TYPES_H__
 # define __JO_TYPES_H__
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /** @brief force inline attribute (and prevent Doxygen prototype parsing bug) */
 # define __jo_force_inline                  __attribute__((always_inline)) inline
 
@@ -129,7 +133,13 @@ typedef struct
   */
 typedef struct
 {
+#ifdef __cplusplus
+    int                 x;
+    int                 y;
+    int                 z;
+#else
     jo_pos3D;
+#endif
     short               rz;
 }                       jo_2d_object_attributes;
 
@@ -138,7 +148,14 @@ typedef struct
   */
 typedef struct
 {
+#ifdef __cplusplus
+    int                 x;
+    int                 y;
+    int                 z;
+    short               rz;
+#else
     jo_2d_object_attributes;
+#endif
     short               rx;
     short               ry;
 }                       jo_3d_object_attributes;
@@ -156,7 +173,13 @@ typedef struct
   */
 typedef struct
 {
+#ifdef __cplusplus
+    int                 x;
+    int                 y;
+    int                 z;
+#else
     jo_pos3D;
+#endif
 }                       jo_vector;
 
 /** @brief Vector for 3D computation using fixed number
@@ -164,7 +187,13 @@ typedef struct
   */
 typedef struct
 {
+#ifdef __cplusplus
+    jo_fixed            x;
+    jo_fixed            y;
+    jo_fixed            z;
+#else
     jo_pos3D_fixed;
+#endif
 }                       jo_vector_fixed;
 
 /** @brief Vector for 2D computation using fixed number */
@@ -179,7 +208,13 @@ typedef struct
   */
 typedef struct
 {
+#ifdef __cplusplus
+    jo_fixed            x;
+    jo_fixed            y;
+    jo_fixed            z;
+#else
     jo_pos3D_fixed;
+#endif
     jo_fixed            w;
 }                       jo_vector4_fixed;
 
@@ -362,6 +397,10 @@ typedef enum
     /* Helper */
     JO_ALL_SCROLL_SCREEN = JO_NBG0_SCREEN | JO_NBG1_SCREEN | JO_NBG2_SCREEN | JO_NBG3_SCREEN | JO_RBG0_SCREEN | JO_BACK_SCREEN | JO_SPRITE_SCREEN
 }               jo_scroll_screen;
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* !__JO_TYPES_H__ */
 

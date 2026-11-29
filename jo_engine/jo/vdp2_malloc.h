@@ -35,6 +35,10 @@
 #ifndef __JO_VDP2_MALLOC_H__
 # define __JO_VDP2_MALLOC_H__
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /*
 ** MACROS
 */
@@ -101,6 +105,10 @@ static  __jo_force_inline void  *jo_vdp2_malloc_autosize(const jo_vdp2_ram_usage
  *  @param p pointer that must have been returned by a previous call to jo_vdp2_malloc()
  */
 void                            jo_vdp2_free(const void * const p);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* !__JO_VDP2_MALLOC_H__ */
 

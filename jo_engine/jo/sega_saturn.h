@@ -35,6 +35,10 @@
 #ifndef __JO_SEGA_SATURN_H__
 # define __JO_SEGA_SATURN_H__
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /*
 
 -------------------------------------------------|-----------------------------|------------------------------
@@ -912,6 +916,10 @@ static  __jo_force_inline void      jo_cpu_pause(void)
  */
 # define JO_IS_ARRAY_INSIDE_USER_RAM_AREA(ARRAY)    (JO_IS_PTR_INSIDE_USER_RAM_AREA((unsigned char *)ARRAY) && \
                                                     JO_IS_PTR_INSIDE_USER_RAM_AREA(((unsigned char *)ARRAY) + sizeof(ARRAY)))
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* !__JO_SEGA_SATURN_H__ */
 

@@ -38,6 +38,10 @@
 #ifndef __JO_WEAPON_H__
 # define __JO_WEAPON_H__
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #ifdef JO_COMPILE_WITH_FS_SUPPORT
 
 /** @brief Weapons at most */
@@ -137,6 +141,10 @@ int                                 jo_weapons_lowered(void);
 void                                jo_weapons_give_ammo(const int ammo_type, const int count);
 
 #endif /* !JO_COMPILE_WITH_FS_SUPPORT */
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* !__JO_WEAPON_H__ */
 

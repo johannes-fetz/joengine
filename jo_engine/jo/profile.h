@@ -52,6 +52,10 @@
 #ifndef __JO_PROFILE_H__
 # define __JO_PROFILE_H__
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /** @brief Measures of the engine and of the program (jo_profile_begin(), jo_profile_end(), jo_profile_count()) */
 typedef enum
 {
@@ -288,6 +292,10 @@ void                                jo_profile_sampling_start(unsigned int *mast
 # define jo_profile_sampling_start(M, S)        do {} while (0)
 
 #endif /* !JO_COMPILE_WITH_PROFILER_SUPPORT */
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* !__JO_PROFILE_H__ */
 

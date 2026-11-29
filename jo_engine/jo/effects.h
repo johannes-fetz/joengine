@@ -35,6 +35,10 @@
 #ifndef __JO_EFFECTS_H__
 # define __JO_EFFECTS_H__
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #ifdef JO_COMPILE_WITH_EFFECTS_SUPPORT
 
 /*
@@ -181,6 +185,10 @@ void                                jo_effect_get_shake(jo_pos3D_fixed * const o
 #endif /* !JO_COMPILE_WITH_3D_SUPPORT */
 
 #endif /* !JO_COMPILE_WITH_EFFECTS_SUPPORT */
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* !__JO_EFFECTS_H__ */
 

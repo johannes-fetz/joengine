@@ -37,6 +37,10 @@
 #ifndef __JO_BACKGROUND_H__
 # define __JO_BACKGROUND_H__
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /*
 ██████╗ ██████╗  █████╗ ██╗    ██╗    ██╗███╗   ███╗ █████╗  ██████╗ ███████╗
 ██╔══██╗██╔══██╗██╔══██╗██║    ██║    ██║████╗ ████║██╔══██╗██╔════╝ ██╔════╝
@@ -313,6 +317,10 @@ static  __jo_force_inline void                                jo_compute_backgro
 {
     jo_vdp2_compute_nbg1_line_scroll(offset);
 }
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* !__JO_BACKGROUND_H__ */
 

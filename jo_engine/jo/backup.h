@@ -36,6 +36,10 @@
 #ifndef __JO_BACKUP_H__
 # define __JO_BACKUP_H__
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /** @brief Max backup filename length */
 # define JO_BACKUP_MAX_FILENAME_LENGTH      (12)
 
@@ -229,6 +233,10 @@ int                 jo_backup_get_total_block_count(const jo_backup_device backu
  *  @return Backup status
  */
 jo_backup_status    jo_backup_get_last_status(const jo_backup_device backup_device);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* !__JO_BACKUP_H__ */
 

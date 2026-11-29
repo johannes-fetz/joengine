@@ -34,6 +34,10 @@
 #ifndef __JO_FONT_H__
 # define __JO_FONT_H__
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 typedef struct
 {
     char        start_ascii;
@@ -98,6 +102,10 @@ void            jo_font_print_centered(const jo_font * const font, int x, int y,
  *  @remarks The sprites of the font are not freed (see jo_sprite_free_from())
  */
 void            jo_font_free(jo_font * const font);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* !__JO_FONT_H__ */
 

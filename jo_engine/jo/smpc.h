@@ -37,6 +37,10 @@
 #ifndef __JO_SMPC_H__
 # define __JO_SMPC_H__
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /** @brief SMPC Commands */
 typedef enum
 {
@@ -314,6 +318,10 @@ void                    __jo_smpc_command(const jo_smpc_command command);
  *  @param enabled false: disable (once more), true: enable when every disable has its enable
  */
 void                    __jo_smpc_set_reset_button(const bool enabled);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* !__JO_SMPC_H__ */
 

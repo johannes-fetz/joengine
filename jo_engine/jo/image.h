@@ -35,6 +35,10 @@
 #ifndef __JO_IMAGE_H__
 # define __JO_IMAGE_H__
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /** @brief Get tile count in table (see Tileset Demo)
  *  @param TILE_TABLE jo_tile[] TABLE
  */
@@ -172,6 +176,10 @@ int     jo_sprite_add_bin_from_stream(char *stream, const jo_color transparent_c
  *  @param img Pointer to an image struct (jo_img, jo_img_8bits or jo_raw_img)
  */
 void	jo_free_img(void * const img);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* !__JO_IMAGE_H__ */
 

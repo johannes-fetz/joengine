@@ -35,6 +35,10 @@
 #ifndef __JO_SERIAL_H__
 # define __JO_SERIAL_H__
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 // serial registers
 #define SERIAL_REG_SMR (*(volatile unsigned char*)(0xFFFFFE00)) // serial mode register
 #define SERIAL_REG_BRR (*(volatile unsigned char*)(0xFFFFFE01)) // bit rate register
@@ -61,6 +65,10 @@ void jo_serial_async_init(void);
 void jo_serial_register_error_callbacks(jo_serial_error_callback orer, jo_serial_error_callback fer, jo_serial_error_callback per);
 int jo_serial_send_byte(unsigned char data);
 int jo_serial_recv_byte(unsigned char* data);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* !__JO_SERIAL_H__ */
 

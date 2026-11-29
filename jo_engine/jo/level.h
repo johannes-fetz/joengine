@@ -43,6 +43,10 @@
 
 # include "level_format.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /** @brief Maximum number of normalized copies of headers and records of a level (older files, see jo_level_get_records()) */
 # define JO_LEVEL_MAX_COPIES                (16)
 
@@ -189,6 +193,10 @@ bool                                jo_level_add_textures8(jo_level * const leve
                                                            int * const sprite_ids);
 
 #endif /* !JO_COMPILE_WITH_FS_SUPPORT */
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* !__JO_LEVEL_H__ */
 

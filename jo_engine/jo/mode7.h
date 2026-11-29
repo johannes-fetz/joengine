@@ -35,6 +35,10 @@
 #ifndef __JO_MODE7_H__
 # define __JO_MODE7_H__
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /** @brief mode7 internal computation cache struct */
 typedef struct
 {
@@ -98,6 +102,10 @@ void    jo_free_mode7(jo_mode7 * const params);
  *  @param params mode7 structure
  */
 void    jo_do_mode7_floor(const jo_img * const tile, const int cam_x, const int cam_y, const jo_mode7 * const params);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* !__JO_MODE7_H__ */
 

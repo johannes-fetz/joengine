@@ -39,6 +39,10 @@
 #ifndef __JO_DSP_H__
 # define __JO_DSP_H__
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /** @brief Words of a data RAM bank */
 # define JO_DSP_BANK_SIZE           (64)
 /** @brief Words of the program RAM */
@@ -104,6 +108,10 @@ static  __jo_force_inline void      jo_dsp_wait(void)
     while (jo_dsp_is_running())
         ;
 }
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* !__JO_DSP_H__ */
 

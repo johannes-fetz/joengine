@@ -35,6 +35,10 @@
 #ifndef __JO_MAP_H__
 # define __JO_MAP_H__
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /** @brief Value returned by jo_map_hitbox_detection_custom_boundaries();
     @warning  Don't change this value
 */
@@ -192,6 +196,10 @@ void            jo_map_move_tiles_by_attribute(const unsigned int layer, const u
 #ifdef JO_COMPILE_WITH_3D_SUPPORT
 void            jo_map_3d_draw(const unsigned int layer, const int x, const int y, const int z);
 #endif // JO_COMPILE_WITH_3D_SUPPORT
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* !__JO_MAP_H__ */
 

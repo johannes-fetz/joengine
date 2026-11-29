@@ -53,6 +53,10 @@
 #ifndef __JO_GLOW_H__
 # define __JO_GLOW_H__
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #ifdef JO_COMPILE_WITH_3D_SUPPORT
 
 /** @brief Max glows (lamps) */
@@ -186,6 +190,10 @@ void                                jo_3d_glows_set_clip(bool (*clip)(const jo_p
 void                                jo_3d_glows_draw(const jo_pos3D_fixed * const camera);
 
 #endif /* !JO_COMPILE_WITH_3D_SUPPORT */
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* !__JO_GLOW_H__ */
 

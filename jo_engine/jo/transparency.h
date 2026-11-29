@@ -70,6 +70,10 @@
 #ifndef __JO_TRANSPARENCY_H__
 # define __JO_TRANSPARENCY_H__
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #ifdef JO_COMPILE_WITH_3D_SUPPORT
 
 /** @brief Default width of the layer in the frame buffer (pixels): x 352 to 511 */
@@ -179,6 +183,10 @@ void    jo_3d_transparency_get_size(int * const width, int * const height);
 jo_fixed    jo_3d_transparency_get_scale(void);
 
 #endif /* !JO_COMPILE_WITH_3D_SUPPORT */
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* !__JO_TRANSPARENCY_H__ */
 

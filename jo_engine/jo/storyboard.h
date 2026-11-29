@@ -35,6 +35,10 @@
 #ifndef __JO_STORYBOARD_H__
 # define __JO_STORYBOARD_H__
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #ifdef JO_COMPILE_WITH_STORYBOARD_SUPPORT
 
 /** @brief Specify that the animation is infinite
@@ -408,6 +412,10 @@ static  __jo_force_inline jo_storyboard         *jo_storyboard_move_object_in_ci
 }
 
 #endif /* !JO_COMPILE_WITH_STORYBOARD_SUPPORT */
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* !__JO_STORYBOARD_H__ */
 

@@ -35,6 +35,10 @@
 #ifndef __JO_FS_H__
 # define __JO_FS_H__
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #ifdef JO_COMPILE_WITH_FS_SUPPORT
 
 /*
@@ -299,6 +303,10 @@ void                                        jo_fs_records_close(jo_fs_records * 
 # define JO_CD_DRIVE_PLAY                           (0x03)
 
 #endif /* !JO_COMPILE_WITH_FS_SUPPORT */
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* !__JO_FS_H__ */
 

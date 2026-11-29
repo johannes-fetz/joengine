@@ -38,6 +38,10 @@
 #ifndef __JO_VIDEO_H__
 # define __JO_VIDEO_H__
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #ifdef JO_COMPILE_WITH_VIDEO_SUPPORT
 
 /*
@@ -89,6 +93,10 @@ static  __jo_force_inline int   jo_get_video_sprite(void)
 }
 
 #endif /* !JO_COMPILE_WITH_VIDEO_SUPPORT */
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* !__JO_VIDEO_H__ */
 

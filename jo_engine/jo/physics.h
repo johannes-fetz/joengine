@@ -37,6 +37,10 @@
 #ifndef __JO_PHYSICS_H__
 # define __JO_PHYSICS_H__
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /** @brief The physics of a side scroller: speeds in pixels per frame, accelerations in pixels per frame per frame (jo_fixed:
  *  no float, the SH-2 has no FPU) */
 typedef struct
@@ -192,6 +196,10 @@ static  __jo_force_inline void            jo_physics_init_for_sonic(jo_sidescrol
     physics->speed_y = JO_FIXED_0;
     physics->is_in_air = false;
 }
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* !__JO_PHYSICS_H__ */
 

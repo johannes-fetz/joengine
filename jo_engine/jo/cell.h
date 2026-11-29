@@ -42,6 +42,10 @@
 #ifndef __JO_CELL_H__
 # define __JO_CELL_H__
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #if defined(JO_COMPILE_WITH_FS_SUPPORT) && defined(JO_COMPILE_WITH_3D_SUPPORT)
 
 /** @brief Cells at most */
@@ -370,6 +374,10 @@ bool                                jo_cells_ray_hit(const jo_pos3D_fixed * cons
 int                                 jo_cells_add_point_light_meshes(const bool shadows);
 
 #endif /* !JO_COMPILE_WITH_FS_SUPPORT && JO_COMPILE_WITH_3D_SUPPORT */
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* !__JO_CELL_H__ */
 

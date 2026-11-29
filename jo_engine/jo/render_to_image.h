@@ -58,6 +58,10 @@
 #ifndef __JO_RENDER_TO_IMAGE_H__
 # define __JO_RENDER_TO_IMAGE_H__
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #ifdef JO_COMPILE_WITH_3D_SUPPORT
 
 /** @brief Start the render to image (or change its size)
@@ -99,6 +103,10 @@ void            jo_3d_render_to_image_end(void);
 void            jo_3d_render_to_image_stop(void);
 
 #endif /* !JO_COMPILE_WITH_3D_SUPPORT */
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* !__JO_RENDER_TO_IMAGE_H__ */
 

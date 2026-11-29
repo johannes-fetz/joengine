@@ -35,6 +35,10 @@
 #ifndef __JO_SPRITE_ANIMATOR_H__
 # define __JO_SPRITE_ANIMATOR_H__
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /** @brief Animation action */
 typedef enum
 {
@@ -263,6 +267,10 @@ void        jo_remove_sprite_anim(const int anim_id);
 /** @brief Clear all sprite animation
  */
 void        jo_clear_all_sprite_anim(void);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* !__JO_SPRITE_ANIMATOR_H__ */
 

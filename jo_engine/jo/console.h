@@ -35,6 +35,10 @@
 #ifndef __JO_CONSOLE_H__
 # define __JO_CONSOLE_H__
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #ifdef JO_COMPILE_WITH_CONSOLE_SUPPORT
 
 /*
@@ -63,6 +67,10 @@ void        jo_console_register_command_handling(const jo_console_command_callba
 void        jo_console_show_dialog(void);
 
 #endif /* !JO_COMPILE_WITH_CONSOLE_SUPPORT */
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* !__JO_CONSOLE_H__ */
 

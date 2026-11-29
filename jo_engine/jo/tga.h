@@ -36,6 +36,10 @@
 #ifndef __JO_TGA_H__
 # define __JO_TGA_H__
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #ifdef JO_COMPILE_WITH_TGA_SUPPORT
 
 /*
@@ -184,6 +188,10 @@ int		jo_sprite_add_tga_tileset(const char * const sub_dir, const char * const fi
 #endif /* !JO_COMPILE_WITH_FS_SUPPORT */
 
 #endif /* !JO_COMPILE_WITH_TGA_SUPPORT */
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* !__JO_TGA_H__ */
 

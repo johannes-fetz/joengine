@@ -51,6 +51,10 @@
 #ifndef __JO_SUN_H__
 # define __JO_SUN_H__
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #ifdef JO_COMPILE_WITH_3D_SUPPORT
 
 /** @brief Strips of the halo at most */
@@ -119,6 +123,10 @@ void                                jo_sun_draw(const jo_sun * const sun);
 void                                jo_sun_draw_flare(const jo_sun * const sun);
 
 #endif /* JO_COMPILE_WITH_3D_SUPPORT */
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* !__JO_SUN_H__ */
 

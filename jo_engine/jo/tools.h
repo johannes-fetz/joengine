@@ -41,6 +41,10 @@
 #include "math.h"
 #include <stdarg.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /** @brief Fixed value of JO_TV_WIDTH */
 #define JO_FIXED_TV_WIDTH   JO_INT_TO_FIXED(JO_TV_WIDTH)
 /** @brief Fixed value of JO_TV_HEIGHT */
@@ -263,7 +267,11 @@ void            jo_dma_fill32(void * const dest, const unsigned int value, const
 
 /** @brief NULL implementation
  */
+#ifdef __cplusplus
+# define JO_NULL                            nullptr
+#else
 # define JO_NULL                            ((void *)0)
+#endif
 
 /** @brief Mark function argument as unused
  */
@@ -458,6 +466,10 @@ static  __jo_force_inline void    jo_cell_to_vram(unsigned char * restrict data,
 {
     while (size-- > 0) *(vram_addr++) = *(data++);
 }
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* !__JO_TOOLS_H__ */
 

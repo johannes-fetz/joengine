@@ -39,6 +39,10 @@
 #ifndef __JO_WATER_H__
 # define __JO_WATER_H__
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #if defined(JO_COMPILE_WITH_3D_SUPPORT) && defined(JO_COMPILE_WITH_DUAL_CPU_SUPPORT)
 
 /*
@@ -697,6 +701,10 @@ void        jo_water_dip_mesh(jo_water_dip * const d, const jo_fixed surface, co
 void        jo_water_free_dip(jo_water_dip * const d);
 
 #endif /* JO_COMPILE_WITH_3D_SUPPORT && JO_COMPILE_WITH_DUAL_CPU_SUPPORT */
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* !__JO_WATER_H__ */
 

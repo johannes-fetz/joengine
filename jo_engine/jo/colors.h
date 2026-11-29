@@ -35,6 +35,10 @@
 #ifndef __JO_COLORS_H__
 # define __JO_COLORS_H__
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /*
 ** MACROS
 */
@@ -163,6 +167,10 @@ static  __jo_force_inline void      jo_disable_all_screen_color_filter(void)
     jo_disable_screen_color_filter(JO_ALL_SCROLL_SCREEN);
 }
 
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* !__JO_COLORS_H__ */
 

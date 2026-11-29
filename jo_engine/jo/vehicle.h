@@ -44,6 +44,10 @@
 
 # include "entity.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /** @brief Height of the ground for the vehicles (given by the game)
  *  @param x Point (world space)
  *  @param z Point
@@ -112,6 +116,10 @@ void                                jo_vehicle_to_world(const jo_entity * const 
 jo_vehicle                          *jo_vehicle_get(jo_entity * const entity);
 
 #endif /* !JO_COMPILE_WITH_FS_SUPPORT && JO_COMPILE_WITH_3D_SUPPORT */
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* !__JO_VEHICLE_H__ */
 

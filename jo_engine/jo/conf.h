@@ -35,6 +35,15 @@
 #ifndef __JO_CONF_H__
 # define __JO_CONF_H__
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#ifdef __cplusplus
+/** @brief restrict is not a keyword in C++: the headers of the engine use the GCC one */
+# define restrict __restrict__
+#endif
+
 /*
       _             _ _     _                   _       _   _     _        __ _ _
      | |           ( ) |   | |                 | |     | | | |   (_)      / _(_) |
@@ -151,6 +160,10 @@
 
 #if JO_FRAMERATE < 1
 # error "JO_FRAMERATE must be greater than zero"
+#endif
+
+#ifdef __cplusplus
+}
 #endif
 
 #endif /* !__JO_CONF_H__ */

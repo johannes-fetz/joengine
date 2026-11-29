@@ -35,6 +35,10 @@
 #ifndef __JO_KEYBOARD_H__
 # define __JO_KEYBOARD_H__
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #ifdef JO_COMPILE_WITH_KEYBOARD_SUPPORT
 
 /*
@@ -121,6 +125,10 @@ static  __jo_force_inline unsigned char             jo_keyboard_get_char(void)
 }
 
 #endif /* !JO_COMPILE_WITH_KEYBOARD_SUPPORT */
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* !__JO_KEYBOARD_H__ */
 

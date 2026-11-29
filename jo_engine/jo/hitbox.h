@@ -34,6 +34,10 @@
 #ifndef __JO_HITBOX_H__
 # define __JO_HITBOX_H__
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /** @brief Fast method to get if two sprites intersects (HitBox processing)
  *  @param sprite_id1 Sprite Id of the first sprite
  *  @param x1 Horizontal position of the first sprite
@@ -78,6 +82,10 @@ static  __jo_force_inline bool	jo_hitbox_detection_custom_boundaries(const int s
                                h2);
 
 }
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* !__JO_HITBOX_H__ */
 
