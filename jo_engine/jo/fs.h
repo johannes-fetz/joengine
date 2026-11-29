@@ -201,6 +201,98 @@ static  __jo_force_inline bool              jo_fs_read_exact(jo_file * const fil
  */
 bool                                        jo_fs_seek_forward(jo_file * const file, unsigned int nbytes);
 
+/*
+** Records read ahead (a stream: a video, the data of a level that moves)
+*/
+
+/** @brief Most records read ahead in a jo_fs_records */
+# define JO_FS_RECORDS_MAX                          (32)
+
+/** @brief A file of records read ahead in a ring (see jo_fs_records_open()). A record: its size (32 bits, big endian,
+ *  these 4 bytes included), then its data. The records are read in a ring of the game while it runs, without waiting
+ *  for the drive (only the bytes the drive has already read), and taken in order */
+typedef struct
+{
+    jo_file                 file;
+    bool                    open;
+    bool                    ended;              // The end of the file is reached (or a read failed)
+    unsigned char           *ring;
+    unsigned int            ring_size;
+    unsigned int            head;               // After the last record read
+    unsigned int            first;              // The oldest record in records[]
+    unsigned int            count;              // Records read, not taken yet
+    unsigned int            offset[JO_FS_RECORDS_MAX];
+    unsigned int            size[JO_FS_RECORDS_MAX];
+    unsigned int            total;              // Records read since the open
+    // The record being read: its size (0: not read yet), the bytes of its size, its place (0xFFFFFFFF: not chosen yet), its
+    // bytes read
+    unsigned int            pending_size;
+    unsigned int            pending_size_bytes;
+    unsigned char           pending_head[4];
+    unsigned int            pending_at;
+    unsigned int            pending_got;
+}                           jo_fs_records;
+
+/** @brief Open a file of records (see jo_fs_records)
+ *  @param records The state of the reads (kept until jo_fs_records_close())
+ *  @param filename Filename
+ *  @param ring Memory of the records (4 bytes aligned; the low work RAM is fine: 1 MB the CPUs rarely use otherwise)
+ *  @param ring_size Its size: twice the biggest record at least
+ *  @return false if the file can't be opened
+ *  @remarks A header before the records: jo_fs_read_exact(&records->file, ...) after this call, before the first
+ *  jo_fs_records_read()
+ *  @remarks A stream reads a piece at each frame: jo_fs_set_read_sector_count(1) before (the default)
+ */
+bool                                        jo_fs_records_open(jo_fs_records * const records, const char * const filename,
+                                                               void * const ring, const unsigned int ring_size);
+
+/** @brief Read the next record in the ring (a part of it if the drive didn't read the rest yet: the next calls go on)
+ *  @param records The records
+ *  @param ahead The records in the ring at most (JO_FS_RECORDS_MAX at most): nothing is read with ahead records waiting
+ *  @param wait true: wait for the drive (the start of a stream), false: only the bytes already read (a frame never waits)
+ *  @return true if a whole record was added (call it again for the next one), false otherwise: no room in the ring, the
+ *  limit ahead, the end of the file (see jo_fs_records_ended()), or a record not complete yet
+ *  @remarks A record is never cut by the end of the ring: it starts again at its start (a record is one block of memory)
+ *  @remarks While the game works on the oldest record (jo_fs_records_first(), then jo_fs_records_take()), the next ones
+ *  can be read: the place of a record is kept until it is taken
+ */
+bool                                        jo_fs_records_read(jo_fs_records * const records, const int ahead, const bool wait);
+
+/** @brief The oldest record read (its size field first)
+ *  @param records The records
+ *  @param size Its size (the 4 bytes of the size included), JO_NULL: not wanted
+ *  @return The record (in the ring), JO_NULL if none is read yet
+ */
+const unsigned char                         *jo_fs_records_first(const jo_fs_records * const records, unsigned int * const size);
+
+/** @brief The oldest record is done: its place in the ring is free for the next ones
+ *  @param records The records
+ */
+void                                        jo_fs_records_take(jo_fs_records * const records);
+
+/** @brief Records read and not taken yet
+ *  @param records The records
+ *  @return Count
+ */
+static  __jo_force_inline int               jo_fs_records_count(const jo_fs_records * const records)
+{
+    return ((int)records->count);
+}
+
+/** @brief The end of the file was reached (no more record will be read)
+ *  @param records The records
+ *  @return true at the end
+ */
+static  __jo_force_inline bool              jo_fs_records_ended(const jo_fs_records * const records)
+{
+    return (records->ended);
+}
+
+/** @brief Close the file (the records in the ring are lost)
+ *  @param records The records
+ */
+void                                        jo_fs_records_close(jo_fs_records * const records);
+
 /** @brief Drive status: the drive is paused */
 # define JO_CD_DRIVE_PAUSE                          (0x01)
 /** @brief Drive status: the drive is playing (audio or data) */

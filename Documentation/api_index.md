@@ -579,6 +579,15 @@ In the makefile of the game: JO_COMPILE_WITH_FS_MODULE, on by default.
 - `jo_fs_read_available(jo_file * const file, void * const buffer, unsigned int nbytes) -> int`: Read bytes from a file without waiting for the drive: only the bytes already read by the CD drive (it reads ahead while the game runs: a stream read a piece per frame never stops the game)
 - `jo_fs_read_exact(jo_file * const file, void * const buffer, const unsigned int nbytes) -> bool`: Read bytes from a file: all of them
 - `jo_fs_seek_forward(jo_file * const file, unsigned int nbytes) -> bool`: Seek forward from current position of a file
+- `JO_FS_RECORDS_MAX`: Most records read ahead in a jo_fs_records
+- `jo_fs_records`: A file of records read ahead in a ring (see jo_fs_records_open()). A record: its size (32 bits, big endian, these 4 bytes included), then its data. The records are read in a ring of the game while it...
+- `jo_fs_records_open(jo_fs_records * const records, const char * const filename, void * const ring, const unsigned int ring_size) -> bool`: Open a file of records (see jo_fs_records)
+- `jo_fs_records_read(jo_fs_records * const records, const int ahead, const bool wait) -> bool`: Read the next record in the ring (a part of it if the drive didn't read the rest yet: the next calls go on)
+- `jo_fs_records_first(const jo_fs_records * const records, unsigned int * const size) -> const unsigned char *`: The oldest record read (its size field first)
+- `jo_fs_records_take(jo_fs_records * const records) -> void`: The oldest record is done: its place in the ring is free for the next ones
+- `jo_fs_records_count(const jo_fs_records * const records) -> int`: Records read and not taken yet
+- `jo_fs_records_ended(const jo_fs_records * const records) -> bool`: The end of the file was reached (no more record will be read)
+- `jo_fs_records_close(jo_fs_records * const records) -> void`: Close the file (the records in the ring are lost)
 - `JO_CD_DRIVE_PAUSE`: Drive status: the drive is paused
 - `JO_CD_DRIVE_PLAY`: Drive status: the drive is playing (audio or data)
 

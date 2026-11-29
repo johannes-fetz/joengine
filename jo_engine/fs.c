@@ -1141,6 +1141,11 @@ static int                      __jo_fs_take_sectors(jo_fs_handle * const h, int
     return (JO_MIN(n * JO_SECTOR_SIZE, bytes));
 }
 
+int                             __jo_fs_take_file_sectors(void *handle, int sector_count, void *buf, const int buf_size)
+{
+    return (__jo_fs_take_sectors((jo_fs_handle *)handle, sector_count, buf, buf_size));
+}
+
 /*
 ** Jo Engine file API
 */
@@ -2057,6 +2062,157 @@ void                    jo_fs_close(jo_file * const file)
     file->lz = JO_NULL;
     file->read_buffer = JO_NULL;
     file->handle = JO_NULL;
+}
+
+/*
+** RECORDS READ AHEAD
+*/
+
+/** @brief No place chosen yet for the record being read */
+# define JO_FS_RECORDS_NO_PLACE         (0xFFFFFFFF)
+
+bool                    jo_fs_records_open(jo_fs_records * const records, const char * const filename, void * const ring,
+                                           const unsigned int ring_size)
+{
+    jo_memset(records, 0, sizeof(*records));
+    records->ring = (unsigned char *)ring;
+    records->ring_size = ring_size & ~3U;
+    records->pending_at = JO_FS_RECORDS_NO_PLACE;
+    records->open = jo_fs_open(&records->file, filename);
+    records->ended = !records->open;
+    return (records->open);
+}
+
+void                    jo_fs_records_close(jo_fs_records * const records)
+{
+    if (records->open)
+        jo_fs_close(&records->file);
+    records->open = false;
+    records->ended = true;
+    JO_ZERO(records->count);
+}
+
+/** @brief Read bytes of a file of records
+ *  @return Bytes read, -1 if the read failed
+ */
+static int              jo_fs_records_bytes(jo_fs_records * const records, void * const buffer, const unsigned int n, const bool wait)
+{
+    if (wait)
+        return (jo_fs_read_next_bytes(&records->file, (char *)buffer, n) == (int)n ? (int)n : -1);
+    return (jo_fs_read_available(&records->file, buffer, n));
+}
+
+bool                    jo_fs_records_read(jo_fs_records * const records, const int ahead, const bool wait)
+{
+    unsigned int        size;
+    unsigned int        at;
+    unsigned int        tail;
+    unsigned int        k;
+    int                 got;
+
+    if (!records->open || records->ended || (int)records->count >= JO_MIN(ahead, JO_FS_RECORDS_MAX))
+        return (false);
+    // Its size (the first 4 bytes)
+    if (records->pending_size == 0)
+    {
+        got = jo_fs_records_bytes(records, records->pending_head + records->pending_size_bytes, 4 - records->pending_size_bytes, wait);
+        if (got < 0 || (got == 0 && wait))
+        {
+            records->ended = true;
+            return (false);
+        }
+        records->pending_size_bytes += (unsigned int)got;
+        if (records->pending_size_bytes < 4)
+        {
+            // (the end of the file: no byte at all, and the file is read to its end)
+            if (got == 0 && records->file.read >= records->file.size)
+                records->ended = true;
+            return (false);
+        }
+        JO_ZERO(records->pending_size_bytes);
+        size = ((unsigned int)records->pending_head[0] << 24) | ((unsigned int)records->pending_head[1] << 16) |
+               ((unsigned int)records->pending_head[2] << 8) | records->pending_head[3];
+        // (a size of 0 to 3 or bigger than half the ring: a damaged file, or the end of the records)
+        if (size < 4 || size > records->ring_size / 2)
+        {
+#ifdef JO_DEBUG
+            if (size > records->ring_size / 2)
+                jo_core_error("Record of %d bytes: the ring is too small", (int)size);
+#endif
+            records->ended = true;
+            return (false);
+        }
+        records->pending_size = size;
+    }
+    size = records->pending_size;
+    // Its place: after the last record (or at the start of the ring), never on the records not taken yet
+    if (records->pending_at == JO_FS_RECORDS_NO_PLACE)
+    {
+        if (records->count == 0)
+        {
+            JO_ZERO(records->head);
+            JO_ZERO(at);
+        }
+        else
+        {
+            tail = records->offset[records->first];
+            if (tail < records->head)
+            {
+                if (records->head + size <= records->ring_size)
+                    at = records->head;
+                else if (size <= tail)
+                    JO_ZERO(at);
+                else
+                    return (false);
+            }
+            else if (records->head + size <= tail)
+                at = records->head;
+            else
+                return (false);
+        }
+        for (JO_ZERO(k); k < 4; ++k)
+            records->ring[at + k] = records->pending_head[k];
+        records->pending_at = at;
+        records->pending_got = 4;
+    }
+    at = records->pending_at;
+    got = jo_fs_records_bytes(records, records->ring + at + records->pending_got, size - records->pending_got, wait);
+    if (got < 0 || (got == 0 && wait))
+    {
+        records->ended = true;
+        return (false);
+    }
+    records->pending_got += (unsigned int)got;
+    if (records->pending_got < size)
+        return (false);
+    JO_ZERO(records->pending_size);
+    records->pending_at = JO_FS_RECORDS_NO_PLACE;
+    k = (records->first + records->count) % JO_FS_RECORDS_MAX;
+    records->offset[k] = at;
+    records->size[k] = size;
+    ++records->count;
+    ++records->total;
+    records->head = at + size;
+    if (records->file.read >= records->file.size)
+        records->ended = true;
+    return (true);
+}
+
+const unsigned char     *jo_fs_records_first(const jo_fs_records * const records, unsigned int * const size)
+{
+    if (records->count == 0)
+        return (JO_NULL);
+    if (size != JO_NULL)
+        *size = records->size[records->first];
+    return (records->ring + records->offset[records->first]);
+}
+
+void                    jo_fs_records_take(jo_fs_records * const records)
+{
+    if (records->count == 0)
+        return;
+    records->first = (records->first + 1) % JO_FS_RECORDS_MAX;
+    --records->count;
 }
 
 void            jo_fs_set_read_sector_count(const int count)

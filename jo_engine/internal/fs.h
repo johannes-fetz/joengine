@@ -112,6 +112,15 @@ bool                                        __jo_fs_seek_sector(void *handle, co
  */
 int                                         __jo_fs_read_sectors(void *handle, int sector_count, void *buf, const int buf_size);
 
+/** @brief Read the next sectors of a file that the drive has already read, without waiting (Internal usage)
+ *  @param handle File handle
+ *  @param sector_count Sectors wanted
+ *  @param buf Output buffer
+ *  @param buf_size Size of the buffer
+ *  @return Bytes read (0: none yet), -1 if the read failed
+ */
+int                                         __jo_fs_take_file_sectors(void *handle, int sector_count, void *buf, const int buf_size);
+
 /** @brief Play CD audio tracks (Internal usage)
  *  @param from_track First track (the first audio track is usually 2)
  *  @param to_track Last track (played until its end)
