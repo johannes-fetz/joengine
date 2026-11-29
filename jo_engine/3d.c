@@ -6114,6 +6114,12 @@ typedef struct
     const jo_3d_polygon                     *polygons;      // The first polygon of the range and its attribute: the slow path
     const jo_3d_polygon_attribute           *attributes;    // and the light find the polygon of an attribute (see
                                                             // jo_3d_loop_polygon())
+    jo_3d_light_context                     *light;         // 84: the light of the object (the lit polygons of the fast path of
+                                                            // the loop, as jo_3d_apply_light(); the others: __jo_3d_light_command())
+    int                                     palette_light_levels; // 88: see jo_3d_set_palette_light()
+    int                                     palette_light_stride; // 92
+    const unsigned char                     *light_clamp;   // 96: jo_3d_light_clamp
+    unsigned int                            hires;          // 100: __jo_screen.hires (no gouraud for the lit textures)
 }                                           jo_3d_polygon_loop;
 _Static_assert(__builtin_offsetof(jo_3d_polygon_loop, gouraud_offset) == 52, "__jo_3d_polygon_loop: offset of gouraud_offset");
 _Static_assert(__builtin_offsetof(jo_3d_polygon_loop, no_subdivision) == 56, "__jo_3d_polygon_loop: offset of no_subdivision");
@@ -6121,6 +6127,20 @@ _Static_assert(__builtin_offsetof(jo_3d_polygon_loop, window_left) == 64 && __bu
                "__jo_3d_polygon_loop: offset of the window");
 _Static_assert(__builtin_offsetof(jo_3d_polygon_loop, pre_clipping) == 60, "__jo_3d_polygon_loop: offset of pre_clipping");
 _Static_assert(__builtin_offsetof(jo_3d_polygon_loop, index_stride) == 72, "__jo_3d_polygon_loop: offset of index_stride");
+_Static_assert(__builtin_offsetof(jo_3d_polygon_loop, attributes) == 80 && __builtin_offsetof(jo_3d_polygon_loop, light) == 84 &&
+               __builtin_offsetof(jo_3d_polygon_loop, palette_light_levels) == 88 &&
+               __builtin_offsetof(jo_3d_polygon_loop, palette_light_stride) == 92 &&
+               __builtin_offsetof(jo_3d_polygon_loop, light_clamp) == 96 && __builtin_offsetof(jo_3d_polygon_loop, hires) == 100,
+               "__jo_3d_polygon_loop: offsets of the light");
+/* The light in the assembly loop (label 42, as jo_3d_apply_light()): the layout of its context, the values it tests */
+_Static_assert(__builtin_offsetof(jo_3d_light_context, ready) == 0 && __builtin_offsetof(jo_3d_light_context, uniform_scale) == 1 &&
+               sizeof(bool) == 1 && __builtin_offsetof(jo_3d_light_context, light) == 4 &&
+               __builtin_offsetof(jo_3d_light_context, inverse_scale) == 16, "__jo_3d_polygon_loop: the light context");
+_Static_assert(JO_3D_USE_LIGHT == 8 && JO_3D_USE_PALETTE == 32 && JO_3D_USE_TEXTURE == 4, "__jo_3d_polygon_loop: the sort flags");
+_Static_assert(JO_VDP1_COLOR_MODE_MASK == 0x38 && JO_VDP1_COLOR_MODE_RGB == 0x28 && JO_VDP1_COLOR_MODE_16_LOOKUP == 0x08 &&
+               JO_VDP1_COLOR_MODE_16_BANK == 0 && JO_COLOR_SATURN_MSB == 0x8000 && JO_VDP1_COLOR_CALC_MASK == 7 &&
+               JO_VDP1_COLOR_CALC_GOURAUD == 4 && JO_DIV_BY_8(JO_VDP1_LIGHT_TABLE_OFFSET) == 0xFFE0 &&
+               JO_3D_LIGHT_NEUTRAL_LEVEL == 16 && JO_3D_RGB_COMPONENT_MASK == 31, "__jo_3d_polygon_loop: the values of the light");
 _Static_assert(sizeof(jo_3d_polygon) == JO_3D_POLYGON_STRIDE && __builtin_offsetof(jo_3d_polygon, vertices) == JO_3D_POLYGON_INDEX_OFFSET &&
                sizeof(jo_3d_polygon_attribute) == 12, "__jo_3d_polygon_loop: the polygons and their attributes");
 
@@ -7484,14 +7504,8 @@ __asm__(
 "    bf 42f\n"
 "    bra 9b\n"
 "    nop\n"
-     /* lit polygon: __jo_3d_light_command(k, command, attribute) changes its color or its gouraud table */
-"42: mov r14, r4\n"
-"    mov r13, r5\n"
-"    mov r9, r6\n"
-"    mov.l 28f, r0\n"
-"    jsr @r0\n"
-"    nop\n"
-"    bra 9b\n"
+     /* lit polygon: out of line (the literals above stay in reach) */
+"42: bra 66f\n"
 "    nop\n"
 "    .align 2\n"
 "20: .long ___jo_3d_tiles\n"
@@ -7501,8 +7515,221 @@ __asm__(
 "27: .long ___jo_3d_texture_flags\n"
 "25: .long ___jo_sprite_def\n"
 "26: .long ___jo_3d_loop_polygon_slow\n"
-"28: .long ___jo_3d_light_command\n"
 "29: .long ___jo_3d_high_speed_shrink\n"
+     /* lit polygon (JO_3D_USE_LIGHT): lit here as jo_3d_apply_light() when the light context of the object is ready, its scale
+        uniform and the normal a unit vector (the usual case), else by __jo_3d_light_command(k, command, attribute). r11:
+        sort, r12: the color mode, r7: the light context, r2: the polygon, r3: the level of the light (0 to 31) */
+"66: mov.b @(1, r9), r0\n"             /* not lit (as jo_3d_is_lit()): JO_3D_USE_PALETTE, or a color mode other than RGB, 16
+                                            colors lookup table, 16 colors bank with the palette lighting */
+"    extu.b r0, r11\n"
+"    tst #32, r0\n"
+"    bf 43f\n"
+"    mov.w @(4, r9), r0\n"
+"    and #56, r0\n"
+"    mov r0, r12\n"
+"    cmp/eq #40, r0\n"
+"    bt 44f\n"
+"    cmp/eq #8, r0\n"
+"    bt 44f\n"
+"    tst r0, r0\n"
+"    bf 43f\n"
+"    mov #88, r0\n"
+"    mov.l @(r0, r14), r0\n"
+"    tst r0, r0\n"
+"    bt 43f\n"
+"44: mov #84, r0\n"                     /* the light context: ready, uniform scale */
+"    mov.l @(r0, r14), r7\n"
+"    mov.b @r7, r0\n"
+"    tst r0, r0\n"
+"    bt 45f\n"
+"    mov.b @(1, r7), r0\n"
+"    tst r0, r0\n"
+"    bt 45f\n"
+     /* the polygon of the attribute: polygons + (a - attributes) x 5 / 3 (a multiple of 12: an exact division by 3, a
+        product by its inverse modulo 2^32) */
+"    mov #80, r0\n"
+"    mov.l @(r0, r14), r1\n"
+"    mov r9, r2\n"
+"    sub r1, r2\n"
+"    mov.l 46f, r1\n"
+"    mul.l r1, r2\n"
+"    sts macl, r2\n"
+"    mov #76, r0\n"
+"    mov.l @(r0, r14), r1\n"
+"    add r1, r2\n"
+     /* a unit normal (jo_3d_is_unit_normal()): |n|^2 + 2^24 - 2^32 in [0, 0x0201FFFF] */
+"    mov r2, r3\n"
+"    mov r2, r4\n"
+"    clrmac\n"
+"    mac.l @r3+, @r4+\n"
+"    mac.l @r3+, @r4+\n"
+"    mac.l @r3+, @r4+\n"
+"    sts mach, r5\n"
+"    sts macl, r6\n"
+"    mov.l 47f, r0\n"
+"    clrt\n"
+"    addc r0, r6\n"
+"    mov #0, r0\n"
+"    addc r0, r5\n"
+"    mov r5, r0\n"
+"    cmp/eq #1, r0\n"
+"    bf 45f\n"
+"    mov.l 48f, r0\n"
+"    cmp/hi r0, r6\n"
+"    bf 62f\n"
+"45: mov r14, r4\n"                     /* the C function */
+"    mov r13, r5\n"
+"    mov r9, r6\n"
+"    mov.l 49f, r0\n"
+"    jsr @r0\n"
+"    nop\n"
+"43: bra 9b\n"
+"    nop\n"
+     /* d = (n . l) x the inverse of the scale (jo_fixed_dot(), jo_fixed_mult()), within [-1, 1]; a texture is lit on both
+        sides (d <= 0) */
+"62: mov r7, r4\n"
+"    add #4, r4\n"
+"    mov r2, r3\n"
+"    clrmac\n"
+"    mac.l @r3+, @r4+\n"
+"    mac.l @r3+, @r4+\n"
+"    mac.l @r3+, @r4+\n"
+"    sts mach, r5\n"
+"    sts macl, r6\n"
+"    xtrct r5, r6\n"
+"    mov.l @(16, r7), r1\n"
+"    dmuls.l r1, r6\n"
+"    sts mach, r5\n"
+"    sts macl, r6\n"
+"    xtrct r5, r6\n"
+"    mov #1, r1\n"
+"    shll16 r1\n"
+"    cmp/gt r1, r6\n"
+"    bf 1f\n"
+"    mov r1, r6\n"
+"1:  neg r1, r1\n"
+"    cmp/ge r1, r6\n"
+"    bt 1f\n"
+"    mov r1, r6\n"
+"1:  mov r11, r0\n"
+"    tst #4, r0\n"
+"    bt 1f\n"
+"    cmp/pl r6\n"
+"    bf 1f\n"
+"    neg r6, r6\n"
+     /* the level: 16 + (-16 d +/- 1) >> 16 */
+"1:  mov #16, r3\n"
+"    tst r6, r6\n"
+"    bt 1f\n"
+"    mov r6, r1\n"
+"    shll2 r1\n"
+"    shll2 r1\n"
+"    neg r1, r1\n"
+"    cmp/pl r6\n"
+"    movt r0\n"
+"    add r0, r0\n"
+"    add #-1, r0\n"
+"    add r0, r1\n"
+"    shlr16 r1\n"
+"    exts.w r1, r1\n"
+"    add r1, r3\n"
+     /* the palette lighting (jo_3d_set_palette_light()): a texture in a color bank, or a color of the palette: the color +
+        ((level x levels) >> 5) x stride */
+"1:  mov #88, r0\n"
+"    mov.l @(r0, r14), r1\n"
+"    tst r1, r1\n"
+"    bt 63f\n"
+"    mov r11, r0\n"
+"    tst #4, r0\n"
+"    bt 1f\n"
+"    tst r12, r12\n"
+"    bf 63f\n"
+"    bra 64f\n"
+"    nop\n"
+"1:  mov.w @(6, r9), r0\n"
+"    cmp/pz r0\n"
+"    bf 63f\n"
+"64: mul.l r3, r1\n"
+"    sts macl, r1\n"
+"    shlr2 r1\n"
+"    shlr2 r1\n"
+"    shlr r1\n"
+"    mov #92, r0\n"
+"    mov.l @(r0, r14), r0\n"
+"    mul.l r0, r1\n"
+"    sts macl, r1\n"
+"    mov.w @(6, r9), r0\n"
+"    add r1, r0\n"
+"    bra 9b\n"
+"    mov.w r0, @(6, r13)\n"
+     /* a texture: gouraud with the table of the level (not in high resolution; the shadow not lit; the half transparency
+        or the half luminance kept) */
+"63: mov r11, r0\n"
+"    tst #4, r0\n"
+"    bt 65f\n"
+"    mov #100, r0\n"
+"    mov.l @(r0, r14), r0\n"
+"    tst r0, r0\n"
+"    bf 43b\n"
+"    mov.w @(4, r13), r0\n"
+"    mov r0, r1\n"
+"    and #7, r0\n"
+"    cmp/eq #1, r0\n"
+"    bt 43b\n"
+"    and #3, r0\n"
+"    tst #2, r0\n"
+"    bf 1f\n"
+"    mov #0, r0\n"
+"1:  or #4, r0\n"
+"    mov r0, r2\n"
+"    mov #-8, r0\n"
+"    and r0, r1\n"
+"    or r2, r1\n"
+"    mov r1, r0\n"
+"    mov.w r0, @(4, r13)\n"
+"    mov #-32, r0\n"
+"    add r3, r0\n"
+"    bra 9b\n"
+"    mov.w r0, @(28, r13)\n"
+     /* no texture, a RGB color: each component + level - 16, between 0 and 31 (jo_3d_light_clamp) */
+"65: mov.w @(6, r9), r0\n"
+"    cmp/pz r0\n"
+"    bt 43b\n"
+"    extu.w r0, r1\n"
+"    mov #96, r0\n"
+"    mov.l @(r0, r14), r2\n"
+"    add r3, r2\n"
+"    mov r1, r0\n"
+"    shlr8 r0\n"
+"    shlr2 r0\n"
+"    and #31, r0\n"
+"    mov.b @(r0, r2), r4\n"
+"    mov r1, r0\n"
+"    shlr2 r0\n"
+"    shlr2 r0\n"
+"    shlr r0\n"
+"    and #31, r0\n"
+"    mov.b @(r0, r2), r5\n"
+"    mov r1, r0\n"
+"    and #31, r0\n"
+"    mov.b @(r0, r2), r6\n"
+"    shll8 r4\n"
+"    shll2 r4\n"
+"    shll2 r5\n"
+"    shll2 r5\n"
+"    shll r5\n"
+"    or r5, r4\n"
+"    or r6, r4\n"
+"    mov #-128, r0\n"
+"    shll8 r0\n"
+"    or r4, r0\n"
+"    bra 9b\n"
+"    mov.w r0, @(6, r13)\n"
+"    .align 2\n"
+"46: .long 0x55555557\n"                /* 5 x the inverse of 3 modulo 2^32 */
+"47: .long 0x01000000\n"
+"48: .long 0x0201FFFF\n"
+"49: .long ___jo_3d_light_command\n"
      /* --- an untextured polygon: its vertices rotated by one when the VDP1 draws it faster (see the label 7) */
 "40: mov.l @r4, r4\n"
 "    mov.l @r5, r5\n"
@@ -7950,6 +8177,11 @@ static bool                                 jo_3d_draw_polygons(jo_3d_cpu_contex
     loop.displayed = ctx->displayed_polygon_count;
     loop.previous_z = &ctx->previous_polygon_z;
     loop.state = &state;
+    loop.light = &light;
+    loop.palette_light_levels = __jo_3d_palette_light_levels;
+    loop.palette_light_stride = __jo_3d_palette_light_stride;
+    loop.light_clamp = jo_3d_light_clamp;
+    loop.hires = __jo_screen.hires ? 1 : 0;
     // (a tint: the tinted copy of the gouraud tables of the object, see jo_3d_set_tint(); both loops add the offset. The
     // tinted objects went through the C loop: the characters of a lit room, 19 microseconds per polygon instead of 5)
     ctx->gouraud_offset = ctx->slave ? jo_3d_slave_tint_offset(pdata) : jo_3d_tint_offset(pdata);

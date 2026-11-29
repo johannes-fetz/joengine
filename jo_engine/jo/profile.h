@@ -93,7 +93,8 @@ typedef enum
     JO_PROFILE_3D_POLYGONS,
     /** @brief 3D: polygons near the camera (subdivided) or crossing the near plane (clipped), both CPUs (included in JO_PROFILE_3D_POLYGONS) */
     JO_PROFILE_3D_CLIP,
-    /** @brief 3D: lighting of the polygons (JO_3D_USE_LIGHT), both CPUs (included in JO_PROFILE_3D_POLYGONS) */
+    /** @brief 3D: lighting of the polygons (JO_3D_USE_LIGHT) by the C code, both CPUs (included in JO_PROFILE_3D_POLYGONS):
+     *  the usual lit polygons (a uniform scale, a unit normal) are lit by the assembly loop, not counted here */
     JO_PROFILE_3D_LIGHT,
     /** @brief 3D: estimate of the pixels the VDP1 draws for the polygons of a frame (count, both CPUs): the VDP1 draws
      *  about max(lines, texture height) x max(pixels per line, texture width) pixels for a polygon, even smaller on the
