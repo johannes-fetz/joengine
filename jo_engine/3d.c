@@ -10325,7 +10325,12 @@ bool                                        jo_3d_is_bounding_sphere_seen(const 
 
 bool                                        jo_3d_slave_is_bounding_sphere_seen(const jo_pos3D_fixed * const center, const jo_fixed radius)
 {
+#ifdef JO_COMPILE_WITH_DUAL_CPU_SUPPORT
     return (jo_3d_is_bounding_sphere_seen_in(&__jo_3d_slave, __jo_3d_slave_window, center, radius));
+#else
+    // (no slave CPU: the master CPU runs its jobs)
+    return (jo_3d_is_bounding_sphere_seen(center, radius));
+#endif
 }
 
 bool                                        jo_3d_draw_standing_sprite(const int sprite_id, const jo_pos3D_fixed * const foot, const jo_fixed width,
