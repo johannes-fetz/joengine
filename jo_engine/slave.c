@@ -461,6 +461,66 @@ inline int                         jo_core_master_wait_time(void)
     return (__jo_slave_master_wait_time);
 }
 
+/** @brief The rows of the slave CPU (jo_core_split_rows())
+ *  @param param The split (jo_core_split)
+ */
+static void                         jo_core_split_rows_slave(void *param)
+{
+    jo_core_split                   *split;
+    unsigned int                    start;
+
+    split = (jo_core_split *)param;
+    start = jo_time_get_frc();
+    split->function(split->slave_first, split->slave_end, split->data);
+    JO_SHARED(split->slave_ticks) = (jo_time_get_frc() - start) & 0xFFFF;
+    JO_SLAVE_USER_DONE = JO_SLAVE_USER_DONE + 1;
+}
+
+void                                jo_core_split_rows(jo_core_split * const split, const jo_core_rows_function function, void *data, const int rows)
+{
+    unsigned int                    start;
+    unsigned int                    master_cost;
+    unsigned int                    slave_cost;
+    unsigned int                    share;
+    int                             master_rows;
+
+    if (rows <= 0)
+        return;
+    if (!__jo_slave_started || rows == 1)
+    {
+        function(0, rows, data);
+        return;
+    }
+    if (split->master_share == 0 || split->master_share >= 65536)
+        split->master_share = 32768;
+    master_rows = (int)(((unsigned int)rows * split->master_share + 32768) >> 16);
+    // (a row at least for each CPU: its time per row is measured at each call)
+    master_rows = JO_MAX(1, JO_MIN(rows - 1, master_rows));
+    split->function = function;
+    split->data = data;
+    split->slave_first = master_rows;
+    split->slave_end = rows;
+    JO_SLAVE_MASTER_WAITING = 0;
+    JO_SLAVE_USER_ADDED = JO_SLAVE_USER_ADDED + 1;
+    __jo_core_add_slave_job(jo_core_split_rows_slave, split);
+    start = jo_time_get_frc();
+    function(0, master_rows, data);
+    split->master_ticks = (jo_time_get_frc() - start) & 0xFFFF;
+    jo_core_wait_for_slave();
+    // The next split: the same time for the 2 CPUs with the time per row of each one (x 256), half of the way at each
+    // call (a row slower at a single call doesn't swing the split)
+    master_cost = jo_uint_div((split->master_ticks + 1) << 8, (unsigned int)master_rows);
+    slave_cost = jo_uint_div((JO_SHARED(split->slave_ticks) + 1) << 8, (unsigned int)(rows - master_rows));
+    split->slave_ticks = JO_SHARED(split->slave_ticks);
+    while ((master_cost | slave_cost) >= 65536)
+    {
+        master_cost >>= 1;
+        slave_cost >>= 1;
+    }
+    share = jo_uint_div(slave_cost << 16, master_cost + slave_cost + 1);
+    split->master_share = JO_MAX(1U, JO_MIN(65535U, (split->master_share + share) >> 1));
+}
+
 inline void                        jo_core_exec_on_slave(jo_slave_callback callback)
 {
     JO_SLAVE_MASTER_WAITING = 0;

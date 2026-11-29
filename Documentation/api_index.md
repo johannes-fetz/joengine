@@ -419,6 +419,9 @@ In the makefile of the game: JO_COMPILE_WITH_CONSOLE_SUPPORT = 1.
 - `jo_core_slave_idle_time(void) -> int` (JO_COMPILE_WITH_DUAL_CPU_MODULE, on by default): Balance of the CPUs in the last frame (between the 2 last calls of jo_core_wait_for_slave())
 - `jo_core_master_wait_time(void) -> int` (JO_COMPILE_WITH_DUAL_CPU_MODULE, on by default): The time the master CPU waited for the slave CPU in the last jo_core_wait_for_slave()
 - `typedef void (*jo_slave_job_function)(void *argument)` (JO_COMPILE_WITH_DUAL_CPU_MODULE, on by default): Function of a job of the slave CPU (Internal usage)
+- `typedef void (*jo_core_rows_function)(const int first_row, const int end_row, void *data)` (JO_COMPILE_WITH_DUAL_CPU_MODULE, on by default): The work of jo_core_split_rows() on rows (lines of a picture, lines of blocks, any list of items)
+- `jo_core_split` (JO_COMPILE_WITH_DUAL_CPU_MODULE, on by default): A work shared by the 2 CPUs (see jo_core_split_rows()): keep it from a call to the next (zeroed at the start: the first split is the half)
+- `jo_core_split_rows(jo_core_split * const split, const jo_core_rows_function function, void *data, const int rows) -> void` (JO_COMPILE_WITH_DUAL_CPU_MODULE, on by default): Share a work on rows between the 2 CPUs: the master CPU takes the first rows, the slave CPU the last ones, the split moves at each call to give the same time to the 2 CPUs (the time per row of each...
 - `jo_core_disable_reset(void) -> void`: Disable reset button
 - `jo_core_enable_reset(void) -> void`: Enable reset button (see jo_core_disable_reset())
 - `jo_core_tv_off(void) -> void`: Turn OFF scroll drawing processing in the monitor
@@ -1204,7 +1207,7 @@ In the makefile of the game: JO_COMPILE_WITH_3D_MODULE = 1.
 - `jo_profile_set_name(const jo_profile_slot slot, const char * const name) -> void` (JO_COMPILE_WITH_PROFILER_MODULE = 1): Give a name to a measure of the program (shown by jo_profile_print())
 - `jo_profile_print(const int x, const int y) -> void` (JO_COMPILE_WITH_PROFILER_MODULE = 1): Print the measures with jo_printf(): average and maximum per frame
 - `JO_PROFILE_SAMPLING_CODE_START` (JO_COMPILE_WITH_PROFILER_MODULE = 1): Program counter sampling: first address of the code
-- `JO_PROFILE_SAMPLING_BIN_SIZE` (JO_COMPILE_WITH_PROFILER_MODULE = 1): Program counter sampling: bytes of code per counter
+- `JO_PROFILE_SAMPLING_BIN_SIZE` (JO_COMPILE_WITH_PROFILER_MODULE = 1): Program counter sampling: bytes of code per counter: 16 (default), 8, 4 or 2. 2: a counter per instruction, to find the hot instructions of a loop (CCFLAGS += -DJO_PROFILE_SAMPLING_BIN_SIZE=2, with...
 - `jo_profile_sampling_stop(void) -> void` (JO_COMPILE_WITH_PROFILER_MODULE = 1): Stop the sampling of the program counter of the 2 CPUs (the histograms stay as they are: a measure over a known part of the program, the same from one run to the next)
 - `jo_profile_sampling_start(unsigned int *master_histogram, unsigned int *slave_histogram) -> void` (JO_COMPILE_WITH_PROFILER_MODULE = 1): Start sampling the program counter of the 2 CPUs: every JO_PROFILE_SAMPLING_INTERVAL ticks of its free running timer (about 17 000 times per second), each CPU adds 1 to the counter of the code...
 
@@ -1331,6 +1334,7 @@ In the makefile of the game: JO_COMPILE_WITH_3D_MODULE = 1.
 - `JO_SH2_DVDNT`: Division unit: dividend register (32 bits division)
 - `JO_SH2_DVDNTH`: Division unit: dividend register high (64 bits division)
 - `JO_SH2_DVDNTL`: Division unit: dividend register low (64 bits division, writing starts the division, the quotient is read here)
+- `jo_cpu_pause(void) -> void`: A pause of about 40 cycles in a busy wait loop of a CPU that has nothing to do: the CPU waits for a division of its division unit, without any access to the bus (the other CPU, the DMA and the VDP...
 - `JO_SH2_SAR0`: DMA controller channel 0: source address
 - `JO_SH2_DAR0`: DMA controller channel 0: destination address
 - `JO_SH2_TCR0`: DMA controller channel 0: transfer count (in transfer units)

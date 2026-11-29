@@ -651,6 +651,22 @@ static  __jo_force_inline void      jo_cpu_cache_purge(void)
 # define JO_SH2_DVDNTH              (*(volatile int *)0xFFFFFF10)
 /** @brief Division unit: dividend register low (64 bits division, writing starts the division, the quotient is read here) */
 # define JO_SH2_DVDNTL              (*(volatile int *)0xFFFFFF14)
+
+/** @brief A pause of about 40 cycles in a busy wait loop of a CPU that has nothing to do: the CPU waits for a division
+ *  of its division unit, without any access to the bus (the other CPU, the DMA and the VDP use it meanwhile)
+ *  @remarks while (!JO_SHARED(done)) jo_cpu_pause(); in a loop of the game that waits for the slave CPU, the VBLANK, the
+ *  CD drive... Mednafen emulates the wait of the division without running instructions: a game that waits a lot runs
+ *  faster in the emulator (a game measured at 186 then 193 % of the real time). SLEEP would do it too, but most
+ *  emulators get it wrong
+ *  @warning The division unit is changed: never between the start of a division and the read of its quotient (the
+ *  interrupts of the engine save and restore it) */
+static  __jo_force_inline void      jo_cpu_pause(void)
+{
+    JO_SH2_DVSR = 1;
+    // (writing the dividend starts the division, reading the quotient waits for its end)
+    JO_SH2_DVDNT = 0;
+    (void)JO_SH2_DVDNT;
+}
 /** @brief DMA controller channel 0: source address */
 # define JO_SH2_SAR0                (*(volatile unsigned int *)0xFFFFFF80)
 /** @brief DMA controller channel 0: destination address */

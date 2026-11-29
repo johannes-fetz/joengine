@@ -187,6 +187,43 @@ int     jo_core_master_wait_time(void);
 /** @brief Function of a job of the slave CPU (Internal usage) */
 typedef void	(*jo_slave_job_function)(void *argument);
 
+/** @brief The work of jo_core_split_rows() on rows (lines of a picture, lines of blocks, any list of items)
+ *  @param first_row First row
+ *  @param end_row Row after the last one (first_row == end_row: no row)
+ *  @param data The data given to jo_core_split_rows()
+ */
+typedef void	(*jo_core_rows_function)(const int first_row, const int end_row, void *data);
+
+/** @brief A work shared by the 2 CPUs (see jo_core_split_rows()): keep it from a call to the next (zeroed at the start: the
+ *  first split is the half) */
+typedef struct
+{
+    /** @brief Part of the rows given to the master CPU (x 65536, 0: the half), learned at each call */
+    unsigned int            master_share;
+    /** @brief The time of each CPU on its rows at the last call (ticks of its free running timer: 32 cycles) */
+    unsigned int            master_ticks;
+    unsigned int            slave_ticks;
+    /** @brief The rows of the slave CPU and the work (internal) */
+    int                     slave_first;
+    int                     slave_end;
+    jo_core_rows_function   function;
+    void                    *data;
+}                           jo_core_split;
+
+/** @brief Share a work on rows between the 2 CPUs: the master CPU takes the first rows, the slave CPU the last ones, the
+ *  split moves at each call to give the same time to the 2 CPUs (the time per row of each CPU measured at the last call)
+ *  @param split The state of this work (the same for each call of the same work: zero it once)
+ *  @param function The work on rows (called on each CPU, at the same time: it writes only the data of its rows)
+ *  @param data Given to function
+ *  @param rows Row count
+ *  @remarks Returns when both CPUs are done (jo_core_wait_for_slave(): the master CPU reads the data written by the slave
+ *  CPU). The slave CPU purges its cache before its rows: it reads the data written by the master CPU before the call
+ *  @remarks Without the slave CPU (it didn't start), the master CPU does all the rows
+ *  @remarks For a work whose cost moves slowly (a software renderer, a video decoder, a 2D effect drawn by the CPU): a
+ *  sudden change of the cost of some rows is balanced at the next call
+ */
+void    jo_core_split_rows(jo_core_split * const split, const jo_core_rows_function function, void *data, const int rows);
+
 #endif
 
 /** @brief Disable reset button

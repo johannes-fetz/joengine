@@ -146,6 +146,16 @@ void                                        __jo_profile_init(void)
 # define JO_PROFILE_SAMPLING_LAST_BIN       JO_PROFILE_STR(JO_PROFILE_SAMPLING_BINS - 1)
 /** @brief Vector of the output compare interrupt of the free running timer (user vectors: 64 to 127) */
 # define JO_PROFILE_SAMPLING_VECTOR         (0x66)
+/** @brief The offset of the code divided by JO_PROFILE_SAMPLING_BIN_SIZE (shifts of 1 and 2 bits: the SH-2 has no other) */
+# if JO_PROFILE_SAMPLING_BIN_SIZE == 2
+#  define JO_PROFILE_SAMPLING_DIVIDE        "    shlr r0\n"
+# elif JO_PROFILE_SAMPLING_BIN_SIZE == 4
+#  define JO_PROFILE_SAMPLING_DIVIDE        "    shlr2 r0\n"
+# elif JO_PROFILE_SAMPLING_BIN_SIZE == 8
+#  define JO_PROFILE_SAMPLING_DIVIDE        "    shlr2 r0\n    shlr r0\n"
+# else
+#  define JO_PROFILE_SAMPLING_DIVIDE        "    shlr2 r0\n    shlr2 r0\n"
+# endif
 
 /** @brief Histograms (one pointer per CPU, read by the handlers) */
 unsigned int                                *__jo_profile_sampling_histogram[2] __attribute__((used, externally_visible));
@@ -169,8 +179,7 @@ __asm__( \
 "    mov.l @(12, r15), r0\n"         /* PC of the interrupted code */ \
 "    mov.l 1f, r1\n" \
 "    sub r1, r0\n" \
-"    shlr2 r0\n"                     /* / JO_PROFILE_SAMPLING_BIN_SIZE (16) */ \
-"    shlr2 r0\n" \
+JO_PROFILE_SAMPLING_DIVIDE                  /* / JO_PROFILE_SAMPLING_BIN_SIZE */ \
 "    mov.l 2f, r1\n" \
 "    cmp/hi r1, r0\n"                /* beyond the code: the last counter */ \
 "    bf 0f\n" \
@@ -203,7 +212,7 @@ __asm__( \
 "    rte\n" \
 "    nop\n" \
 "    .align 2\n" \
-"1:  .long 0x06004000\n" \
+"1:  .long " JO_PROFILE_STR(JO_PROFILE_SAMPLING_CODE_START) "\n" \
 "2:  .long " JO_PROFILE_SAMPLING_LAST_BIN "\n" \
 "3:  .long ___jo_profile_sampling_histogram + " #INDEX " * 4\n" \
 "4:  .long 0xFFFFFE10\n" \
@@ -264,7 +273,7 @@ void __attribute__((no_instrument_function)) __cyg_profile_func_enter(void *func
     histogram = ((unsigned int * volatile *)JO_CACHE_THROUGH(__jo_profile_calls))[sp < JO_WORK_RAM_SLAVE_STACK_TOP ? 1 : 0];
     if (histogram == JO_NULL)
         return;
-    bin = ((unsigned int)function - 0x06004000) >> 4;
+    bin = ((unsigned int)function - JO_PROFILE_SAMPLING_CODE_START) / JO_PROFILE_SAMPLING_BIN_SIZE;
     if (bin >= JO_PROFILE_SAMPLING_BINS)
         bin = JO_PROFILE_SAMPLING_BINS - 1;
     ++((volatile unsigned int *)JO_CACHE_THROUGH(histogram))[bin];

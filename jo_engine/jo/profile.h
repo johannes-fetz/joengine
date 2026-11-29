@@ -245,10 +245,19 @@ void                                jo_profile_print(const int x, const int y);
 
 /** @brief Program counter sampling: first address of the code */
 # define JO_PROFILE_SAMPLING_CODE_START     (0x06004000)
-/** @brief Program counter sampling: bytes of code per counter */
-# define JO_PROFILE_SAMPLING_BIN_SIZE       (16)
-/** @brief Program counter sampling: counters per histogram (the last one counts the addresses beyond the code; fewer for
- *  a program with less code and little memory left for the histograms) */
+# ifndef JO_PROFILE_SAMPLING_BIN_SIZE
+/** @brief Program counter sampling: bytes of code per counter: 16 (default), 8, 4 or 2. 2: a counter per instruction,
+ *  to find the hot instructions of a loop (CCFLAGS += -DJO_PROFILE_SAMPLING_BIN_SIZE=2, with JO_PROFILE_SAMPLING_BINS)
+ *  @remarks tools/pcprof_report.py reads the same value in the variable JO_PROFILE_BIN */
+#  define JO_PROFILE_SAMPLING_BIN_SIZE      (16)
+# endif
+_Static_assert(JO_PROFILE_SAMPLING_BIN_SIZE == 2 || JO_PROFILE_SAMPLING_BIN_SIZE == 4 || JO_PROFILE_SAMPLING_BIN_SIZE == 8 ||
+               JO_PROFILE_SAMPLING_BIN_SIZE == 16, "JO_PROFILE_SAMPLING_BIN_SIZE: 2, 4, 8 or 16");
+/** @brief Program counter sampling: counters per histogram (4 bytes each; the last one counts the addresses beyond the
+ *  code; fewer for a program with less code and little memory left for the histograms)
+ *  @remarks 16384 counters of 16 bytes cover 256 KB of code. With 2 bytes per counter, 16384 counters cover 32 KB from
+ *  the start of the code: 131072 counters (512 KB per CPU) cover 256 KB, in the RAM of a cartridge for example
+ *  (jo_profile_sampling_start((unsigned int *)0x22400000, (unsigned int *)0x22480000) with the 4 MB cartridge) */
 # ifndef JO_PROFILE_SAMPLING_BINS
 #  define JO_PROFILE_SAMPLING_BINS          (16384)
 # endif

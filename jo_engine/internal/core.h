@@ -116,10 +116,7 @@ const void  *__jo_memory_check(unsigned int * const previous);
  */
 static  __jo_force_inline void      __jo_core_pause(void)
 {
-    JO_SH2_DVSR = 1;
-    // (writing the dividend starts the division, reading the quotient waits for its end)
-    JO_SH2_DVDNT = 0;
-    (void)JO_SH2_DVDNT;
+    jo_cpu_pause();
 }
 
 #ifdef JO_COMPILE_WITH_DUAL_CPU_SUPPORT
