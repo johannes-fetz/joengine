@@ -23,11 +23,15 @@ A:	Take the following files from the demo1 sample and copy them in your project:
 Q:	Can I write my game in C++?
 A:	Yes: put the .cpp files in SRCS in your makefile (SRCS=main.cpp game.cpp, C and C++ files can be mixed).
 	Classes, templates, virtual functions, new and delete (on jo_malloc() and jo_free()) work.
-	No exceptions, no RTTI and no C++ standard library (no std::vector, no std::string).
+	No exceptions and no RTTI. The templates of the C++ standard library work: std::vector, std::array,
+	std::sort and <algorithm>, std::unique_ptr, std::optional, std::function, std::string_view...
+	Their memory comes from jo_malloc(): reserve() the containers when a level is loaded, not in the frame loop.
+	An error of the library (at() out of range, a vector too big) stops the game on the error screen.
+	Not for a Saturn game: <iostream>, <thread>, std::unordered_map (float computations, emulated).
 	The constructors of the global objects run before jo_main(): they must not call the engine.
 	A game in C is compiled as before. See the sample "demo - cpp".
-	The Windows compiler of the engine has C++. On Linux and macOS, use a compiler built with C++
-	(Compiler/MACOS/build_toolchain.sh builds one).
+	Windows and Linux: the compilers of the engine have C++ and its standard library.
+	macOS: Compiler/MACOS/build_toolchain.sh builds them (build it again if yours has no C++).
 
 Q:	My game crashes, glitches or shows an "Out of memory" message. Why?
 A:	There is a 90% chance that it comes from the memory space reserved for jo_malloc().

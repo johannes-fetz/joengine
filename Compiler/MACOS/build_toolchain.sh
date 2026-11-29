@@ -2,8 +2,9 @@
 #
 # Jo Engine - SH-2 toolchain builder for macOS (Intel and Apple Silicon)
 #
-# Builds binutils, GCC (C and C++ compilers + libgcc) and newlib (C library) for the Sega Saturn CPU (SH-2, sh-elf target)
-# and installs them in this folder (Compiler/MACOS). The Jo Engine makefile uses them automatically.
+# Builds binutils, GCC (C and C++ compilers + libgcc), newlib (C library) and libstdc++ (C++ standard library) for the
+# Sega Saturn CPU (SH-2, sh-elf target) and installs them in this folder (Compiler/MACOS). The Jo Engine makefile uses
+# them automatically.
 #
 # Requirements:
 #   - Xcode command line tools: xcode-select --install
@@ -18,7 +19,7 @@
 #   BINUTILS_SRC, GCC_SRC, NEWLIB_SRC               Use already extracted sources instead of downloading them
 #   JOBS                           Parallel jobs (default: CPU count)
 #
-# It takes about 15 minutes on a recent Mac.
+# It takes about 20 minutes on a recent Mac.
 #
 
 set -e
@@ -105,7 +106,9 @@ cd build-gcc
     --enable-languages=c,c++ --without-headers --with-newlib \
     --disable-nls --disable-shared --disable-threads --disable-libssp \
     --disable-libquadmath --disable-libgomp --disable-libatomic \
-    --with-multilib-list=m2 --with-endian=big --enable-lto
+    --with-multilib-list=m2 --with-endian=big --enable-lto \
+    --disable-libstdcxx-pch --disable-libstdcxx-verbose --enable-libstdcxx-allocator=new \
+    CXXFLAGS_FOR_TARGET="-O2 -ffunction-sections -fdata-sections"
 make -j${JOBS} all-gcc all-target-libgcc
 make install-gcc install-target-libgcc
 cd ..
@@ -114,10 +117,18 @@ cd ..
 rm -rf build-newlib
 mkdir build-newlib
 cd build-newlib
+# (-fpermissive: GCC 14 and later stop on the old C of some newlib versions: implicit int and declarations)
 "${NEWLIB_SRC}/configure" --target=${TARGET} --prefix="${PREFIX}" \
-    --disable-nls --enable-newlib-nano-malloc --disable-newlib-multithread
+    --disable-nls --enable-newlib-nano-malloc --disable-newlib-multithread \
+    CFLAGS_FOR_TARGET="-O2 -g -fpermissive"
 make -j${JOBS}
 make install
+cd ..
+
+# libstdc++: the C++ standard library (the templates of <vector>, <algorithm>...), built with newlib
+cd build-gcc
+make -j${JOBS} all-target-libstdc++-v3
+make install-target-libstdc++-v3
 cd ..
 
 echo

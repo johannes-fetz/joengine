@@ -3,7 +3,7 @@ Jo Engine on macOS (Intel and Apple Silicon)
 
 The Jo Engine needs a GCC cross compiler for the SH-2 CPU of the Sega Saturn.
 The compilers in Compiler/LINUX and Compiler/WINDOWS don't run on macOS, so you
-have to build it once (about 15 minutes):
+have to build it once (about 20 minutes, C and C++ with its standard library):
 
 1) Install the Xcode command line tools:
 

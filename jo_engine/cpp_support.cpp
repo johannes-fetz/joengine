@@ -28,8 +28,9 @@
 
 /*
 ** C++ support (compiled only for a game with .cpp files, see Compiler/COMMON/jo_engine_makefile): new and delete on
-** jo_malloc() and jo_free(), and the functions that the C++ compiler calls. No exceptions and no RTTI (-fno-exceptions,
-** -fno-rtti): a failed new returns JO_NULL, like jo_malloc()
+** jo_malloc() and jo_free(), and the functions that the C++ compiler and the templates of the C++ standard library call.
+** No exceptions and no RTTI (-fno-exceptions, -fno-rtti): a failed new returns JO_NULL, like jo_malloc(), and an error of
+** the standard library (an index out of range of at(), a vector too big...) stops the game on the error screen (JO_DEBUG)
 */
 
 /*
@@ -73,6 +74,45 @@ void                    operator delete[](void *ptr, __SIZE_TYPE__ size) noexcep
         jo_free(ptr);
 }
 
+/** @brief An error of the standard library: shown (JO_DEBUG), then the game stops (an exception without exceptions) */
+static void             __attribute__((noreturn)) jo_cpp_std_error(const char *type, const char *message)
+{
+#ifdef JO_DEBUG
+    jo_core_error("%s: %s", type, message);
+#else
+    JO_UNUSED_ARG(type);
+    JO_UNUSED_ARG(message);
+#endif
+    for (;;)
+        ;
+}
+
+/*
+** The functions that the templates of the standard library call instead of throw (bits/functexcept.h): all of those of
+** functexcept.cc in libstdc++.a, else it would be linked with the ones it throws (multiple definitions)
+*/
+namespace std
+{
+    void                __throw_bad_exception(void) { jo_cpp_std_error("std::bad_exception", ""); }
+    void                __throw_bad_alloc(void) { jo_cpp_std_error("std::bad_alloc", "out of memory"); }
+    void                __throw_bad_cast(void) { jo_cpp_std_error("std::bad_cast", ""); }
+    void                __throw_bad_typeid(void) { jo_cpp_std_error("std::bad_typeid", ""); }
+    void                __throw_logic_error(const char *message) { jo_cpp_std_error("std::logic_error", message); }
+    void                __throw_domain_error(const char *message) { jo_cpp_std_error("std::domain_error", message); }
+    void                __throw_invalid_argument(const char *message) { jo_cpp_std_error("std::invalid_argument", message); }
+    void                __throw_length_error(const char *message) { jo_cpp_std_error("std::length_error", message); }
+    void                __throw_out_of_range(const char *message) { jo_cpp_std_error("std::out_of_range", message); }
+    void                __throw_out_of_range_fmt(const char *format, ...) { jo_cpp_std_error("std::out_of_range", format); }
+    void                __throw_runtime_error(const char *message) { jo_cpp_std_error("std::runtime_error", message); }
+    void                __throw_range_error(const char *message) { jo_cpp_std_error("std::range_error", message); }
+    void                __throw_overflow_error(const char *message) { jo_cpp_std_error("std::overflow_error", message); }
+    void                __throw_underflow_error(const char *message) { jo_cpp_std_error("std::underflow_error", message); }
+    void                __throw_bad_function_call() { jo_cpp_std_error("std::bad_function_call", "empty std::function"); }
+#if __GNUC__ >= 11
+    void                __throw_bad_array_new_length(void) { jo_cpp_std_error("std::bad_array_new_length", ""); }
+#endif
+}
+
 extern "C"
 {
     /** @brief The C++ compiler gives its address to __cxa_atexit() */
@@ -85,6 +125,13 @@ extern "C"
         JO_UNUSED_ARG(object);
         JO_UNUSED_ARG(dso_handle);
         return (0);
+    }
+
+    /** @brief The other errors of the standard library (bad_optional_access, bad_variant_access...: abort() without
+     *  exceptions), instead of the abort() of the C library (it linked its signals, its malloc and a system call trap) */
+    void                abort(void)
+    {
+        jo_cpp_std_error("abort()", "empty std::optional or std::variant...");
     }
 
     /** @brief A pure virtual function called (in a constructor or a destructor of its class) */

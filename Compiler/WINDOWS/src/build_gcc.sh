@@ -19,6 +19,7 @@
 # Usage: build_gcc.sh <directory of the sources> <work directory>
 #   sources: gcc-8.4.0/, gmp-6.3.0+dfsg/, mpfr4-4.2.1/, mpclib3-1.3.1/, binutils-2.42/
 #   output: <work>/windows (the files to copy into Compiler/WINDOWS)
+# The C++ standard library is built with the newlib of the engine (Compiler/WINDOWS/sh-elf: run this script from there)
 #
 set -e
 SRC=$(realpath "$1")
@@ -86,4 +87,23 @@ done
 cp lto-plugin/.libs/liblto_plugin-0.dll "$OUT/libexec/gcc/$TARGET/8.4.0/"
 cp -r "$LINUX/lib/gcc/$TARGET/8.4.0/include" "$LINUX/lib/gcc/$TARGET/8.4.0/include-fixed" \
       "$LINUX/lib/gcc/$TARGET/8.4.0/libgcc.a" "$LINUX/lib/gcc/$TARGET/8.4.0/libgcc-Os-4-200.a" "$OUT/lib/gcc/$TARGET/8.4.0/"
+
+# 5. The C++ standard library (libstdc++: the templates of <vector>, <algorithm>...), built with the newlib headers and
+#    libc.a of the engine, without the folders of headers that a Saturn game doesn't use
+JO_WINDOWS=$(dirname "$(realpath "$0")")/..
+mkdir -p "$LINUX/$TARGET/include" "$LINUX/$TARGET/lib"
+cp -r "$JO_WINDOWS/$TARGET/include/." "$LINUX/$TARGET/include/"
+cp "$JO_WINDOWS/$TARGET/lib/libc.a" "$LINUX/$TARGET/lib/"
+cd "$WORK/build" && rm -rf libstdcxx && mkdir libstdcxx && cd libstdcxx
+"$SRC/gcc-8.4.0/libstdc++-v3/configure" --host=$TARGET --build=x86_64-linux-gnu --prefix="$WORK/libstdcxx" \
+    --disable-shared --disable-multilib --disable-nls --with-newlib --disable-libstdcxx-pch --disable-libstdcxx-verbose \
+    --disable-libstdcxx-threads --disable-libstdcxx-filesystem-ts --enable-libstdcxx-allocator=new \
+    CC=$TARGET-gcc CXX=$TARGET-g++ AR=$TARGET-ar RANLIB=$TARGET-ranlib CFLAGS="-O2" CXXFLAGS="-O2 -ffunction-sections -fdata-sections"
+make -j$JOBS && make install
+mkdir -p "$OUT/$TARGET/include/c++" "$OUT/$TARGET/lib"
+cp -r "$WORK/libstdcxx/include/c++/8.4.0" "$OUT/$TARGET/include/c++/"
+for d in ext/pb_ds profile parallel tr2 decimal experimental; do
+    rm -rf "$OUT/$TARGET/include/c++/8.4.0/$d"
+done
+find "$WORK/libstdcxx/lib" -name libstdc++.a -exec cp {} "$OUT/$TARGET/lib/" \;
 echo "Done: $OUT"

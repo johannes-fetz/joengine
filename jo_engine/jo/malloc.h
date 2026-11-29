@@ -278,8 +278,10 @@ int             jo_memory_fragmentation(void);
 #ifdef __cplusplus
 }
 
-# ifndef _NEW
-/** @brief Placement new (C++): builds an object in the memory given (the compiler of the engine has no <new>) */
+# if __has_include(<new>)
+#  include <new>
+# else
+/** @brief Placement new (C++): builds an object in the memory given (a compiler without the C++ standard library) */
 inline void                         *operator new(__SIZE_TYPE__, void *ptr) noexcept
 {
     return (ptr);
