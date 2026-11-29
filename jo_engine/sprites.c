@@ -490,6 +490,76 @@ int				            jo_sprite_add_8bits_image(const jo_img_8bits * const img)
     return __internal_jo_sprite_add(img->data, img->width, img->height, JO_VDP1_TEXTURE_SIZE_SHIFT_256_COLORS);
 }
 
+/** @brief Bits of a texel of the 16 colors and of the 256 colors textures, their texels in a word of the VRAM */
+# define JO_SPRITE_4BITS                    (4)
+# define JO_SPRITE_8BITS                    (8)
+# define JO_SPRITE_4BITS_PER_WORD           (4)
+# define JO_SPRITE_8BITS_PER_WORD           (2)
+
+/** @brief The end code at each texel of a word of a 16 colors texture and of a 256 colors texture (the first texel in the
+ *  high bits): the end code has all the bits of the texel set, it is also the mask of the texel */
+static const unsigned short         __jo_sprite_4bits_masks[JO_SPRITE_4BITS_PER_WORD] =
+{
+    JO_VDP1_4BITS_END_CODE << (3 * JO_SPRITE_4BITS), JO_VDP1_4BITS_END_CODE << (2 * JO_SPRITE_4BITS),
+    JO_VDP1_4BITS_END_CODE << JO_SPRITE_4BITS, JO_VDP1_4BITS_END_CODE
+};
+static const unsigned short         __jo_sprite_8bits_masks[JO_SPRITE_8BITS_PER_WORD] =
+{
+    JO_VDP1_8BITS_END_CODE << JO_SPRITE_8BITS, JO_VDP1_8BITS_END_CODE
+};
+
+/** @brief The word of a texel of a 16 or 256 colors texture
+ *  @param x Texel
+ *  @param bits Bits per texel: JO_SPRITE_4BITS or JO_SPRITE_8BITS (a constant)
+ */
+static  __jo_force_inline int       jo_sprite_texel_word(const int x, const int bits)
+{
+    return (bits == JO_SPRITE_4BITS ? JO_DIV_BY_4(x) : JO_DIV_BY_2(x));
+}
+
+/** @brief The bits of a texel of a 16 or 256 colors texture in its word (see jo_sprite_texel_word()) */
+static  __jo_force_inline unsigned short jo_sprite_texel_mask(const int x, const int bits)
+{
+    return (bits == JO_SPRITE_4BITS ? __jo_sprite_4bits_masks[JO_MOD_POW2(x, JO_SPRITE_4BITS_PER_WORD)] :
+                                      __jo_sprite_8bits_masks[JO_MOD_POW2(x, JO_SPRITE_8BITS_PER_WORD)]);
+}
+
+/** @brief The end codes of a 16 or 256 colors sprite (see jo_sprite_add_end_codes())
+ *  @param sprite_id Sprite Id
+ *  @param bits Bits per texel: JO_SPRITE_4BITS or JO_SPRITE_8BITS (a constant)
+ *  @return false if the picture uses the end code as a color (nothing written)
+ */
+static  __jo_force_inline bool      jo_sprite_add_palette_end_codes(const int sprite_id, const int bits)
+{
+    volatile unsigned short         *line;
+    unsigned short                  mask;
+    int                             words;
+    int                             width;
+    int                             y;
+    int                             x;
+    int                             last;
+
+    width = __jo_sprite_def[sprite_id].width;
+    words = jo_sprite_texel_word(width, bits);
+    line = (volatile unsigned short *)(JO_VDP1_VRAM + JO_MULT_BY_8(__jo_sprite_def[sprite_id].adr));
+    for (JO_ZERO(y); y < __jo_sprite_def[sprite_id].height; ++y, line += words)
+        for (JO_ZERO(x); x < width; ++x)
+        {
+            mask = jo_sprite_texel_mask(x, bits);
+            if ((line[jo_sprite_texel_word(x, bits)] & mask) == mask)
+                return (false);
+        }
+    line = (volatile unsigned short *)(JO_VDP1_VRAM + JO_MULT_BY_8(__jo_sprite_def[sprite_id].adr));
+    for (JO_ZERO(y); y < __jo_sprite_def[sprite_id].height; ++y, line += words)
+    {
+        for (last = width - 1; last >= 0 && (line[jo_sprite_texel_word(last, bits)] & jo_sprite_texel_mask(last, bits)) == 0; --last)
+            ;
+        for (x = last + 1; x <= last + 2 && x < width; ++x)
+            line[jo_sprite_texel_word(x, bits)] |= jo_sprite_texel_mask(x, bits);
+    }
+    return (true);
+}
+
 JO_LOW_WORK_RAM_CODE
 bool                        jo_sprite_add_end_codes(const int sprite_id)
 {
@@ -499,22 +569,37 @@ bool                        jo_sprite_add_end_codes(const int sprite_id)
     int                     x;
     int                     last;
 
-    if (sprite_id < 0 || sprite_id > __jo_sprite_id || __jo_sprite_pic[sprite_id].color_mode != JO_VDP1_TEXTURE_SIZE_SHIFT_32K_COLORS)
+    if (sprite_id < 0 || sprite_id > __jo_sprite_id)
         return (false);
     if (__jo_sprite_end_codes[sprite_id])
         return (true);
     // The texture may still be copied in VRAM by the DMA controller (see __jo_sprite_replace())
     jo_dma_wait();
-    width = __jo_sprite_def[sprite_id].width;
-    line = (jo_color *)(JO_VDP1_VRAM + JO_MULT_BY_8(__jo_sprite_def[sprite_id].adr));
-    for (JO_ZERO(y); y < __jo_sprite_def[sprite_id].height; ++y, line += width)
+    if (__jo_sprite_pic[sprite_id].color_mode == JO_VDP1_TEXTURE_SIZE_SHIFT_16_COLORS)
     {
-        for (last = width - 1; last >= 0 && line[last] == JO_COLOR_Transparent; --last)
-            ;
-        // The VDP1 stops drawing the line after 2 end codes (a transparent line: at its start)
-        for (x = last + 1; x <= last + 2 && x < width; ++x)
-            line[x] = JO_VDP1_RGB_END_CODE;
+        if (!jo_sprite_add_palette_end_codes(sprite_id, JO_SPRITE_4BITS))
+            return (false);
     }
+    else if (__jo_sprite_pic[sprite_id].color_mode == JO_VDP1_TEXTURE_SIZE_SHIFT_256_COLORS)
+    {
+        if (!jo_sprite_add_palette_end_codes(sprite_id, JO_SPRITE_8BITS))
+            return (false);
+    }
+    else if (__jo_sprite_pic[sprite_id].color_mode == JO_VDP1_TEXTURE_SIZE_SHIFT_32K_COLORS)
+    {
+        width = __jo_sprite_def[sprite_id].width;
+        line = (jo_color *)(JO_VDP1_VRAM + JO_MULT_BY_8(__jo_sprite_def[sprite_id].adr));
+        for (JO_ZERO(y); y < __jo_sprite_def[sprite_id].height; ++y, line += width)
+        {
+            for (last = width - 1; last >= 0 && line[last] == JO_COLOR_Transparent; --last)
+                ;
+            // The VDP1 stops drawing the line after 2 end codes (a transparent line: at its start)
+            for (x = last + 1; x <= last + 2 && x < width; ++x)
+                line[x] = JO_VDP1_RGB_END_CODE;
+        }
+    }
+    else
+        return (false);
     __jo_sprite_end_codes[sprite_id] = true;
     return (true);
 }

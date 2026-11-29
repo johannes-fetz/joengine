@@ -197,14 +197,19 @@ int     jo_sprite_replace(const jo_img * const img, const int sprite_id);
  */
 int     jo_sprite_replace_4bits_image(const jo_img_4bits * const img, const int sprite_id);
 
-/** @brief Write the VDP1 end codes after the last visible pixel of each line of a sprite (RGB sprites)
+/** @brief Write the VDP1 end codes after the last visible pixel of each line of a sprite (RGB, 16 colors and 256 colors
+ *  sprites)
  *  @param sprite_id Sprite Id
- *  @return false if the sprite is not a RGB sprite
+ *  @return false if the sprite doesn't exist, or if its picture uses the end code as a color (16 and 256 colors: nothing
+ *  written, the sprite is drawn as before)
  *  @remarks The VDP1 stops drawing a line of a sprite after 2 end codes: the transparent pixels at the right of
  *  the lines (and the transparent lines) are not drawn, the sprite is drawn faster. Useful for the sprites with many
- *  transparent pixels (plants, clouds, smoke). The VDP1 draws all the pixels of a sprite flipped horizontally
- *  (it reads the lines from their end). Call it before jo_3d_set_texture_mipmaps()
- *  @warning The end code of the RGB sprites is the color 0x7FFF (white without the MSB): not used by the images
+ *  transparent pixels (plants, clouds, smoke, the letters of a font: a third of their pixels). The VDP1 draws all the
+ *  pixels of a sprite flipped horizontally (it reads the lines from their end). Call it before jo_3d_set_texture_mipmaps()
+ *  and before the sprite is the texture of a mesh
+ *  @warning The end code of the RGB sprites is the color 0x7FFF (white without the MSB): not used by the images. The end
+ *  code of the 16 colors sprites is the color 15, of the 256 colors sprites the color 255 (JO_VDP1_4BITS_END_CODE,
+ *  JO_VDP1_8BITS_END_CODE): a picture that uses it gets no end code
  */
 bool    jo_sprite_add_end_codes(const int sprite_id);
 

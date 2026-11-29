@@ -1522,6 +1522,42 @@ static void                         jo_vdp2_now_end(const bool was)
     __jo_core_restore_interrupts(sr);
 }
 
+/** @brief The registers and the rotation parameters waiting for the image of a frame are applied at the next VBLANK
+ *  (a change of the screen mode: the images drawn before it are not displayed in the new mode)
+ */
+static void                         jo_vdp2_frames_at_next_vblank(void)
+{
+    unsigned int                    sr;
+    unsigned int                    bits;
+    unsigned int                    index;
+    bool                            rparams;
+    int                             n;
+    int                             i;
+
+    sr = __jo_core_disable_interrupts();
+    bits = __jo_vdp2_frame_dirty;
+    rparams = __jo_vdp2_frame_rparams;
+    for (JO_ZERO(i); i < JO_VDP2_FRAME_STATES; ++i)
+    {
+        bits |= __jo_vdp2_frame_states[i].dirty;
+        rparams |= __jo_vdp2_frame_states[i].rparams;
+        JO_ZERO(__jo_vdp2_frame_states[i].dirty);
+        __jo_vdp2_frame_states[i].rparams = false;
+    }
+    JO_ZERO(__jo_vdp2_frame_dirty);
+    __jo_vdp2_frame_rparams = false;
+    for (JO_ZERO(n); bits; ++n, bits >>= 1)
+        if (bits & 1)
+            for (JO_ZERO(i); i < jo_vdp2_frame_register_count(n); ++i)
+            {
+                index = jo_vdp2_frame_register_index(n) + (unsigned int)i;
+                __jo_vdp2_dirty[index >> 5] |= __jo_bits[index & 31];
+            }
+    if (rparams)
+        __jo_vdp2_rparams_dirty = true;
+    __jo_core_restore_interrupts(sr);
+}
+
 void                                __jo_vdp2_end_frame(void)
 {
     jo_vdp2_frame_state             *state;
@@ -5066,6 +5102,7 @@ void                                    __jo_vdp2_set_screen_mode(void)
         jo_vdp2_use_nbg1_native_bitmap();
     jo_vdp2_set_window(JO_VDP2_WINDOW_0, 0, 0, __jo_screen.width, __jo_screen.height);
     jo_vdp2_set_window(JO_VDP2_WINDOW_1, 0, 0, __jo_screen.width, __jo_screen.height);
+    jo_vdp2_frames_at_next_vblank();
 }
 
 void                                    __jo_vdp2_update_tv_mode(void)

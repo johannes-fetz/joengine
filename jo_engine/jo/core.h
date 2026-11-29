@@ -296,6 +296,9 @@ extern __jo_screen_mode     __jo_screen;
  *  @remarks 320 and 640 pixels use the 26.8 MHz clock, 352 and 704 pixels the 28.6 MHz clock: the clock is chosen at the
  *  start by JO_SCREEN_WIDTH (makefile) and the width can only change inside its family (false otherwise)
  *  @remarks The windows (jo_3d_window()) and the VDP2 windows (jo_vdp2_set_window()) are reset to the whole screen
+ *  @remarks The screen is black during 4 fields. The VDP2 registers set in the frame before the change (a color filter
+ *  black for a loading, the screens displayed) are applied with it, not with the image of the frame: the frame buffer of
+ *  the VDP1 keeps the images of the previous mode until the next image is drawn
  */
 bool    jo_core_set_screen_resolution(const int width, const int height);
 
