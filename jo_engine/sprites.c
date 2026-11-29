@@ -610,6 +610,37 @@ void                    jo_sprite_draw_rotated_fixed(const int sprite_id, const 
     jo_sprite_draw_4p_fixed(sprite_id, p, z, true);
 }
 
+void                    jo_sprite_draw_segment_fixed(const int sprite_id, const jo_fixed x0, const jo_fixed y0,
+                                                     const jo_fixed x1, const jo_fixed y1, const jo_fixed half_width,
+                                                     const jo_fixed z, const bool centered_style_coordinates)
+{
+    jo_pos2D_fixed      p[4];
+    jo_fixed            ax;
+    jo_fixed            ay;
+    jo_fixed            across;
+    jo_fixed            dx;
+    jo_fixed            dy;
+
+    ax = JO_ABS(x1 - x0);
+    ay = JO_ABS(y1 - y0);
+    across = JO_MAX(ax, ay) + JO_DIV_BY_2(JO_MIN(ax, ay));
+    if (across <= 0)
+        return;
+    // The half width over the length, then the normal of the segment scaled by it
+    across = jo_fixed_div(half_width, across);
+    dx = jo_fixed_mult(y1 - y0, across);
+    dy = -jo_fixed_mult(x1 - x0, across);
+    p[0].x = x0 - dx;
+    p[0].y = y0 - dy;
+    p[1].x = x0 + dx;
+    p[1].y = y0 + dy;
+    p[2].x = x1 + dx;
+    p[2].y = y1 + dy;
+    p[3].x = x1 - dx;
+    p[3].y = y1 - dy;
+    jo_sprite_draw_4p_fixed(sprite_id, p, z, centered_style_coordinates);
+}
+
 /** @brief Fill the attribute of a sprite with the current sprite attributes (see __jo_sprite_attributes_of_state()) */
 static  __jo_force_inline void __jo_set_sprite_attributes(jo_vdp1_sprite_attribute *attr, const int sprite_id)
 {

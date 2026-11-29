@@ -637,6 +637,23 @@ void        jo_sprite_draw_4p_fixed(const int sprite_id, const jo_pos2D_fixed * 
 void        jo_sprite_draw_rotated_fixed(const int sprite_id, const jo_fixed x, const jo_fixed y, const jo_fixed z,
                                          const jo_fixed half_width, const jo_fixed half_height, const int angle);
 
+/** @brief Display a sprite stretched along a segment on the screen (a beam, a bolt, a rope, a trail): its width across the
+ *  segment, its height along it (its top at the start)
+ *  @param sprite_id Sprite Id returned by jo_sprite_add(), jo_sprite_add_tga() or jo_sprite_add_image_pack()
+ *  @param x0 Horizontal position of the start (pixels, Q16.16)
+ *  @param y0 Vertical position of the start (pixels, Q16.16)
+ *  @param x1 Horizontal position of the end (pixels, Q16.16)
+ *  @param y1 Vertical position of the end (pixels, Q16.16)
+ *  @param half_width Half of the width across the segment (pixels, Q16.16)
+ *  @param z Z index (depth, Q16.16)
+ *  @param centered_style_coordinates true: (0, 0) is the center of the screen, false: the top left of the screen
+ *  @remarks The length is approximated (the longer side + half the shorter one: the width is up to 12 % off on a
+ *  diagonal): one division, no square root
+ */
+void        jo_sprite_draw_segment_fixed(const int sprite_id, const jo_fixed x0, const jo_fixed y0, const jo_fixed x1,
+                                         const jo_fixed y1, const jo_fixed half_width, const jo_fixed z,
+                                         const bool centered_style_coordinates);
+
 /*
 ** Colored shapes: VDP1 polygons of one color, drawn like the sprites (no texture, no sprite to add)
 */
