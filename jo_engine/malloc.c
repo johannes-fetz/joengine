@@ -47,6 +47,8 @@
 typedef struct
 {
     short           zone;
+    /** @brief The previous block is free: its size is in its last word (the free blocks are merged with it in jo_free()) */
+    unsigned short  previous_free;
     unsigned int    size;
 #if defined(JO_DEBUG) && defined(JO_CORE_WATCHDOG)
     // (diagnostic: the code that asked for the block, see __jo_memory_check())
@@ -64,6 +66,8 @@ typedef struct
     unsigned char       *first_free;    // A block at or before the first free block of the zone (the search of a free
                                         // block starts there: from the start, it went through all the blocks in use, about
                                         // 2 % of the loading of a level of a 3D game)
+    unsigned int        free_size_bound;// Every free block of the zone is smaller: a bigger request skips the search (it
+                                        // went through more than 1000 blocks of the low work RAM in the loading of a track)
 }                       jo_memory_zone;
 
 static jo_memory_zone   memory_zones[JO_MALLOC_MAX_MEMORY_ZONE];
@@ -94,9 +98,32 @@ void                    jo_add_memory_zone(unsigned char *ptr, unsigned int size
     memory_zones[__jo_memory_zone_index].high = ptr;
     memory_zones[__jo_memory_zone_index].first_free = ptr;
     memory_zones[__jo_memory_zone_index].end = ptr + size_in_bytes;
+    memory_zones[__jo_memory_zone_index].free_size_bound = 0;
     // (not cleared: a block given again after jo_free() kept its content anyway. The samples and the test ROM give the
     // same results with zones filled with 0xA5 at start; clearing the low work RAM took time at each boot)
     ++__jo_memory_zone_index;
+}
+
+static  __jo_force_inline jo_memory_block    *jo_malloc_next_block(const jo_memory_block * const block)
+{
+    return ((jo_memory_block *)(((unsigned char *)block) + block->size));
+}
+
+/** @brief Mark a block free (not the last one of its zone): its size in its last word, the flag of the next block, the
+ *  bound of the free blocks of the zone
+ *  @param zone Memory zone
+ *  @param block Block
+ */
+static  __jo_force_inline void  jo_malloc_set_free(jo_memory_zone * const zone, jo_memory_block * const block)
+{
+    jo_memory_block             *next;
+
+    block->zone = JO_BLOCK_FREE;
+    next = jo_malloc_next_block(block);
+    ((unsigned int *)next)[-1] = block->size;
+    next->previous_free = true;
+    if (block->size >= zone->free_size_bound)
+        zone->free_size_bound = block->size + sizeof(int);
 }
 
 /** @brief Merge a free block with the next free blocks of its zone
@@ -108,17 +135,18 @@ static bool             jo_malloc_merge_free_blocks(jo_memory_zone * const zone,
 {
     jo_memory_block     *next;
 
-    next = (jo_memory_block *)(((unsigned char *)block) + block->size);
+    next = jo_malloc_next_block(block);
     while ((unsigned char *)next < zone->high && next->zone == JO_BLOCK_FREE)
     {
         block->size += next->size;
-        next = (jo_memory_block *)(((unsigned char *)block) + block->size);
+        next = jo_malloc_next_block(block);
     }
     if ((unsigned char *)next >= zone->high)
     {
         zone->high = (unsigned char *)block;
         return (false);
     }
+    jo_malloc_set_free(zone, block);
     return (true);
 }
 
@@ -134,9 +162,13 @@ static jo_memory_block  *jo_malloc_find_free_block(const int zone, const unsigne
     jo_memory_block     *block;
     jo_memory_block     *remaining;
     jo_memory_block     *first;
+    unsigned int        largest;
 
+    if (n >= memory_zones[zone].free_size_bound)
+        return (JO_NULL);
     // (the blocks before first_free are in use: the same block found as a search from the start)
     first = JO_NULL;
+    JO_ZERO(largest);
     block = (jo_memory_block *)memory_zones[zone].first_free;
     while ((unsigned char *)block < memory_zones[zone].high)
     {
@@ -155,6 +187,7 @@ static jo_memory_block  *jo_malloc_find_free_block(const int zone, const unsigne
             {
                 // (given back to the zone: no free block after it)
                 memory_zones[zone].first_free = first == block ? memory_zones[zone].high : (unsigned char *)first;
+                memory_zones[zone].free_size_bound = largest != 0 ? largest + sizeof(int) : 0;
                 return (JO_NULL);
             }
             if (block->size == n || (!same_size && block->size >= n))
@@ -166,17 +199,23 @@ static jo_memory_block  *jo_malloc_find_free_block(const int zone, const unsigne
                 if (block->size >= n + sizeof(*block) + sizeof(int))
                 {
                     remaining = (jo_memory_block *)(((unsigned char *)block) + n);
-                    remaining->zone = JO_BLOCK_FREE;
                     remaining->size = block->size - n;
+                    remaining->previous_free = false;
                     block->size = n;
+                    jo_malloc_set_free(&memory_zones[zone], remaining);
                 }
+                else
+                    jo_malloc_next_block(block)->previous_free = false;
                 block->zone = zone;
                 return (block);
             }
+            if (block->size > largest)
+                largest = block->size;
         }
         block = (jo_memory_block *)(((unsigned char *)block) + block->size);
     }
     memory_zones[zone].first_free = first != JO_NULL ? (unsigned char *)first : memory_zones[zone].high;
+    memory_zones[zone].free_size_bound = largest != 0 ? largest + sizeof(int) : 0;
     return (JO_NULL);
 }
 
@@ -196,6 +235,7 @@ static jo_memory_block  *jo_malloc_new_block(const int zone, const unsigned int 
         return (JO_NULL);
     memory_zones[zone].high += n;
     block->zone = zone;
+    block->previous_free = false;
     block->size = n;
     return (block);
 }
@@ -359,6 +399,7 @@ void                            jo_reduce_memory_fragmentation(void)
 inline void                     jo_free(const void * const p)
 {
     jo_memory_block             *block;
+    jo_memory_block             *previous;
     jo_memory_zone              *zone;
 
     if (p == JO_NULL)
@@ -385,9 +426,22 @@ inline void                     jo_free(const void * const p)
 #endif
     zone = &memory_zones[block->zone];
     block->zone = JO_BLOCK_FREE;
+    if (block->previous_free)
+    {
+        previous = (jo_memory_block *)(((unsigned char *)block) - ((unsigned int *)block)[-1]);
+#ifdef JO_DEBUG
+        if (previous->zone != JO_BLOCK_FREE || jo_malloc_next_block(previous) != block)
+        {
+            jo_core_error("Memory corrupt: Bad previous block: %x", (unsigned int)p);
+            return ;
+        }
+#endif
+        previous->size += block->size;
+        block = previous;
+    }
     if ((unsigned char *)block < zone->first_free)
         zone->first_free = (unsigned char *)block;
-    // Merged with the next free blocks, or given back to the zone if it's the last block
+    // Merged with the previous and the next free blocks, or given back to the zone if it's the last block
     jo_malloc_merge_free_blocks(zone, block);
 }
 
