@@ -56,6 +56,8 @@ In the makefile of the game: JO_COMPILE_WITH_3D_MODULE = 1.
 - `jo_3d_create_mesh(const unsigned int quad_count) -> jo_3d_mesh *`: Create a mesh programmatically from vertices
 - `jo_3d_create_sphere(const int radius, const unsigned int slices, const unsigned int stacks) -> jo_3d_mesh *`: Create a sphere (UV sphere)
 - `jo_3d_free_mesh(const jo_3d_mesh * const mesh) -> void`: Free a mesh created with jo_3d_create_mesh()
+- `jo_3d_set_polygon_indexes(const jo_3d_polygon_data * const pdata) -> bool`: Copy the vertex indexes of the polygons apart: the polygon loop reads 8 bytes per polygon instead of the 20 bytes of a polygon (its normal is read only for the light): fewer cache misses, in the slow...
+- `jo_3d_free_polygon_indexes(const jo_3d_polygon_data * const pdata) -> void`: Free the copy of the vertex indexes of jo_3d_set_polygon_indexes() (nothing if there is none)
 - `jo_3d_create_plane(jo_3d_quad * const quad, jo_vertice * const vertices) -> void`: Create a four vertices polygon (Quadrilateral shape)
 - `jo_3d_create_cube(jo_3d_quad * array, jo_vertice * const vertices) -> void`: Create a cube
 - `jo_3d_create_triangle(jo_3d_quad * const quad, jo_vertice * const vertices) -> void`: Create a triangle
@@ -160,6 +162,8 @@ In the makefile of the game: JO_COMPILE_WITH_3D_MODULE = 1.
 - `jo_3d_get_projection_distance(void) -> jo_fixed`: Get the projection distance (distance of the projection plane, in pixels)
 - `jo_3d_is_sphere_visible(const jo_pos3D_fixed * const center, const jo_fixed radius, const jo_fixed max_distance) -> bool`: Check if a sphere (in the view space) can be seen (view frustum of the screen)
 - `jo_3d_slave_is_sphere_visible(const jo_pos3D_fixed * const center, const jo_fixed radius, const jo_fixed max_distance) -> bool`: jo_3d_is_sphere_visible() for the slave CPU: with the rectangle of jo_3d_set_view_rect() as it was at jo_3d_slave_begin() (the master CPU can change it while the slave CPU draws)
+- `jo_3d_is_bounding_sphere_seen(const jo_pos3D_fixed * const center, const jo_fixed radius) -> bool`: Check if the bounding sphere of an object (in its own space) can be seen with the current matrix in the current window: in front of the near plane, nearer than the depth limit of the window (see...
+- `jo_3d_slave_is_bounding_sphere_seen(const jo_pos3D_fixed * const center, const jo_fixed radius) -> bool`: jo_3d_is_bounding_sphere_seen() for the slave CPU: its matrix, its window, its projection (see jo_3d_slave_begin())
 - `jo_3d_rect`: A rectangle of the screen (pixels, the edges are in it)
 - `jo_3d_set_view_rect(const jo_3d_rect * const rect) -> void`: The objects are seen only in a rectangle of the screen: jo_3d_is_sphere_visible() is false for the spheres outside of it (the camera is in a building: the outside is seen only through its door, see...
 - `jo_3d_get_view_rect(jo_3d_rect * const rect) -> bool`: The rectangle of jo_3d_set_view_rect()
@@ -1146,6 +1150,9 @@ In the makefile of the game: JO_COMPILE_WITH_3D_MODULE = 1.
 - `jo_3d_slave_model_draw_morph(const jo_3d_model * const model, const int morph, const int time) -> bool`: jo_3d_model_draw_morph() on the slave CPU (call it on the slave CPU: its own buffer, the master CPU can draw the same model at the same time)
 - `jo_3d_morph_normal(const int index, jo_pos3D_fixed * const normal) -> void`: Direction of a normal of the vertex animations (the frames give the normal of each polygon as one byte)
 - `jo_3d_model_use_fast_memory(jo_3d_model * const model) -> bool`: Move what the drawing of a model reads for each vertex, polygon and bone (its points, its polygons, their attributes, its bones and their groups) to the high work RAM, when it is in a slower memory...
+- `jo_3d_set_model_culling(const bool enabled) -> void`: jo_3d_model_draw() skips the models whose bounding sphere can't be seen (see jo_3d_model_is_seen())
+- `jo_3d_model_is_seen(const jo_3d_model * const model) -> bool`: Check if the bounding sphere of a model (see jo_3d_model) can be seen with the current matrix in the current window (see jo_3d_is_bounding_sphere_seen())
+- `jo_3d_set_model_polygon_indexes(const bool enabled) -> void`: The models created from now on get a copy of the vertex indexes of their polygons (see jo_3d_set_polygon_indexes()): 8 bytes per polygon, fewer cache misses for the polygons drawn often (the track of...
 - `jo_3d_model_draw(const jo_3d_model * const model) -> void`: Draw a model with the current matrix
 
 ## palette.h: Jo Engine Palette Handling

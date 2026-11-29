@@ -5864,6 +5864,201 @@ bool                                        jo_3d_set_texture_subdivision_near_o
 ** sort key and tile of a part (subdivided polygons), tint, environment map, pixel count of the profiler.
 */
 
+/** @brief Bytes of a polygon (jo_3d_polygon) and offset of its vertex indexes */
+# define JO_3D_POLYGON_STRIDE               (20)
+# define JO_3D_POLYGON_INDEX_OFFSET         (12)
+/** @brief Bytes of the 4 vertex indexes of a polygon in the arrays of jo_3d_set_polygon_indexes() */
+# define JO_3D_INDEX_STRIDE                 (8)
+/** @brief The second index of a word of these arrays (the first one in the high half) */
+# define JO_3D_INDEX_LOW_MASK               (0xFFFF)
+
+/*
+** The vertex indexes of the polygons apart (see jo_3d_set_polygon_indexes()): the assembly polygon loop reads only them, 8
+** bytes per polygon instead of a 20 bytes polygon (its normal is read only for the light). The arrays are found by the
+** address of the polygons in an open addressing table (linear probing), allocated with the first array.
+*/
+
+/** @brief Entry of the table of the vertex indexes apart */
+typedef struct
+{
+    const jo_3d_polygon                     *polygons;      // JO_NULL: free
+    unsigned int                            polygon_count;
+    unsigned int                            *indexes;       // 2 words per polygon: the 4 indexes, the first one in the high half
+}                                           jo_3d_index_entry;
+
+/** @brief Entries of the table (a power of 2) */
+#ifndef JO_3D_MAX_POLYGON_INDEXES
+# define JO_3D_MAX_POLYGON_INDEXES          (1024)
+#endif
+_Static_assert((JO_3D_MAX_POLYGON_INDEXES & (JO_3D_MAX_POLYGON_INDEXES - 1)) == 0, "JO_3D_MAX_POLYGON_INDEXES: a power of 2");
+/** @brief Most entries used: 3/4 of the table (the probes stay short) */
+# define JO_3D_POLYGON_INDEXES_LOAD         (JO_3D_MAX_POLYGON_INDEXES - JO_DIV_BY_4(JO_3D_MAX_POLYGON_INDEXES))
+/** @brief Multiplier of the hash of an address (Knuth) */
+# define JO_3D_INDEX_HASH_MULTIPLIER        (2654435761u)
+/** @brief Bits of the hash kept: the high bits of the product */
+# define JO_3D_INDEX_HASH_SHIFT             (22)
+_Static_assert((1 << (32 - JO_3D_INDEX_HASH_SHIFT)) >= JO_3D_MAX_POLYGON_INDEXES, "JO_3D_INDEX_HASH_SHIFT: too few bits");
+
+static jo_3d_index_entry                    *__jo_3d_index_table = JO_NULL;
+static unsigned int                         __jo_3d_index_count = 0;
+
+static  __jo_force_inline unsigned int      jo_3d_index_slot(const jo_3d_polygon * const polygons)
+{
+    return (((unsigned int)polygons * JO_3D_INDEX_HASH_MULTIPLIER >> JO_3D_INDEX_HASH_SHIFT) & (JO_3D_MAX_POLYGON_INDEXES - 1));
+}
+
+/** @brief The entry of polygons
+ *  @return The entry, JO_NULL: none
+ */
+static jo_3d_index_entry                    *jo_3d_index_entry_of(const jo_3d_polygon * const polygons)
+{
+    jo_3d_index_entry                       *e;
+    unsigned int                            slot;
+
+    if (__jo_3d_index_table == JO_NULL || polygons == JO_NULL)
+        return (JO_NULL);
+    for (slot = jo_3d_index_slot(polygons);; slot = (slot + 1) & (JO_3D_MAX_POLYGON_INDEXES - 1))
+    {
+        e = &__jo_3d_index_table[slot];
+        if (e->polygons == polygons)
+            return (e);
+        if (e->polygons == JO_NULL)
+            return (JO_NULL);
+    }
+}
+
+/** @brief The vertex indexes apart of polygon data
+ *  @return The array, JO_NULL: none (the indexes of the polygons are read)
+ *  @remarks Checked with the polygon count: a mesh freed without jo_3d_free_polygon_indexes() whose address was taken by
+ *           another one with other polygons
+ */
+static  __jo_force_inline const unsigned int *jo_3d_indexes_of(const jo_3d_polygon_data * const pdata)
+{
+    const jo_3d_index_entry                 *e;
+
+    if (__jo_3d_index_count == 0)
+        return (JO_NULL);
+    e = jo_3d_index_entry_of(pdata->polygons);
+    return (e != JO_NULL && e->polygon_count == pdata->polygon_count ? e->indexes : JO_NULL);
+}
+
+/** @brief Remove an entry: the next entries of its run move back (no tombstones, the probes stay short) */
+static void                                 jo_3d_index_remove(jo_3d_index_entry * const removed)
+{
+    unsigned int                            hole;
+    unsigned int                            slot;
+    unsigned int                            home;
+    jo_3d_index_entry                       *e;
+
+    hole = (unsigned int)(removed - __jo_3d_index_table);
+    for (slot = (hole + 1) & (JO_3D_MAX_POLYGON_INDEXES - 1);; slot = (slot + 1) & (JO_3D_MAX_POLYGON_INDEXES - 1))
+    {
+        e = &__jo_3d_index_table[slot];
+        if (e->polygons == JO_NULL)
+            break;
+        home = jo_3d_index_slot(e->polygons);
+        // (the entry stays if its home is in the cyclic range ]hole, slot])
+        if (((slot - home) & (JO_3D_MAX_POLYGON_INDEXES - 1)) < ((slot - hole) & (JO_3D_MAX_POLYGON_INDEXES - 1)))
+            continue;
+        __jo_3d_index_table[hole] = *e;
+        hole = slot;
+    }
+    __jo_3d_index_table[hole].polygons = JO_NULL;
+    __jo_3d_index_table[hole].indexes = JO_NULL;
+    JO_ZERO(__jo_3d_index_table[hole].polygon_count);
+    --__jo_3d_index_count;
+}
+
+/** @brief Add an entry (the polygons have none)
+ *  @return false if the table is full or out of memory
+ */
+static bool                                 jo_3d_index_add(const jo_3d_polygon * const polygons, const unsigned int polygon_count,
+                                                            unsigned int * const indexes)
+{
+    unsigned int                            slot;
+
+    if (__jo_3d_index_table == JO_NULL)
+    {
+        __jo_3d_index_table = (jo_3d_index_entry *)jo_malloc(JO_3D_MAX_POLYGON_INDEXES * sizeof(jo_3d_index_entry));
+        if (__jo_3d_index_table == JO_NULL)
+            return (false);
+        jo_memset(__jo_3d_index_table, 0, JO_3D_MAX_POLYGON_INDEXES * sizeof(jo_3d_index_entry));
+    }
+    if (__jo_3d_index_count >= JO_3D_POLYGON_INDEXES_LOAD)
+        return (false);
+    for (slot = jo_3d_index_slot(polygons); __jo_3d_index_table[slot].polygons != JO_NULL; slot = (slot + 1) & (JO_3D_MAX_POLYGON_INDEXES - 1))
+        ;
+    __jo_3d_index_table[slot].polygons = polygons;
+    __jo_3d_index_table[slot].polygon_count = polygon_count;
+    __jo_3d_index_table[slot].indexes = indexes;
+    ++__jo_3d_index_count;
+    return (true);
+}
+
+bool                                        jo_3d_set_polygon_indexes(const jo_3d_polygon_data * const pdata)
+{
+    jo_3d_index_entry                       *e;
+    unsigned int                            *indexes;
+    unsigned int                            k;
+
+    if (pdata == JO_NULL || pdata->polygons == JO_NULL || pdata->polygon_count == 0)
+        return (false);
+    e = jo_3d_index_entry_of(pdata->polygons);
+    if (e != JO_NULL && e->polygon_count != pdata->polygon_count)
+    {
+        jo_free(e->indexes);
+        jo_3d_index_remove(e);
+        e = JO_NULL;
+    }
+    if (e != JO_NULL)
+        indexes = e->indexes;
+    else if ((indexes = (unsigned int *)jo_malloc(pdata->polygon_count * JO_3D_INDEX_STRIDE)) == JO_NULL)
+        return (false);
+    for (JO_ZERO(k); k < pdata->polygon_count; ++k)
+    {
+        indexes[JO_MULT_BY_2(k)] = JO_MULT_BY_65536((unsigned int)pdata->polygons[k].vertices[0]) | pdata->polygons[k].vertices[1];
+        indexes[JO_MULT_BY_2(k) + 1] = JO_MULT_BY_65536((unsigned int)pdata->polygons[k].vertices[2]) | pdata->polygons[k].vertices[3];
+    }
+    if (e != JO_NULL)
+        return (true);
+    if (!jo_3d_index_add(pdata->polygons, pdata->polygon_count, indexes))
+    {
+        jo_free(indexes);
+        return (false);
+    }
+    return (true);
+}
+
+void                                        jo_3d_free_polygon_indexes(const jo_3d_polygon_data * const pdata)
+{
+    jo_3d_index_entry                       *e;
+
+    if (pdata == JO_NULL || (e = jo_3d_index_entry_of(pdata->polygons)) == JO_NULL)
+        return;
+    jo_free(e->indexes);
+    jo_3d_index_remove(e);
+    if (__jo_3d_index_count == 0)
+    {
+        jo_free(__jo_3d_index_table);
+        __jo_3d_index_table = JO_NULL;
+    }
+}
+
+void                                        __jo_3d_move_polygon_indexes(const jo_3d_polygon * const from, const jo_3d_polygon * const to)
+{
+    jo_3d_index_entry                       *e;
+    unsigned int                            *indexes;
+    unsigned int                            polygon_count;
+
+    if ((e = jo_3d_index_entry_of(from)) == JO_NULL)
+        return;
+    indexes = e->indexes;
+    polygon_count = e->polygon_count;
+    jo_3d_index_remove(e);
+    // (a free entry: the one just removed)
+    jo_3d_index_add(to, polygon_count, indexes);
+}
+
 /** @brief State of the slow path of the polygon loop */
 typedef struct
 {
@@ -5893,7 +6088,7 @@ typedef struct
     unsigned int                            clip_mode;      // 32: draw mode bits of the window
     unsigned short                          *displayed;     // 36: displayed polygon count of the CPU
     jo_fixed                                *previous_z;    // 40: depth of the previous polygon of the CPU (JO_3D_SORT_PREVIOUS)
-    const jo_3d_polygon                     *end;           // 44: end of the polygons of the range
+    const void                              *end;           // 44: end of the vertex indexes of the range (see index_stride)
     jo_3d_draw_state                        *state;         // 48: state of the slow path
     unsigned int                            gouraud_offset; // 52: offset to the tinted copy of the gouraud tables (a tint, 0: none)
     unsigned int                            no_subdivision; // 56: the budget of the subdivisions of the frame is spent (see
@@ -5904,12 +6099,21 @@ typedef struct
     short                                   window_right;   // 66: local coordinates of the window: a polygon out of it is
     short                                   window_top;     // 68: not drawn (see jo_3d_is_outside_window())
     short                                   window_bottom;  // 70
+    unsigned int                            index_stride;   // 72: bytes from the vertex indexes of a polygon to the next ones
+                                                            // (JO_3D_POLYGON_STRIDE in the polygons, JO_3D_INDEX_STRIDE in the
+                                                            // array of jo_3d_set_polygon_indexes())
+    const jo_3d_polygon                     *polygons;      // The first polygon of the range and its attribute: the slow path
+    const jo_3d_polygon_attribute           *attributes;    // and the light find the polygon of an attribute (see
+                                                            // jo_3d_loop_polygon())
 }                                           jo_3d_polygon_loop;
 _Static_assert(__builtin_offsetof(jo_3d_polygon_loop, gouraud_offset) == 52, "__jo_3d_polygon_loop: offset of gouraud_offset");
 _Static_assert(__builtin_offsetof(jo_3d_polygon_loop, no_subdivision) == 56, "__jo_3d_polygon_loop: offset of no_subdivision");
 _Static_assert(__builtin_offsetof(jo_3d_polygon_loop, window_left) == 64 && __builtin_offsetof(jo_3d_polygon_loop, window_bottom) == 70,
                "__jo_3d_polygon_loop: offset of the window");
 _Static_assert(__builtin_offsetof(jo_3d_polygon_loop, pre_clipping) == 60, "__jo_3d_polygon_loop: offset of pre_clipping");
+_Static_assert(__builtin_offsetof(jo_3d_polygon_loop, index_stride) == 72, "__jo_3d_polygon_loop: offset of index_stride");
+_Static_assert(sizeof(jo_3d_polygon) == JO_3D_POLYGON_STRIDE && __builtin_offsetof(jo_3d_polygon, vertices) == JO_3D_POLYGON_INDEX_OFFSET &&
+               sizeof(jo_3d_polygon_attribute) == 12, "__jo_3d_polygon_loop: the polygons and their attributes");
 
 /** @brief Check if a polygon (its 4 vertices projected) is outside of the rectangle of a window
  *  @param v The 4 vertices
@@ -6605,30 +6809,52 @@ bool __attribute__((noinline, used, externally_visible)) __jo_3d_draw_polygon_sl
     return (__jo_3d_environment_polygon(k, p, a));
 }
 
+/** @brief The polygon of an attribute of the range of the assembly loop (the loop walks the vertex indexes, in the polygons
+ *  or apart, see jo_3d_set_polygon_indexes())
+ *  @param k Parameters of the loop
+ *  @param a The attribute
+ *  @return Its polygon
+ */
+static  __jo_force_inline const jo_3d_polygon *jo_3d_loop_polygon(const jo_3d_polygon_loop * const k, const jo_3d_polygon_attribute * const a)
+{
+    return (k->polygons + (a - k->attributes));
+}
+
+/** @brief Draw one polygon of the assembly loop by the slow path (see __jo_3d_draw_polygon_slow())
+ *  @param k Parameters of the loop
+ *  @param a Its attribute
+ *  @return false if the command table is full (or an index is invalid)
+ *  @remarks Called by the assembly loop: not static (not inlined, kept by the link time optimization)
+ */
+bool __attribute__((noinline, used, externally_visible)) __jo_3d_loop_polygon_slow(const jo_3d_polygon_loop * const k,
+                                                                                   const jo_3d_polygon_attribute * const a)
+{
+    return (__jo_3d_draw_polygon_slow(k, jo_3d_loop_polygon(k, a), a));
+}
+
 /** @brief Light the command of a polygon written by the assembly loop (as jo_3d_emit_polygon() does after the command)
  *  @param k Parameters of the loop
  *  @param cmd The command
- *  @param p Polygon (JO_3D_USE_LIGHT)
- *  @param a Its attribute
+ *  @param a The attribute of the polygon (JO_3D_USE_LIGHT)
  *  @remarks Called by the assembly loop: not static (not inlined, kept by the link time optimization)
  */
 void __attribute__((noinline, used, externally_visible)) __jo_3d_light_command(const jo_3d_polygon_loop * const k, jo_vdp1_command * const cmd,
-                                                                  const jo_3d_polygon * const p, const jo_3d_polygon_attribute * const a)
+                                                                  const jo_3d_polygon_attribute * const a)
 {
     if (!jo_3d_is_lit(a))
         return;
     jo_profile_begin(JO_PROFILE_3D_LIGHT);
-    jo_3d_apply_light(cmd, k->state->light, p, a);
+    jo_3d_apply_light(cmd, k->state->light, jo_3d_loop_polygon(k, a), a);
     jo_profile_end(JO_PROFILE_3D_LIGHT);
 }
 
 /** @brief Loop of the polygons of a range (assembly, see above)
- *  @param k Parameters
- *  @param p First polygon
+ *  @param k Parameters (k->end: the end of the indexes, k->index_stride: the bytes from a polygon to the next one)
+ *  @param indexes The 4 vertex indexes of the first polygon (in the polygon, or apart: see jo_3d_set_polygon_indexes())
  *  @param a Its attribute
  *  @return false if the command table is full
  */
-extern bool                                 __jo_3d_polygon_loop(const jo_3d_polygon_loop * const k, const jo_3d_polygon *p,
+extern bool                                 __jo_3d_polygon_loop(const jo_3d_polygon_loop * const k, const void *indexes,
                                                                  const jo_3d_polygon_attribute *a);
 
 __asm__(
@@ -6728,20 +6954,25 @@ __asm__(
 "    mov.l r13, @-r15\n"
 "    mov.l r14, @-r15\n"
 "    sts.l pr, @-r15\n"
-"    add #-16, r15\n"                    /* 0: zmin, 4 and 8: JO3DMIDDLE, 12: draw mode bits (pre-clipping, end code) */
+"    add #-20, r15\n"                    /* 0: zmin, 4 and 8: JO3DMIDDLE, 12: draw mode bits (pre-clipping, end code), 16: the
+                                            bytes from the indexes of a polygon to the next ones */
 "    mov r4, r14\n"
 "    mov r5, r8\n"
 "    mov r6, r9\n"
 "    mov.l @(0, r14), r10\n"
+"    mov #72, r0\n"                      /* index_stride (beyond the displacements of mov.l) */
+"    mov.l @(r0, r14), r0\n"
+"    mov.l r0, @(16, r15)\n"
 "    bra 11f\n"
 "    nop\n"
      /* (the slow path from the checks of the indexes: beyond the reach of a conditional branch, 256 bytes) */
 "54: bra 8f\n"
 "    nop\n"
-     /* --- a polygon: r8 polygon, r9 attribute. The 4 vertices (r4 to r7): indexes checked, 8 bytes each. The indexes are
-        read 2 by 2 (offset 12 of a polygon: aligned on 4 bytes, the first index in the high half) */
-"5:  mov.l @(12, r8), r4\n"
-"    mov.l @(16, r8), r6\n"
+     /* --- a polygon: r8 its vertex indexes (in the polygon, or apart: see jo_3d_set_polygon_indexes()), r9 attribute. The
+        4 vertices (r4 to r7): indexes checked, 8 bytes each. The indexes are read 2 by 2 (aligned on 4 bytes, the first index
+        in the high half) */
+"5:  mov.l @r8, r4\n"
+"    mov.l @(4, r8), r6\n"
 "    mov.l @(8, r14), r0\n"
 "    extu.w r4, r5\n"
 "    shlr16 r4\n"
@@ -6910,7 +7141,8 @@ __asm__(
 "    cmp/ge r0, r12\n"                  /* the triangle 0 2 3 faces the camera: area of the quad >= area of 0 1 2 */
 "    bt 3f\n"
      /* --- next polygon (the branches of the loop meet here: in reach of the short branches) */
-"9:  add #20, r8\n"
+"9:  mov.l @(16, r15), r0\n"
+"    add r0, r8\n"
 "    add #12, r9\n"
 "11: mov.l @(44, r14), r0\n"
 "    cmp/hs r0, r8\n"
@@ -6933,18 +7165,17 @@ __asm__(
 "    mov r7, r6\n"
 "    bra 3f\n"
 "    mov r0, r7\n"
-     /* --- slow path (the polygon is not done yet: r8, r9 are still on it) */
+     /* --- slow path (the polygon is not done yet: r8, r9 are still on it): __jo_3d_loop_polygon_slow(k, attribute) */
 "53:\n"
 "8:  mov r14, r4\n"
-"    mov r8, r5\n"
-"    mov r9, r6\n"
+"    mov r9, r5\n"
 "    mov.l 26f, r0\n"
 "    jsr @r0\n"
 "    nop\n"
 "    tst r0, r0\n"
 "    bf 9b\n"
 "    mov #0, r0\n"
-"10: add #16, r15\n"
+"10: add #20, r15\n"
 "    lds.l @r15+, pr\n"
 "    mov.l @r15+, r14\n"
 "    mov.l @r15+, r13\n"
@@ -7244,11 +7475,10 @@ __asm__(
 "    bf 42f\n"
 "    bra 9b\n"
 "    nop\n"
-     /* lit polygon: __jo_3d_light_command(k, command, polygon, attribute) changes its color or its gouraud table */
+     /* lit polygon: __jo_3d_light_command(k, command, attribute) changes its color or its gouraud table */
 "42: mov r14, r4\n"
 "    mov r13, r5\n"
-"    mov r8, r6\n"
-"    mov r9, r7\n"
+"    mov r9, r6\n"
 "    mov.l 28f, r0\n"
 "    jsr @r0\n"
 "    nop\n"
@@ -7261,7 +7491,7 @@ __asm__(
 "23: .long ___jo_3d_mipmaps\n"
 "27: .long ___jo_3d_texture_flags\n"
 "25: .long ___jo_sprite_def\n"
-"26: .long ___jo_3d_draw_polygon_slow\n"
+"26: .long ___jo_3d_loop_polygon_slow\n"
 "28: .long ___jo_3d_light_command\n"
 "29: .long ___jo_3d_high_speed_shrink\n"
      /* --- an untextured polygon: its vertices rotated by one when the VDP1 draws it faster (see the label 7) */
@@ -7535,6 +7765,7 @@ static bool                                 jo_3d_draw_polygons(jo_3d_cpu_contex
     jo_3d_clip_context                      clip;
     jo_3d_draw_state                        state;
     jo_3d_polygon_loop                      loop;
+    const unsigned int                      *indexes;
     bool                                    fast;
 
     count = point_count;
@@ -7570,6 +7801,7 @@ static bool                                 jo_3d_draw_polygons(jo_3d_cpu_contex
         polygon_count += range[i].count;
     *ctx->vertice_count += count;
     *ctx->polygon_count += polygon_count;
+    indexes = jo_3d_indexes_of(pdata);
     // (the exact view space positions of the vertices of the polygons clipped or drawn in parts, see jo_3d_vertex_view())
     ctx->points = pdata->points;
     ctx->point_count = count;
@@ -7610,6 +7842,23 @@ static bool                                 jo_3d_draw_polygons(jo_3d_cpu_contex
         {
             lo = first_point;
             hi = count - 1;
+        }
+        else if (indexes != JO_NULL)
+        {
+            const unsigned int              *x;
+            const unsigned int              *x_end;
+
+            // (the indexes apart: 2 words per polygon, the first index in the high half)
+            for (JO_ZERO(i); range + i < last_range; ++i)
+                for (x = indexes + JO_MULT_BY_2(range[i].first), x_end = x + JO_MULT_BY_2(range[i].count); x < x_end; ++x)
+                {
+                    v = JO_DIV_BY_65536(*x);
+                    lo = JO_MIN(lo, v);
+                    hi = JO_MAX(hi, v);
+                    v = *x & JO_3D_INDEX_LOW_MASK;
+                    lo = JO_MIN(lo, v);
+                    hi = JO_MAX(hi, v);
+                }
         }
         else
         for (JO_ZERO(i); range + i < last_range; ++i)
@@ -7720,10 +7969,26 @@ static bool                                 jo_3d_draw_polygons(jo_3d_cpu_contex
     {
         p = pdata->polygons + range->first;
         a = pdata->attributes + range->first;
-        loop.end = p + range->count;
         if (fast)
         {
-            if (!__jo_3d_polygon_loop(&loop, p, a))
+            const unsigned char             *first;
+
+            // (the loop walks the vertex indexes: apart, or in the polygons; it finds the polygon of an attribute from the
+            // first ones of the range, see jo_3d_loop_polygon())
+            if (indexes != JO_NULL)
+            {
+                first = (const unsigned char *)(indexes + JO_MULT_BY_2(range->first));
+                loop.index_stride = JO_3D_INDEX_STRIDE;
+            }
+            else
+            {
+                first = (const unsigned char *)p + JO_3D_POLYGON_INDEX_OFFSET;
+                loop.index_stride = JO_3D_POLYGON_STRIDE;
+            }
+            loop.end = first + range->count * loop.index_stride;
+            loop.polygons = p;
+            loop.attributes = a;
+            if (!__jo_3d_polygon_loop(&loop, first, a))
             {
                 ctx->gouraud_offset = 0;
                 ctx->environment = -1;
@@ -7736,7 +8001,7 @@ static bool                                 jo_3d_draw_polygons(jo_3d_cpu_contex
         // (the C loop: the polygons of the range)
         __jo_3d_path_counts[ctx->slave ? 5 : 1][0] += range->count;
 #endif
-        for (; p < loop.end; ++p, ++a)
+        for (loop.end = p + range->count; p < (const jo_3d_polygon *)loop.end; ++p, ++a)
             if (!__jo_3d_draw_polygon_slow(&loop, p, a))
             {
                 ctx->gouraud_offset = 0;
@@ -8906,6 +9171,7 @@ void                        jo_3d_free_mesh(const jo_3d_mesh * const mesh)
     // one, 16 meshes freed and the tints did not work anymore)
     __jo_3d_forget_tint(&mesh->data);
     __jo_3d_forget_environment(&mesh->data);
+    jo_3d_free_polygon_indexes(&mesh->data);
     jo_free(mesh->data.points);
     jo_free(mesh->data.polygons);
     jo_free(mesh->data.attributes);
@@ -9943,6 +10209,114 @@ bool                                        jo_3d_slave_is_sphere_visible(const 
     return (jo_3d_is_sphere_visible_in(&r, &__jo_3d_slave_screen_planes, center, radius, max_distance,
                                        __jo_vdp1_projection_distance));
 #endif
+}
+
+/** @brief Tolerance of the orthogonality of the rows of a matrix (see jo_3d_matrix_stretch()): the dot products of 2 rows
+ *  under 1/2^shift of the longest one squared */
+# define JO_3D_STRETCH_ORTHOGONAL_SHIFT     (6)
+
+/** @brief Largest stretch of the 3 x 3 part of a matrix: a sphere of radius r around a point holds the transformed points
+ *  of its sphere of radius r x stretch
+ *  @param m Matrix
+ *  @return The stretch (Q16.16, rounded up), 0: too big (more than 181)
+ *  @remarks Orthogonal rows (a rotation with a scale per axis): the longest row (with the margin of the tolerance);
+ *           otherwise the root of the sum of the squares of the 9 values (never less than the largest stretch)
+ */
+static jo_fixed                             jo_3d_matrix_stretch(jo_fixed (* const m)[3])
+{
+    long long                               s0;
+    long long                               s1;
+    long long                               s2;
+    long long                               biggest;
+    long long                               tolerance;
+    long long                               squared;
+    long long                               d01;
+    long long                               d02;
+    long long                               d12;
+
+    s0 = jo_3d_squared_length((const jo_pos3D_fixed *)m[0]);
+    s1 = jo_3d_squared_length((const jo_pos3D_fixed *)m[1]);
+    s2 = jo_3d_squared_length((const jo_pos3D_fixed *)m[2]);
+    biggest = JO_MAX(s0, JO_MAX(s1, s2));
+    d01 = ((long long)m[0][0] * m[1][0] + (long long)m[0][1] * m[1][1] + (long long)m[0][2] * m[1][2]) >> 16;
+    d02 = ((long long)m[0][0] * m[2][0] + (long long)m[0][1] * m[2][1] + (long long)m[0][2] * m[2][2]) >> 16;
+    d12 = ((long long)m[1][0] * m[2][0] + (long long)m[1][1] * m[2][1] + (long long)m[1][2] * m[2][2]) >> 16;
+    // (biggest >= 0: a logical shift, not a routine of libgcc)
+    tolerance = (long long)((unsigned long long)biggest >> JO_3D_STRETCH_ORTHOGONAL_SHIFT);
+    if (JO_ABS(d01) <= tolerance && JO_ABS(d02) <= tolerance && JO_ABS(d12) <= tolerance)
+    {
+        // (a rotation without a scale bigger than 1, the usual matrix: no root, sqrt(1 + 3 t) <= 1 + 2 t)
+        if (biggest <= JO_FIXED_1 + tolerance)
+            return ((jo_fixed)(JO_FIXED_1 + JO_MULT_BY_2(tolerance)));
+        squared = biggest + JO_MULT_BY_2(tolerance);
+    }
+    else
+        squared = s0 + s1 + s2;
+    if (squared > JO_FIXED_MAX)
+        return (0);
+    return (jo_fixed_sqrt((jo_fixed)squared) + 1);
+}
+
+/** @brief Check if a sphere is outside of the side planes |a| = z x half / pd of a view by more than its radius: the
+ *  distance to a plane is (|a| - z x half / pd) / sqrt(1 + (half / pd)²), and sqrt(1 + k²) <= 1 + k (all x pd: no division;
+ *  the products of 32 bits values: dmuls.l, dmulu.l, not the 64 bits multiplication of libgcc)
+ *  @param a Center: view space x or y
+ *  @param z Center: view space depth
+ *  @param radius Radius
+ *  @param half The longest side of the view from the center of the projection (pixels)
+ *  @param pd Projection distance
+ */
+static  __jo_force_inline bool              jo_3d_is_sphere_beyond_sides(const jo_fixed a, const jo_fixed z, const jo_fixed radius,
+                                                                         const int half, const jo_fixed pd)
+{
+    const jo_fixed                          half_fixed = JO_MULT_BY_65536(half);
+
+    return ((long long)JO_ABS(a) * pd > (long long)z * half_fixed + (long long)((unsigned long long)(unsigned int)radius * ((unsigned int)pd + (unsigned int)half_fixed)));
+}
+
+/** @brief Check if a bounding sphere can be seen with the matrix of a CPU in a window (see jo_3d_is_bounding_sphere_seen())
+ *  @param ctx The CPU
+ *  @param window The window it draws in
+ */
+static bool                                 jo_3d_is_bounding_sphere_seen_in(const jo_3d_cpu_context * const ctx, const int window,
+                                                                             const jo_pos3D_fixed * const center, const jo_fixed radius)
+{
+    const jo_vdp1_window                    *w;
+    jo_pos3D_fixed                          v;
+    jo_fixed                                stretch;
+    jo_fixed                                r;
+    int                                     cx;
+    int                                     cy;
+    int                                     right;
+    int                                     bottom;
+
+    if (radius <= 0 || (stretch = jo_3d_matrix_stretch(ctx->matrix)) <= 0)
+        return (true);
+    r = (jo_fixed)JO_MIN((long long)JO_DIV_BY_65536((unsigned long long)((long long)radius * stretch)) + 1, (long long)JO_FIXED_MAX);
+    jo_3d_transform_point_by((const jo_fixed (*)[3])ctx->matrix, center, &v);
+    // Behind the near plane (the polygons all behind are not drawn) or beyond the depth limit of the window
+    w = &__jo_vdp1_windows[window];
+    if ((long long)v.z + r < *ctx->near_z || (long long)v.z - r > w->zlimit)
+        return (false);
+    // The sides: the screen of the window around the center of its projection, as jo_3d_draw_polygons() (the rectangle of a
+    // clipped window is in it: a sphere out of it is drawn, its polygons are dropped)
+    right = w->screen ? w->right - w->left : __jo_vdp1_system_clip_right;
+    bottom = w->screen ? w->bottom - w->top : __jo_vdp1_system_clip_bottom;
+    cx = JO_3D_WINDOW_CX(w);
+    cy = JO_3D_WINDOW_CY(w);
+    return (!jo_3d_is_sphere_beyond_sides(v.x, v.z, r, JO_MAX(cx, right - cx), *ctx->projection_distance) &&
+            !jo_3d_is_sphere_beyond_sides(v.y, v.z, r, JO_MAX(cy, bottom - cy), *ctx->projection_distance));
+}
+
+bool                                        jo_3d_is_bounding_sphere_seen(const jo_pos3D_fixed * const center, const jo_fixed radius)
+{
+    __jo_3d_master.matrix = JO_3D_CURRENT_MATRIX;
+    return (jo_3d_is_bounding_sphere_seen_in(&__jo_3d_master, __jo_vdp1_current_window, center, radius));
+}
+
+bool                                        jo_3d_slave_is_bounding_sphere_seen(const jo_pos3D_fixed * const center, const jo_fixed radius)
+{
+    return (jo_3d_is_bounding_sphere_seen_in(&__jo_3d_slave, __jo_3d_slave_window, center, radius));
 }
 
 bool                                        jo_3d_draw_standing_sprite(const int sprite_id, const jo_pos3D_fixed * const foot, const jo_fixed width,

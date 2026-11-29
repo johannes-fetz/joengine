@@ -517,6 +517,24 @@ jo_3d_mesh       *jo_3d_create_sphere(const int radius, const unsigned int slice
  */
 void                        jo_3d_free_mesh(const jo_3d_mesh * const mesh);
 
+/** @brief Copy the vertex indexes of the polygons apart: the polygon loop reads 8 bytes per polygon instead of the 20 bytes
+ *  of a polygon (its normal is read only for the light): fewer cache misses, in the slow memory most of all (the
+ *  polygons of a level)
+ *  @param pdata Polygon data (a mesh: &mesh->data); called again: the copy is updated
+ *  @return false if out of memory or the table of the copies is full (JO_3D_MAX_POLYGON_INDEXES meshes, 3/4 of it):
+ *          the indexes of the polygons are read, as before
+ *  @remarks 8 bytes per polygon, allocated with jo_malloc() (the high work RAM first). Found by the address of the
+ *           polygons: a change of pdata->polygons or of their count drops the copy; a change of the indexes of a polygon
+ *           needs this call again
+ *  @remarks Freed by jo_3d_free_mesh() and jo_3d_free_model(); see jo_3d_set_model_polygon_indexes() for the models
+ */
+bool                        jo_3d_set_polygon_indexes(const jo_3d_polygon_data * const pdata);
+
+/** @brief Free the copy of the vertex indexes of jo_3d_set_polygon_indexes() (nothing if there is none)
+ *  @param pdata Polygon data
+ */
+void                        jo_3d_free_polygon_indexes(const jo_3d_polygon_data * const pdata);
+
 /** @brief Create a four vertices polygon (Quadrilateral shape)
  *  @param quad Address to a jo_3d_quad allocated struct
  *  @param vertices Vertices coords (table of 4 jo_vertice)
@@ -1638,6 +1656,21 @@ bool                                jo_3d_is_sphere_visible(const jo_pos3D_fixed
  *  @return true if a part of the sphere may be in the view (the test is conservative)
  */
 bool                                jo_3d_slave_is_sphere_visible(const jo_pos3D_fixed * const center, const jo_fixed radius, const jo_fixed max_distance);
+
+/** @brief Check if the bounding sphere of an object (in its own space) can be seen with the current matrix in the current
+ *  window: in front of the near plane, nearer than the depth limit of the window (see jo_3d_set_depth_limit()) and in the
+ *  view of its screen around the center of its projection
+ *  @param center Center of the sphere (the space of the object: the current matrix transforms it)
+ *  @param radius Radius (Q16.16, the space of the object: scaled by the largest stretch of the matrix), 0 or less: always seen
+ *  @return true if a part of the sphere may be in the view (the test is conservative)
+ *  @remarks The center transformed, a few products: much less than the vertices of a model. jo_3d_model_draw() calls it (see
+ *           jo_3d_set_model_culling())
+ *  @remarks The rectangle of jo_3d_set_view_rect() is not used (see jo_3d_is_sphere_visible())
+ */
+bool                                jo_3d_is_bounding_sphere_seen(const jo_pos3D_fixed * const center, const jo_fixed radius);
+
+/** @brief jo_3d_is_bounding_sphere_seen() for the slave CPU: its matrix, its window, its projection (see jo_3d_slave_begin()) */
+bool                                jo_3d_slave_is_bounding_sphere_seen(const jo_pos3D_fixed * const center, const jo_fixed radius);
 
 /** @brief A rectangle of the screen (pixels, the edges are in it) */
 typedef struct

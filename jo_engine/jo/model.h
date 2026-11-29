@@ -619,9 +619,34 @@ void                                        jo_3d_morph_normal(const int index, 
  */
 bool                                        jo_3d_model_use_fast_memory(jo_3d_model * const model);
 
+/** @brief jo_3d_model_draw() skips the models whose bounding sphere can't be seen (see jo_3d_model_is_seen())
+ *  @param enabled true by default; false: every model is drawn (its vertices transformed, its polygons tested)
+ *  @remarks A model out of the view costs the test of its sphere instead of all its vertices and polygons. The game that tests
+ *           its models itself (jo_3d_is_sphere_visible()) gains nothing: drawn with jo_3d_mesh_draw(), its models are not tested
+ */
+void                                        jo_3d_set_model_culling(const bool enabled);
+
+/** @brief Check if the bounding sphere of a model (see jo_3d_model) can be seen with the current matrix in the current
+ *  window (see jo_3d_is_bounding_sphere_seen())
+ *  @param model Model
+ *  @return true if it may be seen, or if the culling is disabled (see jo_3d_set_model_culling())
+ *  @remarks The sphere of the model in the pose of the OBJ: a pose or a vertex animation can go beyond it (test them with a
+ *           bigger sphere: jo_3d_is_bounding_sphere_seen())
+ */
+bool                                        jo_3d_model_is_seen(const jo_3d_model * const model);
+
+/** @brief The models created from now on get a copy of the vertex indexes of their polygons (see
+ *  jo_3d_set_polygon_indexes()): 8 bytes per polygon, fewer cache misses for the polygons drawn often (the track of a
+ *  racing game, the rooms of a level)
+ *  @param enabled false by default (the memory); a model that doesn't get it (out of memory) reads the indexes of its
+ *         polygons, as before
+ */
+void                                        jo_3d_set_model_polygon_indexes(const bool enabled);
+
 /** @brief Draw a model with the current matrix
  *  @param model Model
  *  @remarks A model with a skeleton is drawn in the pose of the OBJ (see jo_3d_model_draw_pose())
+ *  @remarks Not drawn if its bounding sphere can't be seen (see jo_3d_set_model_culling())
  */
 static  __jo_force_inline void              jo_3d_model_draw(const jo_3d_model * const model)
 {
@@ -632,6 +657,8 @@ static  __jo_force_inline void              jo_3d_model_draw(const jo_3d_model *
         return;
     }
 #endif
+    if (!jo_3d_model_is_seen(model))
+        return;
     if (model->bone_count > 0)
         jo_3d_model_draw_pose(model, JO_NULL, JO_NULL, JO_NULL);
     else

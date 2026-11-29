@@ -959,6 +959,26 @@ void                                        jo_3d_set_uniform_gouraud_skipped(co
     __jo_3d_model_skip_gouraud = skipped ? 2 : 0;
 }
 
+/** @brief jo_3d_model_draw() skips the models whose bounding sphere is out of the view (see jo_3d_set_model_culling()) */
+static bool                                 __jo_3d_model_culling = true;
+/** @brief The models created get a copy of the vertex indexes of their polygons (see jo_3d_set_model_polygon_indexes()) */
+static bool                                 __jo_3d_model_polygon_indexes = false;
+
+void                                        jo_3d_set_model_culling(const bool enabled)
+{
+    __jo_3d_model_culling = enabled;
+}
+
+bool                                        jo_3d_model_is_seen(const jo_3d_model * const model)
+{
+    return (!__jo_3d_model_culling || jo_3d_is_bounding_sphere_seen(&model->center, model->radius));
+}
+
+void                                        jo_3d_set_model_polygon_indexes(const bool enabled)
+{
+    __jo_3d_model_polygon_indexes = enabled;
+}
+
 #ifdef JO_COMPILE_WITH_FS_SUPPORT
 
 JO_LOW_WORK_RAM_CODE
@@ -1508,6 +1528,7 @@ bool                                        jo_3d_model_use_fast_memory(jo_3d_mo
     jo_memcpy(block, pdata->points, points);
     pdata->points = (jo_pos3D_fixed *)block;
     jo_memcpy(block + points, pdata->polygons, polygons);
+    __jo_3d_move_polygon_indexes(pdata->polygons, (const jo_3d_polygon *)(block + points));
     pdata->polygons = (jo_3d_polygon *)(block + points);
     if (bones > 0)
     {
@@ -2133,6 +2154,9 @@ static jo_3d_model                          *jo_3d_create_model(const unsigned c
         jo_3d_model_free(model, false);
         return (JO_NULL);
     }
+    // (out of memory: the indexes of the polygons are read, as before)
+    if (__jo_3d_model_polygon_indexes)
+        jo_3d_set_polygon_indexes(&model->mesh->data);
     return (model);
 }
 
@@ -2187,6 +2211,7 @@ static void                                 jo_3d_model_free(jo_3d_model * const
     {
         __jo_3d_forget_tint(&model->mesh->data);
         __jo_3d_forget_environment(&model->mesh->data);
+        jo_3d_free_polygon_indexes(&model->mesh->data);
     }
     jo_3d_model_free_morph_draw(model);
     jo_3d_free_gouraud_tables(model->gouraud_tables, model->gouraud_table_count);
