@@ -4,14 +4,18 @@ save state): python3 pcprof_report.py state elf [top] [function [lines|asm]]
 - function: the source lines of its address range (game.elf linked with -g: make CC="... -g" _CCFLAGS="-g")
 - function asm: its disassembly with the samples of each 16 bytes block
 The binutils of the SH-2 (nm, objdump, addr2line: not in Compiler/): from the PATH (sh-elf-nm...), or the prefix in
-the variable JO_SH_BINUTILS (for example C:/saturn/bin/sh-elf- or /opt/toolchain/bin/sh-none-elf-)"""
+the variable JO_SH_BINUTILS (for example C:/saturn/bin/sh-elf- or /opt/toolchain/bin/sh-none-elf-). Without nm, the
+symbols are read by pyelftools (pip install pyelftools; the function report only).
+A program over 256 KB of code: its end falls in the last counter ("outside code"). Build it with
+-DJO_PROFILE_SAMPLING_BINS=32768 (512 KB of code: 128 KB per histogram, the slave one given as JO_NULL to
+jo_profile_sampling_start()) and run this report with the variable JO_PROFILE_BINS=32768 (the master CPU only)"""
 import gzip, struct, subprocess, sys, collections, bisect, os
 TC = os.environ.get('JO_SH_BINUTILS', 'sh-elf-')
 ADDR2LINE = TC + 'addr2line'
 BIN = 16
-BINS = 16384
+BINS = int(os.environ.get('JO_PROFILE_BINS', '16384'))
 BASE = 0x06004000
-OFFSETS = (('master', 0xE0000), ('slave', 0xF0000))
+OFFSETS = (('master', 0xE0000), ('slave', 0xF0000)) if BINS * 4 <= 0x10000 else (('master', 0xE0000),)
 state, elf = sys.argv[1], sys.argv[2]
 top = int(sys.argv[3]) if len(sys.argv) > 3 else 25
 func = sys.argv[4] if len(sys.argv) > 4 else None
@@ -24,12 +28,29 @@ def hist(off):
     words = struct.unpack('<%dH' % (BINS * 2), lw[off:off + BINS * 4])
     return [(words[2 * i] << 16) | words[2 * i + 1] for i in range(BINS)]
 
-nm = subprocess.run([TC + 'nm', '-n', '-S', elf], capture_output=True, text=True).stdout
-syms = []
-for line in nm.split('\n'):
-    p = line.split()
-    if len(p) >= 3 and p[-2].lower() in ('t', 'w'):
-        syms.append((int(p[0], 16), int(p[1], 16) if len(p) >= 4 else 0, p[-1]))
+def elf_symbols(path):
+    """The symbols of the code (functions, and the labels of the assembly) read by pyelftools: (address, size, name)"""
+    from elftools.elf.elffile import ELFFile
+    out = []
+    with open(path, 'rb') as f:
+        e = ELFFile(f)
+        code = [i for i, s in enumerate(e.iter_sections()) if s['sh_flags'] & 4]
+        for s in e.get_section_by_name('.symtab').iter_symbols():
+            kind = s['st_info']['type']
+            if s.name and (kind == 'STT_FUNC' or (kind == 'STT_NOTYPE' and s['st_shndx'] in code)):
+                out.append((s['st_value'], s['st_size'], s.name))
+    return out
+
+
+try:
+    nm = subprocess.run([TC + 'nm', '-n', '-S', elf], capture_output=True, text=True).stdout
+    syms = []
+    for line in nm.split('\n'):
+        p = line.split()
+        if len(p) >= 3 and p[-2].lower() in ('t', 'w'):
+            syms.append((int(p[0], 16), int(p[1], 16) if len(p) >= 4 else 0, p[-1]))
+except FileNotFoundError:
+    syms = elf_symbols(elf)
 syms.sort()
 addrs = [a for a, _, _ in syms]
 
@@ -60,6 +81,8 @@ for cpu, off in OFFSETS:
             if c:
                 by[name(BASE + i * BIN)] += c
         by['(outside code / idle loop?)'] += h[-1]
+        if h[-1] and syms and syms[-1][0] >= BASE + (BINS - 1) * BIN:
+            print('  (the code goes past the %d counters: JO_PROFILE_SAMPLING_BINS bigger, see the help)' % BINS)
         for n, c in by.most_common(top):
             print('  %5.1f %%  %6d  %s' % (100.0 * c / total, c, n))
         continue
