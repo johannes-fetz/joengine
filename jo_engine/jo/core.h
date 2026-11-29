@@ -81,6 +81,11 @@ typedef void	(*jo_slave_callback)(void);
 
 #endif
 
+/** @brief The entry point of the game: defined by the game, called by the engine (C linkage: a game in C++ defines it
+ *  after including jo/jo.h, without extern "C")
+ */
+void	jo_main(void);
+
 /** @brief Init the engine
  *  @param back_color Default background color (colors.h)
  *  @warning Must be the first function called in jo_main()

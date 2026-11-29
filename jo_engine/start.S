@@ -92,6 +92,31 @@ _jo_start:
         bra     3b
         add     #4, r1
 4:
+        /* The constructors of the global objects of C++ (none in a program in C, see jo.linker): .init_array from the
+           first one, then .ctors from the last one */
+        mov.l   .init_array_start, r8
+        mov.l   .init_array_end, r9
+8:
+        cmp/hs  r9, r8
+        bt      9f
+        mov.l   @r8+, r0
+        jsr     @r0
+        nop
+        bra     8b
+        nop
+9:
+        mov.l   .ctors_start, r8
+        mov.l   .ctors_end, r9
+10:
+        cmp/hs  r9, r8
+        bt      11f
+        add     #-4, r9
+        mov.l   @r9, r0
+        jsr     @r0
+        nop
+        bra     10b
+        nop
+11:
         /* Call main() */
         mov.l   .main, r0
         jsr     @r0
@@ -111,6 +136,10 @@ _jo_start:
 .low_load:      .long   ___jo_low_work_ram_load
 .low_start:     .long   ___jo_low_work_ram_start
 .low_end:       .long   ___jo_low_work_ram_end
+.init_array_start: .long ___jo_init_array_start
+.init_array_end:   .long ___jo_init_array_end
+.ctors_start:   .long   ___ctors
+.ctors_end:     .long   ___ctors_end
 
 /*
 ** END OF FILE

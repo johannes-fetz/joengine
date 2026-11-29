@@ -40,13 +40,13 @@
 #ifndef __JO_VEHICLE_H__
 # define __JO_VEHICLE_H__
 
-#if defined(JO_COMPILE_WITH_FS_SUPPORT) && defined(JO_COMPILE_WITH_3D_SUPPORT)
-
-# include "entity.h"
-
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+#if defined(JO_COMPILE_WITH_FS_SUPPORT) && defined(JO_COMPILE_WITH_3D_SUPPORT)
+
+# include "entity.h"
 
 /** @brief Height of the ground for the vehicles (given by the game)
  *  @param x Point (world space)

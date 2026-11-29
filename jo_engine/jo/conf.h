@@ -42,6 +42,8 @@ extern "C" {
 #ifdef __cplusplus
 /** @brief restrict is not a keyword in C++: the headers of the engine use the GCC one */
 # define restrict __restrict__
+/** @brief The static assertions of C11 in C++ */
+# define _Static_assert static_assert
 #endif
 
 /*

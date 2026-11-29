@@ -2,6 +2,7 @@
 Welcome to the official Jo-Engine repository !
 -------------
 **Jo Engine is an open source 2D and 3D game engine and SDK for the Sega Saturn, written in C under MIT license.**
+Games can be written in C or in C++.
 It allows to develop game easily without extensive knowledge in embedded development.
 And... games run on emulator and also on the original system !
 

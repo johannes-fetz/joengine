@@ -20,6 +20,15 @@ A:	Take the following files from the demo1 sample and copy them in your project:
 		run_with_yabause.bat
 		run_with_yabause.sh
 
+Q:	Can I write my game in C++?
+A:	Yes: put the .cpp files in SRCS in your makefile (SRCS=main.cpp game.cpp, C and C++ files can be mixed).
+	Classes, templates, virtual functions, new and delete (on jo_malloc() and jo_free()) work.
+	No exceptions, no RTTI and no C++ standard library (no std::vector, no std::string).
+	The constructors of the global objects run before jo_main(): they must not call the engine.
+	A game in C is compiled as before. See the sample "demo - cpp".
+	The Windows compiler of the engine has C++. On Linux and macOS, use a compiler built with C++
+	(Compiler/MACOS/build_toolchain.sh builds one).
+
 Q:	My game crashes, glitches or shows an "Out of memory" message. Why?
 A:	There is a 90% chance that it comes from the memory space reserved for jo_malloc().
 	The default value is 393216 bytes. If the game needs more, increase it in your makefile:

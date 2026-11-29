@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-# Build of the Windows sh-elf-gcc of the Jo Engine (GCC 8.4.0, C, link time optimization)
+# Build of the Windows sh-elf-gcc of the Jo Engine (GCC 8.4.0, C and C++, link time optimization)
 #
 # Runs on Linux (Ubuntu 24.04): a "Canadian cross" build, the compiler runs on Windows (i686-w64-mingw32, 32 bits,
 # no DLL needed) and makes code for the Saturn (sh-elf, SH-2).
@@ -50,7 +50,7 @@ mkdir -p binutils-linux && cd binutils-linux
 "$SRC/binutils-2.42/configure" --target=$TARGET --prefix="$LINUX" --disable-nls --disable-werror --disable-gdb --disable-sim
 make -j$JOBS && make install
 cd .. && mkdir -p gcc-linux && cd gcc-linux
-"$SRC/gcc-8.4.0/configure" --target=$TARGET --prefix="$LINUX" --enable-languages=c --disable-nls --disable-libssp \
+"$SRC/gcc-8.4.0/configure" --target=$TARGET --prefix="$LINUX" --enable-languages=c,c++ --disable-nls --disable-libssp \
     --without-headers --with-newlib --enable-lto --disable-multilib --with-cpu=m2 \
     CFLAGS="-O2 -std=gnu11 -fcommon" CXXFLAGS="-O2 -std=gnu++14"
 make -j$JOBS all-gcc all-target-libgcc && make install-gcc install-target-libgcc
@@ -60,7 +60,7 @@ export PATH="$LINUX/bin:$PATH"
 # 3. gcc for Windows
 mkdir -p gcc-windows && cd gcc-windows
 "$SRC/gcc-8.4.0/configure" --build=x86_64-linux-gnu --host=$HOST --target=$TARGET --prefix=/jo \
-    --enable-languages=c,lto --disable-nls --disable-libssp --without-headers --with-newlib --enable-lto \
+    --enable-languages=c,c++,lto --disable-nls --disable-libssp --without-headers --with-newlib --enable-lto \
     --disable-multilib --with-cpu=m2 --with-gmp="$DEPS" --with-mpfr="$DEPS" --with-mpc="$DEPS" --disable-win32-registry \
     --with-gnu-ld --with-gnu-as LDFLAGS="-static -static-libgcc -static-libstdc++" CXXFLAGS="-O2 -std=gnu++14"
 # The linker of the Jo Engine supports the plugins (binutils 2.34): the driver passes the LTO plugin to the linker.
@@ -80,7 +80,7 @@ cd ..
 OUT=$WORK/windows
 rm -rf "$OUT" && mkdir -p "$OUT/bin" "$OUT/libexec/gcc/$TARGET/8.4.0" "$OUT/lib/gcc/$TARGET/8.4.0"
 $HOST-strip -o "$OUT/bin/sh-elf-gcc.exe" gcc-windows/gcc/xgcc.exe
-for f in cc1 lto1 lto-wrapper collect2; do
+for f in cc1 cc1plus lto1 lto-wrapper collect2; do
     $HOST-strip -o "$OUT/libexec/gcc/$TARGET/8.4.0/$f.exe" gcc-windows/gcc/$f.exe
 done
 cp lto-plugin/.libs/liblto_plugin-0.dll "$OUT/libexec/gcc/$TARGET/8.4.0/"

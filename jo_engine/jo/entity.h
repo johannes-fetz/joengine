@@ -45,13 +45,13 @@
 #ifndef __JO_ENTITY_H__
 # define __JO_ENTITY_H__
 
-#if defined(JO_COMPILE_WITH_FS_SUPPORT) && defined(JO_COMPILE_WITH_3D_SUPPORT)
-
-# include "level.h"
-
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+#if defined(JO_COMPILE_WITH_FS_SUPPORT) && defined(JO_COMPILE_WITH_3D_SUPPORT)
+
+# include "level.h"
 
 /** @brief Entities at most (they are allocated with their count when a level is loaded) */
 # define JO_ENTITY_MAX                      (1024)

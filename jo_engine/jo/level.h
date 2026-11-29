@@ -39,13 +39,13 @@
 #ifndef __JO_LEVEL_H__
 # define __JO_LEVEL_H__
 
-#ifdef JO_COMPILE_WITH_FS_SUPPORT
-
-# include "level_format.h"
-
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+#ifdef JO_COMPILE_WITH_FS_SUPPORT
+
+# include "level_format.h"
 
 /** @brief Maximum number of normalized copies of headers and records of a level (older files, see jo_level_get_records()) */
 # define JO_LEVEL_MAX_COPIES                (16)

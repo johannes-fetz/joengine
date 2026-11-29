@@ -2,7 +2,7 @@
 #
 # Jo Engine - SH-2 toolchain builder for macOS (Intel and Apple Silicon)
 #
-# Builds binutils, GCC (C compiler + libgcc) and newlib (C library) for the Sega Saturn CPU (SH-2, sh-elf target)
+# Builds binutils, GCC (C and C++ compilers + libgcc) and newlib (C library) for the Sega Saturn CPU (SH-2, sh-elf target)
 # and installs them in this folder (Compiler/MACOS). The Jo Engine makefile uses them automatically.
 #
 # Requirements:
@@ -97,12 +97,12 @@ cd ..
 
 export PATH="${PREFIX}/bin:${PATH}"
 
-# GCC: C compiler and libgcc only (the Jo Engine doesn't use a C library)
+# GCC: C and C++ compilers and libgcc only (the Jo Engine doesn't use a C library nor the C++ one)
 rm -rf build-gcc
 mkdir build-gcc
 cd build-gcc
 "${GCC_SRC}/configure" --target=${TARGET} --prefix="${PREFIX}" ${GMP_FLAGS} \
-    --enable-languages=c --without-headers --with-newlib \
+    --enable-languages=c,c++ --without-headers --with-newlib \
     --disable-nls --disable-shared --disable-threads --disable-libssp \
     --disable-libquadmath --disable-libgomp --disable-libatomic \
     --with-multilib-list=m2 --with-endian=big --enable-lto

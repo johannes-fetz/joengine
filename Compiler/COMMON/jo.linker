@@ -26,10 +26,17 @@ SECTIONS {
         *(.rodata)
         *(.rodata.*)
     }
+    /* The constructors of the global objects of C++, called by start.S before main() (KEEP: nothing refers to them,
+       --gc-sections would remove them) */
     .tors ALIGN(0x10) :
     {
+        ___jo_init_array_start = . ;
+        KEEP(*(SORT_BY_INIT_PRIORITY(.init_array.*)))
+        KEEP(*(.init_array))
+        ___jo_init_array_end = . ;
         ___ctors = . ;
-        *(.ctors)
+        KEEP(*(SORT(.ctors.*)))
+        KEEP(*(.ctors))
         ___ctors_end = . ;
         ___dtors = . ;
         *(.dtors)

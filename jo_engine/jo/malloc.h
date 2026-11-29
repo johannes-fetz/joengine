@@ -277,6 +277,20 @@ int             jo_memory_fragmentation(void);
 
 #ifdef __cplusplus
 }
+
+# ifndef _NEW
+/** @brief Placement new (C++): builds an object in the memory given (the compiler of the engine has no <new>) */
+inline void                         *operator new(__SIZE_TYPE__, void *ptr) noexcept
+{
+    return (ptr);
+}
+
+/** @brief Placement new of an array (C++) */
+inline void                         *operator new[](__SIZE_TYPE__, void *ptr) noexcept
+{
+    return (ptr);
+}
+# endif
 #endif
 
 #endif /* !__JO_MALLOC_H__ */

@@ -335,7 +335,20 @@ ifneq (${JO_LINK_WARNINGS},0)
 SYSOBJS += $(JO_ENGINE_SRC_DIR)/link_warnings.o
 endif
 
-OBJS = $(SRCS:.c=.o)
+# C++: the .cpp files of the game in SRCS (main.cpp...), compiled by the same compiler (it needs cc1plus: the Windows
+# compiler of the engine has it, see Compiler/WINDOWS/src/build_gcc.sh). The options of the C, without the C ones, and no
+# exceptions, no RTTI, no locks around the static local variables (one thread): the code is as fast as the C. The engine
+# adds new and delete (on jo_malloc() and jo_free()) and the functions the C++ compiler calls: jo_engine/cpp_support.cpp.
+# The constructors of the global objects run before main(), before jo_core_init(): they can't call the engine (jo_malloc()
+# and new give JO_NULL there). _CXXFLAGS: options of the game for its C++ files only. A game without .cpp file is
+# compiled as before (the start code finds no constructor)
+ifneq ($(filter %.cpp,$(SRCS)),)
+SRCS += $(JO_ENGINE_SRC_DIR)/cpp_support.cpp
+endif
+CXXFLAGS = $(filter-out -std=gnu99 -Wbad-function-cast -Werror=incompatible-pointer-types,$(CCFLAGS)) \
+	-std=gnu++17 -fno-exceptions -fno-rtti -fno-threadsafe-statics
+
+OBJS = $(patsubst %.cpp,%.o,$(SRCS:.c=.o))
 
 ifeq ($(OS), Windows_NT)
 	# The commands are run by Windows (cmd.exe), not by the MSYS sh.exe: sh.exe (msys-1.0.dll) fails sometimes with
@@ -508,6 +521,9 @@ endif
 
 .c.o:
 	$(CC) $< $(DFLAGS) $(CCFLAGS) $(_CCFLAGS) -o $@
+
+%.o: %.cpp
+	$(CC) $< $(DFLAGS) $(CXXFLAGS) $(_CXXFLAGS) -o $@
 
 $(JO_ENGINE_SRC_DIR)/start.o: $(JO_ENGINE_SRC_DIR)/start.S
 	$(CC) -m2 -c $< -o $@
