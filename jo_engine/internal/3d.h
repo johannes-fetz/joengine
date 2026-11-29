@@ -106,6 +106,13 @@ void                                __jo_3d_forget_environment(const jo_3d_polyg
  */
 void                                __jo_3d_gouraud_pool_freed(const int sprite_id);
 
+#ifdef JO_COMPILE_WITH_3D_FOG_SUPPORT
+/** @brief A texture changed: its mean color for the fog is computed again (see jo_3d_set_fog())
+ *  @param sprite_id Texture
+ */
+void                                __jo_3d_fog_forget_texture(const int sprite_id);
+#endif
+
 /** @brief The polygons of a mesh moved (Internal usage, see jo_3d_model_use_fast_memory()): their copy of the vertex
  *  indexes (see jo_3d_set_polygon_indexes()) follows them
  *  @param from The polygons before

@@ -55,6 +55,7 @@ software renderer and the voxels, the pseudo mode 7, the sprites, the maps, the 
 | Option | Description |
 |--------|-------------|
 | `JO_COMPILE_WITH_3D_MODULE` | 3D meshes, matrices, camera, models, lights and glows (\ref 3d.h, \ref model.h, \ref light.h, \ref glow.h) |
+| `JO_COMPILE_WITH_3D_FOG_MODULE` | Fog of the 3D polygons: jo_3d_set_fog() (needs the 3D module) |
 | `JO_COMPILE_WITH_AUDIO_MODULE` | PCM sounds and CD audio tracks (\ref audio.h) |
 | `JO_COMPILE_WITH_AUDIO_DRIVER_MODULE` | The 68000 runs a sound driver: glides, tones (needs the audio module) |
 | `JO_COMPILE_WITH_AUDIO_DSP_MODULE` | The DSP of the SCSP adds a reverberation (needs the audio module) |

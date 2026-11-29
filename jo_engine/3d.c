@@ -232,6 +232,33 @@ static jo_pos3D_fixed                       __jo_3d_light_direction;
 static jo_3d_vertex                         __jo_3d_vertices[JO_3D_MAX_VERTICES] JO_WORK_RAM_ENGINE_WORK_SECTION;
 static jo_3d_view_position                  __jo_3d_view[JO_3D_MAX_VERTICES] JO_WORK_RAM_ENGINE_WORK_SECTION;
 
+#ifdef JO_COMPILE_WITH_3D_FOG_SUPPORT
+/** @brief Fog: bits of the fraction of a step of the curve (see jo_3d_fog_factor()) */
+# define JO_3D_FOG_FRACTION_BITS            (8)
+# define JO_3D_FOG_FRACTION_MASK            ((1 << JO_3D_FOG_FRACTION_BITS) - 1)
+/** @brief Fog: shortest distance between its start and its end (Q16.16, see jo_3d_set_fog()) */
+# define JO_3D_FOG_MIN_RANGE                (JO_FIXED_1)
+/** @brief Fog: colors of a 16 colors texture (4 bits a pixel, see jo_3d_lut_mean_color()) */
+# define JO_3D_FOG_LUT_COLORS               (16)
+# define JO_3D_FOG_PIXEL_BITS               (4)
+# define JO_3D_FOG_PIXEL_MASK               (JO_3D_FOG_LUT_COLORS - 1)
+/** @brief Fog: vertices of a polygon and components of a color (see jo_3d_apply_fog()) */
+# define JO_3D_FOG_VERTICES                 (4)
+# define JO_3D_FOG_COMPONENTS               (3)
+
+/** @brief Fog of the polygons (see jo_3d_set_fog()): the slave CPU has its copy (see jo_3d_slave_begin()) */
+typedef struct
+{
+    bool                                    enabled;
+    bool                                    cull;               // See jo_3d_set_fog_culling()
+    unsigned short                          color;              // RGB color of the fog
+    jo_fixed                                start;
+    jo_fixed                                end;
+    unsigned int                            scale;              // (depth - start) x scale >> 32: the step of the curve (Q8)
+    unsigned short                          curve[JO_3D_FOG_CURVE_POINTS];
+}                                           jo_3d_fog;
+#endif
+
 /** @brief State of the drawing of the 3D polygons by a CPU: the master CPU (jo_3d_mesh_draw(), etc) or the slave CPU
  *  (jo_3d_slave_mesh_draw()) draw at the same time with their own state (internal usage)
  */
@@ -268,6 +295,11 @@ typedef struct
     unsigned int                            point_count;        // exact view space positions of its vertices (see jo_3d_vertex_view())
     const jo_fixed                          *projection_distance; // See jo_3d_set_fov() and its near clipping distance (the slave
     const jo_fixed                          *near_z;            // CPU: its copy, the master CPU changes them while the slave CPU draws)
+#ifdef JO_COMPILE_WITH_3D_FOG_SUPPORT
+    const jo_3d_fog                         *fog;               // See jo_3d_set_fog() (the slave CPU: its copy)
+    unsigned int                            fog_table_first;    // Gouraud tables of the fog: taken as the ones of the clipped
+    unsigned int                            fog_table_count;    // polygons (see jo_3d_frame_table())
+#endif
 }                                           jo_3d_cpu_context;
 
 /** @brief Levels of tiles of a texture (2 x 2, 4 x 4) */
@@ -968,12 +1000,42 @@ static const unsigned int                   __jo_3d_pow2_32[32] =
     0x400u, 0x200u, 0x100u, 0x80u, 0x40u, 0x20u, 0x10u, 0x8u, 0x4u, 0x2u
 };
 
+#ifdef JO_COMPILE_WITH_3D_FOG_SUPPORT
+/*
+** Fog (see jo_3d_set_fog())
+*/
+
+/** @brief Fog curves (see jo_3d_set_fog_curve()): JO_3D_FOG_SMOOTH 3t² - 2t³, JO_3D_FOG_EXPONENTIAL (1 - e^-4t) / (1 - e^-4),
+ *  JO_3D_FOG_SQUARED t², times JO_3D_FOG_OPAQUE (JO_3D_FOG_LINEAR: computed) */
+static const unsigned short                 __jo_3d_fog_curves[JO_3D_FOG_SQUARED][JO_3D_FOG_CURVE_POINTS] =
+{
+    {0,  2, 11,  23,  40,  59,  81, 104, 128, 151, 175, 196, 216, 232, 245, 253, 256},
+    {0, 58, 103, 138, 165, 186, 203, 215, 225, 233, 239, 244, 248, 251, 253, 255, 256},
+    {0,  1,  4,   9,  16,  25,  36,  49,  64,  81, 100, 121, 144, 169, 196, 225, 256}
+};
+
+static jo_3d_fog                            __jo_3d_fog = {false, true, 0, 0, 0, 0, {0}};
+/** @brief The gouraud tables of the fog: address / 8 of the first one, tables of a frame (see JO_3D_CLIP_GOURAUD_SETS) */
+static unsigned short                       __jo_3d_fog_tables = 0;
+static unsigned int                         __jo_3d_fog_tables_per_frame = 0;
+/** @brief First table of the set of the frame (index in the tables of the fog) */
+static unsigned int                         __jo_3d_fog_table_base = 0;
+/** @brief Tables of the fog used in the frame by the master CPU and by the slave CPU (see jo_3d_frame_table()) */
+static volatile unsigned int                __jo_3d_fog_tables_used[2] = {0, 0};
+/** @brief Tables of the fog used in the last frame (see jo_3d_get_fog_polygon_count()) */
+static unsigned int                         __jo_3d_fog_last_count = 0;
+#endif
+
 /* State of the master CPU */
 static jo_3d_cpu_context                    __jo_3d_master = {__jo_3d_vertices, JO_3D_MAX_VERTICES, __jo_3d_view, JO_NULL, 0, -1, &__jo_vdp1_depth_bias, 0, 0,
                                                               JO_3D_CLIP_GOURAUD_TABLES,
                                                               &__jo_3d_polygon_count, &__jo_3d_vertice_count, &__jo_3d_displayed_polygon_count, false,
                                                               false, 0, JO_NULL, 0, -1, &__jo_3d_guard_band, &__jo_3d_light_direction, 0, 0, 0, -1, 0,
-                                                              JO_NULL, 0, &__jo_vdp1_projection_distance, &__jo_vdp1_near_z};
+                                                              JO_NULL, 0, &__jo_vdp1_projection_distance, &__jo_vdp1_near_z,
+#ifdef JO_COMPILE_WITH_3D_FOG_SUPPORT
+                                                              &__jo_3d_fog, 0, 0,
+#endif
+                                                             };
 
 /** @brief Reset the statistics of the frame (Internal usage) */
 void                                        __jo_3d_end_frame(void)
@@ -990,6 +1052,18 @@ void                                        __jo_3d_end_frame(void)
     if (__jo_3d_clip_table_base >= JO_3D_CLIP_GOURAUD_TABLES * JO_3D_CLIP_GOURAUD_SETS)
         JO_ZERO(__jo_3d_clip_table_base);
     __jo_3d_master.clip_table_first = __jo_3d_clip_table_base;
+#ifdef JO_COMPILE_WITH_3D_FOG_SUPPORT
+    // (the tables of the fog: the same turns as the ones of the clipped polygons)
+    __jo_3d_fog_last_count = *(volatile unsigned int *)JO_CACHE_THROUGH(&__jo_3d_fog_tables_used[0]) +
+                             *(volatile unsigned int *)JO_CACHE_THROUGH(&__jo_3d_fog_tables_used[1]);
+    *(volatile unsigned int *)JO_CACHE_THROUGH(&__jo_3d_fog_tables_used[0]) = 0;
+    *(volatile unsigned int *)JO_CACHE_THROUGH(&__jo_3d_fog_tables_used[1]) = 0;
+    JO_ZERO(__jo_3d_master.fog_table_count);
+    __jo_3d_fog_table_base += __jo_3d_fog_tables_per_frame;
+    if (__jo_3d_fog_table_base >= __jo_3d_fog_tables_per_frame * JO_3D_CLIP_GOURAUD_SETS)
+        JO_ZERO(__jo_3d_fog_table_base);
+    __jo_3d_master.fog_table_first = __jo_3d_fog_table_base;
+#endif
     // (the tables of the slave CPU: taken again by the first jo_3d_slave_begin() of the next frame)
     __jo_3d_slave_tables_taken = false;
     __jo_3d_slave_copy_started = false;
@@ -2712,24 +2786,37 @@ static void                                 jo_3d_mipmap_limits(jo_3d_texture_mi
 /** @brief Texture to use for a size on the screen (see __jo_3d_mipmap_select()) */
 # define jo_3d_mipmap(SPRITE_ID, WIDTH, HEIGHT) __jo_3d_mipmap_select(SPRITE_ID, WIDTH, HEIGHT)
 
-/** @brief A gouraud table of the set of the frame for a part of a clipped polygon: the master CPU takes them from the first up,
- *  the slave CPU from the last down (the CPU that draws more polygons near the camera takes more of them)
+/** @brief A gouraud table of the set of the frame, shared by the 2 CPUs: the master CPU takes them from the first up, the
+ *  slave CPU from the last down (the CPU that draws more polygons near the camera takes more of them)
+ *  @param slave The slave CPU
+ *  @param count Tables taken by this CPU in the frame (updated)
+ *  @param first First table of this CPU (the last one for the slave CPU)
+ *  @param max Tables of the set
+ *  @param used Tables taken by each CPU (through the cache)
+ *  @return Index of the table, -1 if they are all used
+ */
+static  __jo_force_inline int               jo_3d_frame_table(const bool slave, unsigned int * const count, const unsigned int first,
+                                                              const unsigned int max, volatile unsigned int * const used)
+{
+    int                                     cpu;
+
+    cpu = slave ? 1 : 0;
+    // (the count of the other CPU read through the cache: it may take one more meanwhile, the last tables are kept free)
+    if (*count + used[1 - cpu] + 1 >= max)
+        return (-1);
+    used[cpu] = ++*count;
+    return ((int)(cpu ? first - (*count - 1) : first + *count - 1));
+}
+
+/** @brief A gouraud table of the set of the frame for a part of a clipped polygon (see jo_3d_frame_table())
  *  @param ctx CPU
  *  @return Index of the table (in the tables of JO_VDP1_CLIP_GOURAUD_TABLE_OFFSET), -1 if they are all used (the table of
  *          the whole polygon instead)
  */
 static  __jo_force_inline int               jo_3d_clip_table(jo_3d_cpu_context * const ctx)
 {
-    volatile unsigned int                   *used;
-    int                                     cpu;
-
-    cpu = ctx->slave ? 1 : 0;
-    used = (volatile unsigned int *)JO_CACHE_THROUGH(__jo_3d_clip_tables_used);
-    // (the count of the other CPU read through the cache: it may take one more meanwhile, the last tables are kept free)
-    if (ctx->clip_table_count + used[1 - cpu] + 1 >= ctx->clip_table_max)
-        return (-1);
-    used[cpu] = ++ctx->clip_table_count;
-    return ((int)(cpu ? ctx->clip_table_first - (ctx->clip_table_count - 1) : ctx->clip_table_first + ctx->clip_table_count - 1));
+    return (jo_3d_frame_table(ctx->slave, &ctx->clip_table_count, ctx->clip_table_first, ctx->clip_table_max,
+                              (volatile unsigned int *)JO_CACHE_THROUGH(__jo_3d_clip_tables_used)));
 }
 
 /** @brief Length of an edge for the VDP1: the longest of |dx| and |dy| (the pixels of a line, the lines of a side)
@@ -2780,6 +2867,320 @@ static  __jo_force_inline bool              jo_3d_polygon_rotation_is_faster(con
     return ((JO_MAX(ab, cd) + 1) * (78 + bc + da + JO_MULT_BY_2(rotated_middle)) <
             (JO_MAX(da, bc) + 1) * (78 + ab + cd + JO_MULT_BY_2(middle)));
 }
+
+#ifdef JO_COMPILE_WITH_3D_FOG_SUPPORT
+/*
+** Fog of the polygons (see jo_3d_set_fog())
+*/
+
+/** @brief Mean colors of the textures for the fog, 0: not computed yet (allocated by the first jo_3d_set_fog(); the mean
+ *  colors of __jo_sprite_mean_color are known only for the textures with smaller copies, and choose the drawing of the
+ *  thin polygons) */
+static unsigned short                       *__jo_3d_fog_mean_colors = JO_NULL;
+
+static unsigned short                       jo_3d_sliver_color(const jo_3d_polygon_attribute * const a);
+static unsigned short                       jo_3d_lit_lut_color(const jo_3d_polygon_attribute * const a, const unsigned int color);
+static unsigned short                       jo_3d_mean_color(const jo_color * const pixels, const int count);
+
+/** @brief Fog factor of a depth (see jo_3d_set_fog()): the curve between its 2 nearest steps
+ *  @param fog Fog
+ *  @param z Depth
+ *  @return 0 (no fog) to JO_3D_FOG_OPAQUE
+ */
+static  __jo_force_inline int               jo_3d_fog_factor(const jo_3d_fog * const fog, const jo_fixed z)
+{
+    unsigned int                            q;
+    int                                     i;
+    int                                     f;
+
+    if (z <= fog->start)
+        return (0);
+    if (z >= fog->end)
+        return (JO_3D_FOG_OPAQUE);
+    // (z - start < end - start: the step is below JO_3D_FOG_CURVE_STEPS)
+    q = (unsigned int)(((unsigned long long)(unsigned int)(z - fog->start) * fog->scale) >> 32);
+    i = (int)(q >> JO_3D_FOG_FRACTION_BITS);
+    f = fog->curve[i];
+    return (f + (((fog->curve[i + 1] - f) * (int)(q & JO_3D_FOG_FRACTION_MASK)) >> JO_3D_FOG_FRACTION_BITS));
+}
+
+/** @brief Mean color of the pixels of a 16 colors texture that are not transparent (the color 0)
+ *  @param sprite_id Texture
+ *  @param lut Its color lookup table (address / 8)
+ *  @return The color, 0: all transparent
+ */
+static unsigned short                       jo_3d_lut_mean_color(const int sprite_id, const unsigned int lut)
+{
+    const volatile unsigned char            *source;
+    const volatile unsigned short           *colors;
+    unsigned int                            count[JO_3D_FOG_LUT_COLORS];
+    unsigned int                            sum[JO_3D_FOG_COMPONENTS];
+    unsigned int                            n;
+    unsigned int                            color;
+    int                                     bytes;
+    int                                     i;
+
+    jo_memset(count, 0, sizeof(count));
+    source = (const volatile unsigned char *)(JO_VDP1_VRAM + JO_MULT_BY_8(__jo_sprite_def[sprite_id].adr));
+    bytes = JO_DIV_BY_2(__jo_sprite_def[sprite_id].width * __jo_sprite_def[sprite_id].height);
+    for (JO_ZERO(i); i < bytes; ++i)
+    {
+        ++count[source[i] >> JO_3D_FOG_PIXEL_BITS];
+        ++count[source[i] & JO_3D_FOG_PIXEL_MASK];
+    }
+    colors = (const volatile unsigned short *)(JO_VDP1_VRAM + JO_MULT_BY_8(lut));
+    JO_ZERO(sum[0]);
+    JO_ZERO(sum[1]);
+    JO_ZERO(sum[2]);
+    JO_ZERO(n);
+    for (i = 1; i < JO_3D_FOG_LUT_COLORS; ++i)
+    {
+        color = colors[i];
+        sum[0] += count[i] * JO_COLOR_SATURN_GET_R(color);
+        sum[1] += count[i] * JO_COLOR_SATURN_GET_G(color);
+        sum[2] += count[i] * JO_COLOR_SATURN_GET_B(color);
+        n += count[i];
+    }
+    if (n == 0)
+        return (0);
+    return (JO_COLOR_SATURN_RGB(sum[0] / n, sum[1] / n, sum[2] / n));
+}
+
+/** @brief Mean color of the texture of a polygon for the fog (computed the first time: the texture is read in the VRAM)
+ *  @param a Attribute of the polygon (a texture of RGB or of 16 colors with a table)
+ *  @return The color (with the light of the copy of its table, see jo_3d_lit_lut_color())
+ */
+static unsigned short                       jo_3d_fog_texture_color(const jo_3d_polygon_attribute * const a)
+{
+    unsigned short                          color;
+    int                                     id;
+
+    id = a->texture_id;
+    if (__jo_sprite_mean_color[id] != 0)
+        return (jo_3d_sliver_color(a));
+    if (__jo_3d_fog_mean_colors == JO_NULL)
+        return (JO_COLOR_SATURN_RGB(JO_3D_LIGHT_NEUTRAL_LEVEL, JO_3D_LIGHT_NEUTRAL_LEVEL, JO_3D_LIGHT_NEUTRAL_LEVEL));
+    color = __jo_3d_fog_mean_colors[id];
+    if (color == 0)
+    {
+        if ((a->draw_mode & JO_VDP1_COLOR_MODE_MASK) == JO_VDP1_COLOR_MODE_RGB)
+            color = jo_3d_mean_color((const jo_color *)(JO_VDP1_VRAM + JO_MULT_BY_8(__jo_sprite_def[id].adr)),
+                                     __jo_sprite_def[id].width * __jo_sprite_def[id].height);
+        else
+            color = jo_3d_lut_mean_color(id, __jo_sprite_lut[id] != 0 ? __jo_sprite_lut[id] : a->color);
+        // (all transparent: black, not computed again)
+        if (color == 0)
+            color = JO_COLOR_SATURN_MSB;
+        __jo_3d_fog_mean_colors[id] = color;
+    }
+    return (jo_3d_lit_lut_color(a, color));
+}
+
+void                                        __jo_3d_fog_forget_texture(const int sprite_id)
+{
+    if (__jo_3d_fog_mean_colors != JO_NULL && sprite_id >= 0 && sprite_id < JO_MAX_SPRITE)
+        __jo_3d_fog_mean_colors[sprite_id] = 0;
+}
+
+/** @brief A color component between 0 and 31 */
+static  __jo_force_inline int               jo_3d_fog_clamp(const int c)
+{
+    return (c < 0 ? 0 : (c > JO_3D_RGB_COMPONENT_MASK ? JO_3D_RGB_COMPONENT_MASK : c));
+}
+
+/** @brief Check if all the vertices of a polygon are beyond the end of the fog (dropped, see jo_3d_set_fog_culling())
+ *  @param fog Fog
+ *  @return true if the polygon is not drawn
+ */
+static  __jo_force_inline bool              jo_3d_fog_culled(const jo_3d_fog * const fog, const jo_3d_vertex * const v0,
+                                                             const jo_3d_vertex * const v1, const jo_3d_vertex * const v2,
+                                                             const jo_3d_vertex * const v3)
+{
+    return (fog->enabled && fog->cull && JO_MIN(JO_MIN(v0->zc, v1->zc), JO_MIN(v2->zc, v3->zc)) >= fog->end);
+}
+
+/** @brief Fog of a command written by jo_3d_emit_polygon() or jo_3d_emit_part() (its light done)
+ *  @param ctx CPU
+ *  @param words The command
+ *  @param v Its 4 vertices, in the order of the command
+ *  @param a Attribute of the polygon
+ *  @remarks The color of a vertex: L = M + G - 16 (M the color of the polygon, or the mean color of its texture; G its
+ *           gouraud color: the light, the table of the polygon or of its part), toward the fog color F: T = L + (F - L) f.
+ *           A textured polygon: its gouraud color 16 + T - M (the texture itself can't change: its pixels go toward the fog
+ *           by the same amount as its mean color). An untextured polygon: its color becomes the mean of the 4 T (exact),
+ *           its gouraud colors 16 + T - that mean (the gouraud shading adds -16 to +15 only: the mean is in the color)
+ *  @remarks Out of tables of the fog: the same fog for the 4 vertices, the grey of the tables of the light
+ */
+static __attribute__((noinline)) void       jo_3d_apply_fog(jo_3d_cpu_context * const ctx, jo_3d_command_word * const words,
+                                                            const jo_3d_vertex * const * const v, const jo_3d_polygon_attribute * const a)
+{
+    const jo_3d_fog                         *fog;
+    unsigned short                          base[JO_3D_FOG_VERTICES];
+    int                                     f[JO_3D_FOG_VERTICES];
+    int                                     target[JO_3D_FOG_VERTICES][JO_3D_FOG_COMPONENTS];
+    int                                     gouraud[JO_3D_FOG_VERTICES][JO_3D_FOG_COMPONENTS];
+    int                                     lit[JO_3D_FOG_COMPONENTS];
+    int                                     mean[JO_3D_FOG_COMPONENTS];
+    int                                     material[JO_3D_FOG_COMPONENTS];
+    int                                     fog_color[JO_3D_FOG_COMPONENTS];
+    unsigned int                            ctrl;
+    unsigned int                            pmod;
+    unsigned int                            color;
+    unsigned int                            grda;
+    unsigned int                            mode;
+    unsigned int                            light_table;
+    unsigned short                          packed[JO_3D_FOG_VERTICES];
+    volatile unsigned int                   *table;
+    bool                                    textured;
+    bool                                    flat;
+    int                                     index;
+    int                                     level;
+    int                                     i;
+    int                                     c;
+
+    fog = ctx->fog;
+    for (JO_ZERO(i); i < JO_3D_FOG_VERTICES; ++i)
+        f[i] = jo_3d_fog_factor(fog, JO_3D_VERTEX_Z(v[i]));
+    if ((f[0] | f[1] | f[2] | f[3]) == 0)
+        return;
+    ctrl = words[0] >> 16;
+    pmod = words[1] >> 16;
+    color = words[1] & 0xFFFF;
+    grda = words[7] >> 16;
+    mode = pmod & JO_VDP1_COLOR_CALC_MASK;
+    textured = (ctrl & ~JO_VDP1_DIRECTION_FLIP_MASK) == JO_VDP1_CMD_DISTORTED_SPRITE;
+    // (the gouraud shading needs an RGB frame buffer; the shadow is not shaded (1 + gouraud is prohibited); a palette
+    // color or texture is not shaded)
+    if (__jo_screen.hires || mode == JO_VDP1_COLOR_CALC_SHADOW)
+        return;
+    if (textured ? ((pmod & JO_VDP1_COLOR_MODE_MASK) != JO_VDP1_COLOR_MODE_RGB && (pmod & JO_VDP1_COLOR_MODE_MASK) != JO_VDP1_COLOR_MODE_16_LOOKUP) :
+                   !(color & JO_COLOR_SATURN_MSB))
+        return;
+    fog_color[0] = JO_COLOR_SATURN_GET_R(fog->color);
+    fog_color[1] = JO_COLOR_SATURN_GET_G(fog->color);
+    fog_color[2] = JO_COLOR_SATURN_GET_B(fog->color);
+    // (half luminance and half transparency kept with the gouraud shading: 6 and 7, see jo_3d_apply_light())
+    mode &= JO_VDP1_COLOR_CALC_HALF_TRANSPARENT;
+    if (mode == JO_VDP1_COLOR_CALC_SHADOW)
+        JO_ZERO(mode);
+    pmod &= ~JO_VDP1_COLOR_CALC_MASK;
+    // All the vertices in the fog: an untextured polygon of the fog color (an opaque texture too: no texture read)
+    if ((f[0] & f[1] & f[2] & f[3]) == JO_3D_FOG_OPAQUE && (!textured || (pmod & JO_VDP1_TRANSPARENT_PIXEL_DISABLE)))
+    {
+        pmod = (pmod & ~JO_VDP1_COLOR_MODE_MASK) | JO_VDP1_COLOR_MODE_RGB | JO_VDP1_END_CODE_DISABLE | JO_VDP1_TRANSPARENT_PIXEL_DISABLE | mode;
+        words[0] = (unsigned int)JO_VDP1_CMD_POLYGON << 16;
+        words[1] = (pmod << 16) | fog->color;
+        words[2] = 0;
+        words[7] = 0;
+        return;
+    }
+    // The gouraud colors before the fog: the light (the same level on the 4 vertices), a table, or none
+    light_table = JO_DIV_BY_8(JO_VDP1_LIGHT_TABLE_OFFSET);
+    if (((words[1] >> 16) & JO_VDP1_COLOR_CALC_GOURAUD) && grda != 0)
+    {
+        if (grda >= light_table && grda <= light_table + JO_3D_LIGHT_MAX_LEVEL)
+        {
+            level = (int)(grda - light_table);
+            base[0] = (unsigned short)JO_COLOR_SATURN_RGB(level, level, level);
+            base[1] = base[0];
+            base[2] = base[0];
+            base[3] = base[0];
+        }
+        else
+            jo_3d_read_gouraud_table((unsigned short)grda, base);
+    }
+    else
+    {
+        base[0] = (unsigned short)JO_COLOR_SATURN_RGB(JO_3D_LIGHT_NEUTRAL_LEVEL, JO_3D_LIGHT_NEUTRAL_LEVEL, JO_3D_LIGHT_NEUTRAL_LEVEL);
+        base[1] = base[0];
+        base[2] = base[0];
+        base[3] = base[0];
+    }
+    if (textured)
+        color = jo_3d_fog_texture_color(a);
+    material[0] = JO_COLOR_SATURN_GET_R(color);
+    material[1] = JO_COLOR_SATURN_GET_G(color);
+    material[2] = JO_COLOR_SATURN_GET_B(color);
+    JO_ZERO(mean[0]);
+    JO_ZERO(mean[1]);
+    JO_ZERO(mean[2]);
+    for (JO_ZERO(i); i < JO_3D_FOG_VERTICES; ++i)
+    {
+        lit[0] = jo_3d_fog_clamp(material[0] + JO_COLOR_SATURN_GET_R(base[i]) - JO_3D_LIGHT_NEUTRAL_LEVEL);
+        lit[1] = jo_3d_fog_clamp(material[1] + JO_COLOR_SATURN_GET_G(base[i]) - JO_3D_LIGHT_NEUTRAL_LEVEL);
+        lit[2] = jo_3d_fog_clamp(material[2] + JO_COLOR_SATURN_GET_B(base[i]) - JO_3D_LIGHT_NEUTRAL_LEVEL);
+        for (JO_ZERO(c); c < JO_3D_FOG_COMPONENTS; ++c)
+        {
+            target[i][c] = lit[c] + (((fog_color[c] - lit[c]) * f[i] + JO_DIV_BY_2(JO_3D_FOG_OPAQUE)) >> JO_3D_FOG_FRACTION_BITS);
+            mean[c] += target[i][c];
+        }
+    }
+    // (an untextured polygon: the mean in its color, rounded)
+    if (!textured)
+        for (JO_ZERO(c); c < JO_3D_FOG_COMPONENTS; ++c)
+            material[c] = (mean[c] + JO_DIV_BY_2(JO_3D_FOG_VERTICES)) / JO_3D_FOG_VERTICES;
+    flat = true;
+    for (JO_ZERO(i); i < JO_3D_FOG_VERTICES; ++i)
+        for (JO_ZERO(c); c < JO_3D_FOG_COMPONENTS; ++c)
+        {
+            gouraud[i][c] = jo_3d_fog_clamp(JO_3D_LIGHT_NEUTRAL_LEVEL + target[i][c] - material[c]);
+            flat = flat && gouraud[i][c] == JO_3D_LIGHT_NEUTRAL_LEVEL;
+        }
+    if (!textured)
+        color = JO_COLOR_SATURN_RGB(material[0], material[1], material[2]);
+    if (flat)
+    {
+        words[1] = ((pmod | mode) << 16) | color;
+        words[7] = 0;
+        return;
+    }
+    for (JO_ZERO(i); i < JO_3D_FOG_VERTICES; ++i)
+        packed[i] = (unsigned short)(JO_COLOR_SATURN_RGB(gouraud[i][0], gouraud[i][1], gouraud[i][2]) & ~JO_COLOR_SATURN_MSB);
+    if ((index = jo_3d_frame_table(ctx->slave, &ctx->fog_table_count, ctx->fog_table_first, __jo_3d_fog_tables_per_frame,
+                                   (volatile unsigned int *)JO_CACHE_THROUGH(__jo_3d_fog_tables_used))) >= 0)
+    {
+        // (2 32 bits writes: an access to the VRAM is slow, the table is 8 bytes aligned)
+        grda = __jo_3d_fog_tables + (unsigned int)index;
+        table = (volatile unsigned int *)(JO_VDP1_VRAM + JO_MULT_BY_8(grda));
+        table[0] = ((unsigned int)packed[0] << 16) | packed[1];
+        table[1] = ((unsigned int)packed[2] << 16) | packed[3];
+    }
+    else if (!textured)
+    {
+        // (no table left: the mean color only)
+        words[1] = ((pmod | mode) << 16) | color;
+        words[7] = 0;
+        return;
+    }
+    else
+    {
+        // (no table left: the grey of the light tables nearest to the mean of the gouraud colors)
+        JO_ZERO(level);
+        for (JO_ZERO(i); i < JO_3D_FOG_VERTICES; ++i)
+            level += gouraud[i][0] + gouraud[i][1] + gouraud[i][2];
+        grda = light_table + (unsigned int)(level / (JO_3D_FOG_VERTICES * JO_3D_FOG_COMPONENTS));
+    }
+    words[1] = ((pmod | JO_VDP1_COLOR_CALC_GOURAUD | mode) << 16) | color;
+    words[7] = grda << 16;
+}
+
+/** @brief Check if the fog reaches an object (a vertex beyond its start): its polygons are drawn by the C loop then
+ *  @param ctx CPU (its transformed vertices)
+ *  @param count Vertices
+ *  @return true if it does
+ */
+static bool                                 jo_3d_fog_reaches(const jo_3d_cpu_context * const ctx, const unsigned int count)
+{
+    unsigned int                            i;
+
+    if (!ctx->fog->enabled)
+        return (false);
+    for (JO_ZERO(i); i < count; ++i)
+        if (ctx->vertices[i].zc > ctx->fog->start)
+            return (true);
+    return (false);
+}
+#endif
 
 /** @brief Add a polygon to the VDP1 command table
  *  @param colors Gouraud colors of the 4 vertices (a gouraud table is allocated), or JO_NULL to use the table of the polygon
@@ -2872,6 +3273,11 @@ static  __jo_force_inline bool              jo_3d_emit_polygon(jo_3d_cpu_context
         y2 = y3;
         y3 = cross;
     }
+#ifdef JO_COMPILE_WITH_3D_FOG_SUPPORT
+    // Beyond the end of the fog: not drawn (see jo_3d_set_fog_culling())
+    if (jo_3d_fog_culled(ctx->fog, v0, v1, v2, v3))
+        return (true);
+#endif
     // (the outcodes in the low bits of the depths are removed from the key)
     switch (ctx->forced_key >= 0 ? JO_3D_SORT_MASK + 1 : (a->sort & JO_3D_SORT_MASK))
     {
@@ -3041,6 +3447,19 @@ static  __jo_force_inline bool              jo_3d_emit_polygon(jo_3d_cpu_context
         jo_3d_apply_light(cmd, light, p, a);
         jo_profile_end(JO_PROFILE_3D_LIGHT);
     }
+#ifdef JO_COMPILE_WITH_3D_FOG_SUPPORT
+    if (ctx->fog->enabled)
+    {
+        const jo_3d_vertex                  *order[4];
+
+        // (the vertices in the order of the command: rotated by one, see jo_3d_polygon_rotation_is_faster())
+        order[0] = rotation ? v1 : v0;
+        order[1] = rotation ? v2 : v1;
+        order[2] = rotation ? v3 : v2;
+        order[3] = rotation ? v0 : v3;
+        jo_3d_apply_fog(ctx, words, order, a);
+    }
+#endif
     return (true);
 }
 
@@ -4870,6 +5289,10 @@ static __attribute__((noinline)) bool       jo_3d_emit_part(const jo_3d_subdivis
         if (tri < 0 && cross < tri)
             return (true);
     }
+#ifdef JO_COMPILE_WITH_3D_FOG_SUPPORT
+    if (jo_3d_fog_culled(ctx->fog, v0, v1, v2, v3))
+        return (true);
+#endif
     // Sort key: the key of the whole polygon (JO_3D_SORT_MIN, JO_3D_SORT_MAX), else its center
     if (ctx->forced_key >= 0)
         key = ctx->forced_key;
@@ -4918,6 +5341,18 @@ static __attribute__((noinline)) bool       jo_3d_emit_part(const jo_3d_subdivis
     words[5] = (unsigned int)v2->xy;
     words[6] = (unsigned int)v3->xy;
     words[7] = grda << 16;
+#ifdef JO_COMPILE_WITH_3D_FOG_SUPPORT
+    if (ctx->fog->enabled)
+    {
+        const jo_3d_vertex                  *order[4];
+
+        order[0] = v0;
+        order[1] = v1;
+        order[2] = v2;
+        order[3] = v3;
+        jo_3d_apply_fog(ctx, words, order, a);
+    }
+#endif
 #ifdef JO_COMPILE_WITH_PROFILER_SUPPORT
     if (__jo_profile_pixels)
     {
@@ -6213,9 +6648,10 @@ static  __jo_force_inline bool              jo_3d_is_sliver(jo_3d_vertex * const
  *  texture, with the light of its copy of the color lookup table (jo_3d_set_uniform_gouraud_skipped(): the light is in the
  *  copy, the polygon has no gouraud table any more)
  *  @param a Attribute of the polygon
+ *  @param mean Mean color of its texture
  *  @return The color
  */
-static unsigned short                       jo_3d_sliver_color(const jo_3d_polygon_attribute * const a)
+static unsigned short                       jo_3d_lit_lut_color(const jo_3d_polygon_attribute * const a, const unsigned int mean)
 {
     const volatile unsigned short           *lut;
     const volatile unsigned short           *copy;
@@ -6227,7 +6663,7 @@ static unsigned short                       jo_3d_sliver_color(const jo_3d_polyg
     int                                     to;
     int                                     i;
 
-    color = __jo_sprite_mean_color[a->texture_id];
+    color = mean;
     if ((a->draw_mode & JO_VDP1_COLOR_MODE_MASK) != JO_VDP1_COLOR_MODE_16_LOOKUP || (a->draw_mode & JO_VDP1_COLOR_CALC_GOURAUD) ||
         __jo_sprite_lut[a->texture_id] == 0 || a->color == __jo_sprite_lut[a->texture_id])
         return ((unsigned short)color);
@@ -6254,6 +6690,15 @@ static unsigned short                       jo_3d_sliver_color(const jo_3d_polyg
         result |= (unsigned int)JO_MIN((int)mask, JO_MAX(0, to));
     }
     return ((unsigned short)result);
+}
+
+/** @brief The color of a textured polygon drawn as a thin line: the mean color of its texture (see jo_3d_lit_lut_color())
+ *  @param a Attribute of the polygon
+ *  @return The color
+ */
+static unsigned short                       jo_3d_sliver_color(const jo_3d_polygon_attribute * const a)
+{
+    return (jo_3d_lit_lut_color(a, __jo_sprite_mean_color[a->texture_id]));
 }
 
 /** @brief Draw a textured polygon seen as a thin line (see JO_3D_SLIVER_EXTENT) as a polygon of the mean color of its
@@ -6626,6 +7071,16 @@ bool                                        jo_3d_set_mesh_environment(jo_3d_mes
     return (true);
 }
 
+/** @brief The end codes of a 16 or 256 colors texture (see jo_sprite_add_end_codes()): disabled when the texture has none
+ *  (the color 15 or 255 is a color of its picture)
+ *  @param sprite_id Texture
+ *  @return JO_VDP1_END_CODE_DISABLE or 0
+ */
+static  __jo_force_inline unsigned short    jo_3d_palette_end_code_mode(const int sprite_id)
+{
+    return (__jo_sprite_end_codes[sprite_id] ? 0 : JO_VDP1_END_CODE_DISABLE);
+}
+
 static unsigned short                        jo_3d_kept_draw_mode(const jo_3d_polygon_attribute * const attribute, const bool textured);
 
 bool                                        jo_3d_set_mesh_polygon_environment(jo_3d_mesh * const mesh, const unsigned int index)
@@ -6644,7 +7099,7 @@ bool                                        jo_3d_set_mesh_polygon_environment(j
     {
         // Textured by a tile of 256 colors: the colors of the palette of the sprites, as they are (no gouraud, no light)
         a->color = (unsigned short)__jo_sprite_attributes.color_table_index;
-        a->draw_mode = (unsigned short)((JO_VDP1_COLOR_MODE_256_BANK | JO_VDP1_NO_GOURAUD | JO_VDP1_END_CODE_DISABLE) |
+        a->draw_mode = (unsigned short)((JO_VDP1_COLOR_MODE_256_BANK | JO_VDP1_NO_GOURAUD | jo_3d_palette_end_code_mode(a->texture_id)) |
                                         JO_VDP1_DIRECTION_DRAW_MODE(JO_VDP1_SPRITE_NO_FLIP) | jo_3d_kept_draw_mode(a, true));
         a->sort = (a->sort & ~JO_3D_USE_LIGHT) | JO_3D_USE_PALETTE;
     }
@@ -8202,6 +8657,10 @@ static bool                                 jo_3d_draw_polygons(jo_3d_cpu_contex
     // (an environment map: the tile of each polygon is chosen by the C loop)
     ctx->environment = jo_3d_environment_of(pdata);
     fast = !ctx->mirror && ctx->front_shift < 0 && ctx->forced_key < 0 && ctx->texture_words == 0 && ctx->environment < 0;
+#ifdef JO_COMPILE_WITH_3D_FOG_SUPPORT
+    // (the fog: the C loop, see jo_3d_apply_fog())
+    fast = fast && !jo_3d_fog_reaches(ctx, count);
+#endif
 #ifdef JO_COMPILE_WITH_PROFILER_SUPPORT
     if (__jo_profile_pixels)
         fast = false;
@@ -8386,6 +8845,9 @@ static bool                                 jo_3d_set_texture_mipmaps_4bits(cons
     // (no color is 0: the opaque colors have their bit 15 set, the transparent one is not searched)
     jo_memset(memo_color, 0, sizeof(memo_color));
     jo_memcpy(lut, (const void *)(JO_VDP1_VRAM + JO_MULT_BY_8(__jo_sprite_lut[sprite_id])), sizeof(lut));
+    // (the end codes of the texture: transparent, the copies don't use their color, they have end codes too)
+    if (__jo_sprite_end_codes[sprite_id])
+        lut[JO_VDP1_4BITS_END_CODE] = JO_COLOR_Transparent;
     source = (const unsigned char *)(JO_VDP1_VRAM + JO_MULT_BY_8(texture->adr));
     w = texture->width;
     h = texture->height;
@@ -8446,6 +8908,8 @@ static bool                                 jo_3d_set_texture_mipmaps_4bits(cons
         // The 2 copies must follow each other
         if (id < 0 || id != mip->first + level - 1)
             break;
+        if (__jo_sprite_end_codes[sprite_id])
+            jo_sprite_add_end_codes(id);
         mip->levels = level;
     }
     for (level = 0; level <= 2; ++level)
@@ -8843,12 +9307,20 @@ static unsigned short                       __jo_3d_slave_displayed_polygon_coun
 static jo_sprite_attributes                 __jo_3d_slave_sprite_attributes;
 /** @brief The fade of the standing sprites of the slave CPU (the one of the master CPU at jo_3d_slave_begin()) */
 static jo_3d_fade                           __jo_3d_slave_fade;
+#ifdef JO_COMPILE_WITH_3D_FOG_SUPPORT
+/** @brief The fog of the slave CPU (the one of the master CPU at jo_3d_slave_begin()) */
+static jo_3d_fog                            __jo_3d_slave_fog;
+#endif
 static jo_3d_cpu_context                    __jo_3d_slave = {__jo_3d_slave_vertices, JO_3D_SLAVE_MAX_VERTICES, __jo_3d_slave_view, __jo_3d_slave_matrix[0], 0, -1,
                                                              &__jo_3d_slave_depth_bias, 0, 0, JO_3D_CLIP_GOURAUD_TABLES,
                                                              &__jo_3d_slave_polygon_count, &__jo_3d_slave_vertice_count,
                                                              &__jo_3d_slave_displayed_polygon_count, true, false, 0, JO_NULL, 0, -1,
                                                              &__jo_3d_slave_guard_band, &__jo_3d_slave_light_direction, 0, 0, 0, -1, 0,
-                                                             JO_NULL, 0, &__jo_3d_slave_projection_distance, &__jo_3d_slave_near_z};
+                                                             JO_NULL, 0, &__jo_3d_slave_projection_distance, &__jo_3d_slave_near_z,
+#ifdef JO_COMPILE_WITH_3D_FOG_SUPPORT
+                                                             &__jo_3d_slave_fog, 0, 0,
+#endif
+                                                            };
 
 /** @brief A job of the slave CPU: the end of the copy of its commands by its DMA controller (the next job draws in the
  *  same table) */
@@ -8888,6 +9360,9 @@ void                                        jo_3d_slave_begin(void)
     __jo_3d_slave_view_rect = __jo_3d_view_rect;
     __jo_3d_slave_sprite_attributes = __jo_sprite_attributes;
     __jo_3d_slave_fade = __jo_3d_fade;
+#ifdef JO_COMPILE_WITH_3D_FOG_SUPPORT
+    __jo_3d_slave_fog = __jo_3d_fog;
+#endif
     __jo_3d_slave.previous_polygon_z = 0;
     __jo_3d_slave.forced_key = -1;
     __jo_3d_slave_tint = 0;
@@ -8898,6 +9373,11 @@ void                                        jo_3d_slave_begin(void)
         __jo_3d_slave.clip_table_first = __jo_3d_clip_table_base + JO_3D_CLIP_GOURAUD_TABLES - 1;
         __jo_3d_slave.clip_table_count = 0;
         *(volatile unsigned int *)JO_CACHE_THROUGH(&__jo_3d_clip_tables_used[1]) = 0;
+#ifdef JO_COMPILE_WITH_3D_FOG_SUPPORT
+        __jo_3d_slave.fog_table_first = __jo_3d_fog_table_base + __jo_3d_fog_tables_per_frame - 1;
+        __jo_3d_slave.fog_table_count = 0;
+        *(volatile unsigned int *)JO_CACHE_THROUGH(&__jo_3d_fog_tables_used[1]) = 0;
+#endif
     }
     JO_ZERO(__jo_3d_slave_command_count);
     JO_ZERO(__jo_3d_slave_polygon_count);
@@ -9665,9 +10145,9 @@ void                        jo_3d_set_mesh_polygon_texture(jo_3d_mesh * const me
     mesh->data.attributes[index].texture_id = sprite_id;
     if (__jo_sprite_pic[sprite_id].color_mode == JO_VDP1_TEXTURE_SIZE_SHIFT_256_COLORS)
     {
-        // (without the end codes, as the sprites: the color 255 is a color of the palette, see below)
+        // (without the end codes unless the texture has them: the color 255 is a color of the palette, see below)
         mesh->data.attributes[index].color = (unsigned short)__jo_sprite_attributes.color_table_index;
-        mesh->data.attributes[index].draw_mode = (JO_VDP1_COLOR_MODE_256_BANK | JO_VDP1_NO_GOURAUD | JO_VDP1_END_CODE_DISABLE) |
+        mesh->data.attributes[index].draw_mode = (JO_VDP1_COLOR_MODE_256_BANK | JO_VDP1_NO_GOURAUD | jo_3d_palette_end_code_mode(sprite_id)) |
                                                  JO_VDP1_DIRECTION_DRAW_MODE(JO_VDP1_SPRITE_NO_FLIP);
         JO_ADD_FLAG(mesh->data.attributes[index].sort, JO_3D_USE_PALETTE);
     }
@@ -9676,17 +10156,17 @@ void                        jo_3d_set_mesh_polygon_texture(jo_3d_mesh * const me
         // 16 colors without a table (jo_sprite_add_4bits_image()): the sub-palette of the sprites, as they are (no gouraud,
         // no light), as the 256 colors textures take the palette of the sprites
         mesh->data.attributes[index].color = (unsigned short)__jo_sprite_attributes.color_table_index;
-        mesh->data.attributes[index].draw_mode = (JO_VDP1_COLOR_MODE_16_BANK | JO_VDP1_NO_GOURAUD | JO_VDP1_END_CODE_DISABLE) |
+        mesh->data.attributes[index].draw_mode = (JO_VDP1_COLOR_MODE_16_BANK | JO_VDP1_NO_GOURAUD | jo_3d_palette_end_code_mode(sprite_id)) |
                                                  JO_VDP1_DIRECTION_DRAW_MODE(JO_VDP1_SPRITE_NO_FLIP);
         JO_ADD_FLAG(mesh->data.attributes[index].sort, JO_3D_USE_PALETTE);
     }
     else if (__jo_sprite_pic[sprite_id].color_mode == JO_VDP1_TEXTURE_SIZE_SHIFT_16_COLORS)
     {
         // 16 colors and their color lookup table: RGB colors (gouraud, half transparency, light like an RGB texture). Without
-        // the end codes, as the sprites (see jo_sprite_add_end_codes(): RGB only): the color 15 of the table is a color (the
-        // JOM files use 15 colors), with the end codes 2 of them stopped the line, the rest of the line was not drawn
+        // the end codes unless the texture has them (see jo_sprite_add_end_codes()): the color 15 of the table is a color
+        // (the JOM files use 15 colors), with the end codes 2 of them stopped the line, the rest of the line was not drawn
         mesh->data.attributes[index].color = __jo_sprite_lut[sprite_id];
-        mesh->data.attributes[index].draw_mode = (JO_VDP1_COLOR_MODE_16_LOOKUP | JO_VDP1_NO_GOURAUD | JO_VDP1_END_CODE_DISABLE) |
+        mesh->data.attributes[index].draw_mode = (JO_VDP1_COLOR_MODE_16_LOOKUP | JO_VDP1_NO_GOURAUD | jo_3d_palette_end_code_mode(sprite_id)) |
                                                  JO_VDP1_DIRECTION_DRAW_MODE(JO_VDP1_SPRITE_NO_FLIP);
     }
     else
@@ -10708,6 +11188,94 @@ unsigned short                              jo_3d_add_gouraud_tables(const jo_co
         return (0);
     return (__jo_sprite_def[id].adr);
 }
+
+#ifdef JO_COMPILE_WITH_3D_FOG_SUPPORT
+/*
+** Fog (see jo_3d_set_fog())
+*/
+
+bool                                        jo_3d_set_fog(const jo_color color, const jo_fixed start, const jo_fixed end, const unsigned int max_polygons)
+{
+    unsigned int                            per_frame;
+    unsigned short                          tables;
+
+    if (end - start < JO_3D_FOG_MIN_RANGE)
+        return (false);
+    per_frame = max_polygons == 0 ? JO_3D_FOG_DEFAULT_POLYGONS : max_polygons;
+    if (__jo_3d_fog_mean_colors == JO_NULL)
+    {
+        __jo_3d_fog_mean_colors = (unsigned short *)jo_malloc(JO_MAX_SPRITE * sizeof(unsigned short));
+        if (__jo_3d_fog_mean_colors == JO_NULL)
+            return (false);
+        jo_memset(__jo_3d_fog_mean_colors, 0, JO_MAX_SPRITE * sizeof(unsigned short));
+    }
+    if (per_frame > __jo_3d_fog_tables_per_frame)
+    {
+        // (the old tables: drawn by the frames in progress, given back when they are the last sprite)
+        __jo_3d_fog.enabled = false;
+        if (__jo_3d_fog_tables != 0)
+            jo_3d_free_gouraud_tables(__jo_3d_fog_tables, __jo_3d_fog_tables_per_frame * JO_3D_CLIP_GOURAUD_SETS);
+        JO_ZERO(__jo_3d_fog_tables_per_frame);
+        tables = jo_3d_add_gouraud_tables(JO_NULL, per_frame * JO_3D_CLIP_GOURAUD_SETS);
+        __jo_3d_fog_tables = tables;
+        if (tables == 0)
+            return (false);
+        __jo_3d_fog_tables_per_frame = per_frame;
+        JO_ZERO(__jo_3d_fog_table_base);
+        __jo_3d_master.fog_table_first = 0;
+        JO_ZERO(__jo_3d_master.fog_table_count);
+    }
+    __jo_3d_fog.color = (unsigned short)(color | JO_COLOR_SATURN_MSB);
+    __jo_3d_fog.start = start;
+    __jo_3d_fog.end = end;
+    __jo_3d_fog.scale = (unsigned int)(((unsigned long long)JO_3D_FOG_CURVE_STEPS << (32 + JO_3D_FOG_FRACTION_BITS)) / (unsigned int)(end - start));
+    if (__jo_3d_fog.curve[JO_3D_FOG_CURVE_STEPS] == 0)
+        jo_3d_set_fog_curve(JO_3D_FOG_LINEAR);
+    __jo_3d_fog.enabled = true;
+    return (true);
+}
+
+void                                        jo_3d_disable_fog(void)
+{
+    __jo_3d_fog.enabled = false;
+}
+
+void                                        jo_3d_set_fog_curve(const jo_3d_fog_curve curve)
+{
+    int                                     i;
+
+    if (curve > JO_3D_FOG_LINEAR && curve <= JO_3D_FOG_SQUARED)
+    {
+        jo_3d_set_fog_custom_curve(__jo_3d_fog_curves[curve - 1]);
+        return;
+    }
+    for (JO_ZERO(i); i < JO_3D_FOG_CURVE_POINTS; ++i)
+        __jo_3d_fog.curve[i] = (unsigned short)(i * (JO_3D_FOG_OPAQUE / JO_3D_FOG_CURVE_STEPS));
+}
+
+void                                        jo_3d_set_fog_custom_curve(const unsigned short factors[JO_3D_FOG_CURVE_POINTS])
+{
+    int                                     i;
+
+    for (JO_ZERO(i); i < JO_3D_FOG_CURVE_POINTS; ++i)
+        __jo_3d_fog.curve[i] = (unsigned short)JO_MIN(factors[i], JO_3D_FOG_OPAQUE);
+}
+
+void                                        jo_3d_set_fog_culling(const bool enabled)
+{
+    __jo_3d_fog.cull = enabled;
+}
+
+int                                         jo_3d_get_fog_factor(const jo_fixed depth)
+{
+    return (__jo_3d_fog.enabled ? jo_3d_fog_factor(&__jo_3d_fog, depth) : 0);
+}
+
+unsigned int                                jo_3d_get_fog_polygon_count(void)
+{
+    return (__jo_3d_fog_last_count);
+}
+#endif /* JO_COMPILE_WITH_3D_FOG_SUPPORT */
 
 #endif /* !JO_COMPILE_WITH_3D_SUPPORT */
 

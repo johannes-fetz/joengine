@@ -226,6 +226,9 @@ int				            __jo_sprite_replace(const jo_img * const img, const int sprit
     __jo_sprite_end_codes[sprite_id] = false;
     __jo_sprite_mean_color[sprite_id] = 0;
 #ifdef JO_COMPILE_WITH_3D_SUPPORT
+#ifdef JO_COMPILE_WITH_3D_FOG_SUPPORT
+    __jo_3d_fog_forget_texture(sprite_id);
+#endif
     if (__jo_sprite_quad != JO_NULL && __jo_sprite_quad[sprite_id] != JO_NULL)
         jo_3d_free_sprite_quad(sprite_id);
 #endif // JO_COMPILE_WITH_3D_SUPPORT
@@ -296,6 +299,9 @@ static int                  __internal_jo_sprite_add_prefix(void * const data, c
     __jo_sprite_end_codes[__jo_sprite_id] = false;
     __jo_sprite_lut[__jo_sprite_id] = 0;
     __jo_sprite_mean_color[__jo_sprite_id] = 0;
+#ifdef JO_COMPILE_WITH_3D_FOG_SUPPORT
+    __jo_3d_fog_forget_texture(__jo_sprite_id);
+#endif
     JO_ZERO(__jo_sprite_anchor_x[__jo_sprite_id]);
     JO_ZERO(__jo_sprite_anchor_y[__jo_sprite_id]);
     picture->data = (void *)(JO_VDP1_VRAM + JO_MULT_BY_8(texture->adr));

@@ -927,6 +927,89 @@ void                                jo_3d_set_mesh_polygon_gouraud(jo_3d_mesh * 
  */
 unsigned short                      jo_3d_set_mesh_gouraud(jo_3d_mesh * const mesh, const jo_color * const tables);
 
+#ifdef JO_COMPILE_WITH_3D_FOG_SUPPORT
+/*
+███████╗ ██████╗  ██████╗
+██╔════╝██╔═══██╗██╔════╝
+█████╗  ██║   ██║██║  ███╗
+██╔══╝  ██║   ██║██║   ██║
+██║     ╚██████╔╝╚██████╔╝
+╚═╝      ╚═════╝  ╚═════╝
+
+** Fog of the 3D polygons: each vertex goes toward the color of the fog with its depth (the gouraud shading of the VDP1, 4
+** colors per polygon). A long polygon (the ground) fades along its length, the light of a polygon fades in the fog, and a
+** textured polygon goes toward the fog color from the mean color of its texture: the result is the mix of the two colors,
+** not a color added to the texture. Beyond the end of the fog the polygons can be dropped (the VDP1 doesn't draw them).
+** The polygons of the RGB and 16 colors with a table textures, and of the RGB colors (not the palettes), in the 320 and 352
+** pixels modes (the gouraud shading needs an RGB frame buffer). Not the sprites drawn in 3D (see jo_3d_set_fade_distances())
+** JO_COMPILE_WITH_3D_FOG_MODULE = 1 in the makefile of the game (off: no code of the fog, nothing tested while drawing)
+*/
+
+/** @brief Shape of the fog between its start and its end (see jo_3d_set_fog_curve()) */
+typedef enum
+{
+    JO_3D_FOG_LINEAR = 0,       // As much fog for each unit of distance
+    JO_3D_FOG_SMOOTH,           // Starts and ends softly (no line at the start or at the end)
+    JO_3D_FOG_EXPONENTIAL,      // Thick soon after the start, as a real fog
+    JO_3D_FOG_SQUARED           // Clear long after the start, thick near the end
+}                                   jo_3d_fog_curve;
+
+/** @brief Steps of a curve of the fog (see jo_3d_set_fog_custom_curve()): its values at the start, after each step and at the end */
+# define JO_3D_FOG_CURVE_STEPS              (16)
+# define JO_3D_FOG_CURVE_POINTS             (JO_3D_FOG_CURVE_STEPS + 1)
+/** @brief Fog factor of the color of the fog only (see jo_3d_get_fog_factor()) */
+# define JO_3D_FOG_OPAQUE                   (256)
+/** @brief Polygons in the fog per frame by default (see jo_3d_set_fog()) */
+# define JO_3D_FOG_DEFAULT_POLYGONS         (512)
+
+/** @brief Fog of the 3D polygons
+ *  @param color RGB color of the fog (JO_COLOR_RGB(), JO_COLOR_SATURN_RGB()): the color of the back screen too, often
+ *  (jo_core_init(), or a background of the same color)
+ *  @param start Depth where the fog starts (world units, Q16.16)
+ *  @param end Depth where only the fog is seen (world units, Q16.16, at least 1 unit after start)
+ *  @param max_polygons Polygons in the fog in a frame (both CPUs): each one has a gouraud table in the VDP1 VRAM (8 bytes,
+ *  JO_COMPILE_WITH_DUAL_CPU_SUPPORT: 3 frames of tables, else 2), JO_3D_FOG_DEFAULT_POLYGONS. Beyond, a polygon takes the
+ *  same fog on its 4 vertices, in grey (see jo_3d_get_fog_polygon_count())
+ *  @return false if end < start + 1 unit or out of VDP1 memory (no fog then)
+ *  @remarks The tables are taken in the memory of the sprites the first time (jo_3d_set_fog() again with more polygons
+ *  takes new ones: the old ones are given back if they are the last sprite). The slave CPU takes the fog at jo_3d_slave_begin()
+ *  @remarks The objects with a vertex beyond start are drawn by the C loop (slower than the assembly loop for
+ *  each polygon): a start far enough saves time
+ */
+bool                                jo_3d_set_fog(const jo_color color, const jo_fixed start, const jo_fixed end, const unsigned int max_polygons);
+
+/** @brief Stop the fog (see jo_3d_set_fog()): its gouraud tables stay reserved for the next jo_3d_set_fog() */
+void                                jo_3d_disable_fog(void);
+
+/** @brief Shape of the fog between its start and its end (JO_3D_FOG_LINEAR by default)
+ *  @param curve JO_3D_FOG_LINEAR, JO_3D_FOG_SMOOTH, JO_3D_FOG_EXPONENTIAL or JO_3D_FOG_SQUARED
+ */
+void                                jo_3d_set_fog_curve(const jo_3d_fog_curve curve);
+
+/** @brief Shape of the fog given by its values (see jo_3d_set_fog_curve())
+ *  @param factors JO_3D_FOG_CURVE_POINTS fog factors from the start to the end, each step a 16th of the distance (0: no fog,
+ *  JO_3D_FOG_OPAQUE: the fog color only; a value over JO_3D_FOG_OPAQUE is JO_3D_FOG_OPAQUE)
+ */
+void                                jo_3d_set_fog_custom_curve(const unsigned short factors[JO_3D_FOG_CURVE_POINTS]);
+
+/** @brief Drop the polygons beyond the end of the fog (all their vertices): the VDP1 doesn't draw them (true by default).
+ *  The back of the screen must be of the color of the fog then
+ *  @param enabled true to drop them, false to draw them in the color of the fog
+ */
+void                                jo_3d_set_fog_culling(const bool enabled);
+
+/** @brief Fog factor of a depth (the fog of a sprite, of a screen of the VDP2 at this distance...)
+ *  @param depth Depth (world units, Q16.16)
+ *  @return 0 (no fog) to JO_3D_FOG_OPAQUE (the fog color only), 0 when there is no fog
+ */
+int                                 jo_3d_get_fog_factor(const jo_fixed depth);
+
+/** @brief Polygons that had a gouraud table of the fog in the last frame (both CPUs, see jo_3d_set_fog())
+ *  @return The count: when it reaches the max_polygons of jo_3d_set_fog(), some polygons had a grey fog
+ */
+unsigned int                        jo_3d_get_fog_polygon_count(void);
+#endif /* JO_COMPILE_WITH_3D_FOG_SUPPORT */
+
 /*
  ██████╗ ██████╗ ██╗      ██████╗ ██████╗ ███████╗
 ██╔════╝██╔═══██╗██║     ██╔═══██╗██╔══██╗██╔════╝

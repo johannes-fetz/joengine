@@ -179,6 +179,14 @@ ifeq (1,${JO_COMPILE_WITH_3D_MODULE})
 	SRCS += $(JO_ENGINE_SRC_DIR)/3d.c $(JO_ENGINE_SRC_DIR)/model.c $(JO_ENGINE_SRC_DIR)/light.c $(JO_ENGINE_SRC_DIR)/glow.c $(JO_ENGINE_SRC_DIR)/water.c $(JO_ENGINE_SRC_DIR)/water_objects.c $(JO_ENGINE_SRC_DIR)/sun.c $(JO_ENGINE_SRC_DIR)/transparency.c
 endif
 
+# The fog of the 3D polygons (jo_3d_set_fog(), with the 3D module). Off: no code of the fog in the program, nothing tested
+# while the polygons are drawn
+ifeq (1,${JO_COMPILE_WITH_3D_MODULE})
+ifeq (1,${JO_COMPILE_WITH_3D_FOG_MODULE})
+	CCFLAGS += -DJO_COMPILE_WITH_3D_FOG_SUPPORT
+endif
+endif
+
 # Levels (.JOL files, see Documentation/level_format.md)
 SRCS += $(JO_ENGINE_SRC_DIR)/level.c $(JO_ENGINE_SRC_DIR)/entity.c $(JO_ENGINE_SRC_DIR)/cell.c $(JO_ENGINE_SRC_DIR)/weapon.c $(JO_ENGINE_SRC_DIR)/vehicle.c
 

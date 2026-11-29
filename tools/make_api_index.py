@@ -132,8 +132,40 @@ def conditions_at(text, pos):
     return out
 
 
+def without_cplusplus(text):
+    """The text without the C++ only parts of its #ifdef __cplusplus blocks (extern "C" {, its closing brace: they are not
+    the braces of a struct); the #else part kept (the C declaration)"""
+    out = []
+    depth = 0
+    keep = False
+    for line in text.split('\n'):
+        directive = re.match(r'\s*#\s*(\w+)', line)
+        name = directive.group(1) if directive else ''
+        if depth == 0:
+            if name == 'ifdef' and line.split()[-1] == '__cplusplus':
+                depth = 1
+                keep = False
+                out.append('')
+            else:
+                out.append(line)
+            continue
+        if name in ('if', 'ifdef', 'ifndef'):
+            depth += 1
+        elif name == 'endif':
+            depth -= 1
+            if depth == 0:
+                out.append('')
+                continue
+        elif name == 'else' and depth == 1:
+            keep = True
+            out.append('')
+            continue
+        out.append(line if keep else '')
+    return '\n'.join(out)
+
+
 def index_of(path):
-    text = open(path, encoding='utf-8', errors='replace').read().replace('\r\n', '\n')
+    text = without_cplusplus(open(path, encoding='utf-8', errors='replace').read().replace('\r\n', '\n'))
     m = re.search(r'@file.*?@brief\s+(.*?)(?=\n\s*\*\s*@|\*/)', text, re.S)
     title = clean(re.sub(r'^\s*\*\s?', '', m.group(1), flags=re.M)) if m else ''
     # (the first sentence of the description of the module)
