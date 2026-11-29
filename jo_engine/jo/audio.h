@@ -238,6 +238,26 @@ typedef struct
  */
 void    jo_audio_play_tone(const jo_audio_tone * const tone, const unsigned char channel);
 
+/** @brief A note of a tune of tones (see jo_audio_play_tune()) */
+typedef struct
+{
+    unsigned short      start_ms;           // Its start, from the start of the tune
+    jo_audio_tone       tone;               // A volume of 0: a rest (the note before stops)
+}                       jo_audio_note;
+
+/** @brief Play a short tune of tones made by the SCSP on a channel (the jingle of a pickup, of a coin, of a menu, a
+ *  siren): no sample in the sound RAM
+ *  @param notes The notes, in the order of their start (read while the tune plays: a static or global array)
+ *  @param count Number of notes
+ *  @param channel Channel (0 to JO_SOUND_MAX_CHANNEL - 1)
+ *  @remarks Requires JO_COMPILE_WITH_AUDIO_DRIVER_MODULE = 1 in the makefile
+ *  @remarks Each note stops the one before. jo_core_run() starts them once a frame, before the callbacks: a note
+ *  starts at the first frame at or after its time (by steps of 33 ms at 30 images per second)
+ *  @remarks Another sound or tone played on the channel, or jo_audio_stop_channel(), stops the tune. The tune stops the
+ *  sound playing on the channel
+ */
+void    jo_audio_play_tune(const jo_audio_note * const notes, const unsigned char count, const unsigned char channel);
+
 #endif
 
 /** @brief Play a sound on first available channel

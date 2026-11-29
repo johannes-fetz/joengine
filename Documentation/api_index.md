@@ -241,6 +241,8 @@ In the makefile of the game: JO_COMPILE_WITH_AUDIO_MODULE = 1.
 - `jo_tone_waveform` (JO_COMPILE_WITH_AUDIO_DRIVER_MODULE = 1): Waveform of a tone
 - `jo_audio_tone` (JO_COMPILE_WITH_AUDIO_DRIVER_MODULE = 1): A tone made by the SCSP (no sample: a sine, FM, or the noise generator), see jo_audio_play_tone()
 - `jo_audio_play_tone(const jo_audio_tone * const tone, const unsigned char channel) -> void` (JO_COMPILE_WITH_AUDIO_DRIVER_MODULE = 1): Play a tone made by the SCSP on a channel (FM, glide, tremolo, noise: no sample in the sound RAM)
+- `jo_audio_note` (JO_COMPILE_WITH_AUDIO_DRIVER_MODULE = 1): A note of a tune of tones (see jo_audio_play_tune())
+- `jo_audio_play_tune(const jo_audio_note * const notes, const unsigned char count, const unsigned char channel) -> void` (JO_COMPILE_WITH_AUDIO_DRIVER_MODULE = 1): Play a short tune of tones made by the SCSP on a channel (the jingle of a pickup, of a coin, of a menu, a siren): no sample in the sound RAM
 - `jo_audio_play_sound(jo_sound * const sound) -> void`: Play a sound on first available channel
 - `jo_audio_stop_sound(const jo_sound * const sound) -> void`: Stop a sound
 - `jo_audio_stop_channel(const unsigned char channel) -> void`: Stop the sound played on a channel

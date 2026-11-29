@@ -92,6 +92,8 @@
 #else
 # define JO_AUDIO_PCM_AREA_END              (0x80000)
 #endif
+/** @brief Milliseconds in a second (the times of the notes of the tunes) */
+# define JO_AUDIO_MS_PER_SECOND             (1000)
 /** @brief The room of the sound RAM kept for the sounds copied when they play (not resident: jo_audio_make_resident()) */
 # define JO_AUDIO_COPIED_ROOM               (0x8000)
 /** @brief Sounds are copied in sound RAM by 32 bits words */
@@ -146,6 +148,31 @@ static unsigned int                 __jo_audio_movie_sound_ram = 0;
 static unsigned int                 __jo_audio_movie_resident_start;
 #endif
 static jo_audio_channel             __jo_audio_channels[JO_SOUND_MAX_CHANNEL];
+
+#ifdef JO_COMPILE_WITH_AUDIO_DRIVER_SUPPORT
+/** @brief The tunes (see jo_audio_play_tune()): one per channel, __jo_audio_tunes_playing of them on */
+typedef struct
+{
+    const jo_audio_note             *notes;
+    unsigned int                    start_vblank;
+    unsigned char                   count;
+    unsigned char                   next;
+    bool                            on;
+}                                   jo_audio_tune;
+
+static jo_audio_tune                __jo_audio_tunes[JO_SOUND_MAX_CHANNEL];
+static unsigned int                 __jo_audio_tunes_playing = 0;
+extern void                         (*__jo_core_tunes_update)(void);
+
+static  __jo_force_inline void      jo_audio_tune_off(const unsigned int channel)
+{
+    if (!__jo_audio_tunes[channel].on)
+        return;
+    __jo_audio_tunes[channel].on = false;
+    if (--__jo_audio_tunes_playing == 0)
+        __jo_core_tunes_update = JO_NULL;
+}
+#endif
 /** @brief The direct level and pan of the slots 0 and 1 (their mixer register also sends the outputs of the DSP: the
  *  reverberation, see __jo_audio_effect_mix) */
 static unsigned short               __jo_audio_direct_mix[2];
@@ -804,6 +831,9 @@ static void                         jo_audio_channel_on(const unsigned int chann
 
     if (sound->data_length == 0 || (sound->data == JO_NULL && sound->resident == 0))
         return;
+#ifdef JO_COMPILE_WITH_AUDIO_DRIVER_SUPPORT
+    jo_audio_tune_off(channel);
+#endif
     slot = jo_audio_channel_slot(channel);
     bits8 = (sound->mode & JoSoundMono8Bit) == JoSoundMono8Bit;
     stereo = (sound->mode & JoSoundStereo16Bit) == JoSoundStereo16Bit;
@@ -1144,7 +1174,8 @@ static unsigned int                 jo_audio_attenuation(unsigned int amplitude)
     return (JO_MIN(255, steps));
 }
 
-void                                jo_audio_play_tone(const jo_audio_tone * const tone, const unsigned char channel)
+/** @brief Play a tone on a channel (see jo_audio_play_tone()): the tune of the channel goes on */
+static void                         jo_audio_tone_on(const jo_audio_tone * const tone, const unsigned char channel)
 {
     unsigned short                  regs[JO_AUDIO_SLOT_REGISTERS];
     unsigned short                  cmd[4];
@@ -1230,6 +1261,71 @@ void                                jo_audio_play_tone(const jo_audio_tone * con
     JO_ZERO(__jo_audio_channels[channel].size);
     __jo_audio_channels[channel].end_vblank = __jo_core_vblank_count +
                                               (tone->decay_ms ? (tone->decay_ms * 8 / 5 * jo_core_get_refresh_rate()) / 1000 + 1 : JO_AUDIO_LOOP_VBLANKS);
+}
+
+/** @brief Start the notes of a tune whose time has come (the time compared in ms x refresh rate: no division) */
+static void                         jo_audio_tune_step(const unsigned int channel)
+{
+    jo_audio_tune                   *t;
+    const jo_audio_note             *note;
+    unsigned int                    elapsed;
+
+    t = &__jo_audio_tunes[channel];
+    elapsed = (__jo_core_vblank_count - t->start_vblank) * JO_AUDIO_MS_PER_SECOND;
+    while (t->next < t->count)
+    {
+        note = &t->notes[t->next];
+        if (elapsed < (unsigned int)note->start_ms * jo_core_get_refresh_rate())
+            return;
+        ++t->next;
+        if (jo_audio_channel_status(channel))
+            jo_audio_channel_off(channel);
+        if (note->tone.volume != 0)
+            jo_audio_tone_on(&note->tone, (unsigned char)channel);
+    }
+    jo_audio_tune_off(channel);
+}
+
+static void                         jo_audio_tunes_update(void)
+{
+    unsigned int                    c;
+
+    for (JO_ZERO(c); c < JO_SOUND_MAX_CHANNEL; ++c)
+        if (__jo_audio_tunes[c].on)
+            jo_audio_tune_step(c);
+}
+
+void                                jo_audio_play_tone(const jo_audio_tone * const tone, const unsigned char channel)
+{
+    if (channel < JO_SOUND_MAX_CHANNEL)
+        jo_audio_tune_off(channel);
+    jo_audio_tone_on(tone, channel);
+}
+
+void                                jo_audio_play_tune(const jo_audio_note * const notes, const unsigned char count,
+                                                       const unsigned char channel)
+{
+    jo_audio_tune                   *t;
+
+#ifdef JO_DEBUG
+    if (notes == JO_NULL || channel >= JO_SOUND_MAX_CHANNEL)
+    {
+        jo_core_error("Invalid tune or channel (%d)", channel);
+        return;
+    }
+#endif
+    if (channel >= JO_SOUND_MAX_CHANNEL || count == 0)
+        return;
+    t = &__jo_audio_tunes[channel];
+    t->notes = notes;
+    t->count = count;
+    JO_ZERO(t->next);
+    t->start_vblank = __jo_core_vblank_count;
+    if (!t->on)
+        ++__jo_audio_tunes_playing;
+    t->on = true;
+    __jo_core_tunes_update = jo_audio_tunes_update;
+    jo_audio_tune_step(channel);
 }
 
 #endif
@@ -1441,7 +1537,12 @@ void	            jo_audio_stop_channel(const unsigned char channel)
         return;
     }
 #endif
-    if (channel >= JO_SOUND_MAX_CHANNEL || !jo_audio_channel_status(channel))
+    if (channel >= JO_SOUND_MAX_CHANNEL)
+        return ;
+#ifdef JO_COMPILE_WITH_AUDIO_DRIVER_SUPPORT
+    jo_audio_tune_off(channel);
+#endif
+    if (!jo_audio_channel_status(channel))
         return ;
     jo_audio_channel_off(channel);
 }

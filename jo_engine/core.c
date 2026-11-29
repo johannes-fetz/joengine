@@ -154,6 +154,8 @@ void                                        __jo_3d_set_screen_mode(void);
 /** @brief The music streamed from the CD (see jo_audio_play_music()): its samples at each VBLANK, its reads at each frame */
 void                                        (*__jo_core_music_vblank)(void) = JO_NULL;
 void                                        (*__jo_core_music_update)(void) = JO_NULL;
+/** @brief The tunes of tones (see jo_audio_play_tune()): their next notes at each frame */
+void                                        (*__jo_core_tunes_update)(void) = JO_NULL;
 static jo_event_callback                   __jo_cd_tray_open_callback = JO_NULL;
 
 /** @brief CD block: HIRQ register and its "disc changed" flag (set when the tray opens), CR1 (drive status in its high byte) */
@@ -1590,6 +1592,8 @@ void			        jo_core_run(void)
         jo_core_check_null_access();
         jo_core_check_held_error();
 #endif
+        if (__jo_core_tunes_update != JO_NULL)
+            __jo_core_tunes_update();
 #ifdef JO_COMPILE_WITH_FS_SUPPORT
         if (__jo_core_music_update != JO_NULL)
             __jo_core_music_update();
