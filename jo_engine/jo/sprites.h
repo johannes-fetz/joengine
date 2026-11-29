@@ -61,6 +61,11 @@ extern jo_picture_definition   __jo_sprite_pic[JO_MAX_SPRITE];
  *  @warning MC Hammer: don't touch this
  */
 extern unsigned short           __jo_sprite_lut[JO_MAX_SPRITE];
+/** @brief (internal engine usage) The anchor of each sprite (see jo_sprite_set_anchor()): pixels from its top left
+ *  corner
+ */
+extern short                    __jo_sprite_anchor_x[JO_MAX_SPRITE];
+extern short                    __jo_sprite_anchor_y[JO_MAX_SPRITE];
 /** @brief (internal engine usage)
  *  @warning MC Hammer: don't touch this
  */
@@ -653,6 +658,104 @@ void        jo_sprite_draw_rotated_fixed(const int sprite_id, const jo_fixed x, 
 void        jo_sprite_draw_segment_fixed(const int sprite_id, const jo_fixed x0, const jo_fixed y0, const jo_fixed x1,
                                          const jo_fixed y1, const jo_fixed half_width, const jo_fixed z,
                                          const bool centered_style_coordinates);
+
+/*
+** Anchored sprites: each sprite has an anchor, the pixel of its texture drawn at the position given to the anchored
+** draws (the feet of a character, the hub of a wheel, the hand that holds a weapon, the center of an explosion). The
+** frames of an animation cut to their pixels (each its own size) stay in place: each one has the anchor of the same
+** point. The sprite packs give their anchors to their sprites (jo_sprite_add_pack())
+*/
+
+/** @brief Set the anchor of a sprite
+ *  @param sprite_id Sprite Id
+ *  @param x Horizontal position of the anchor, from the left of the texture (pixels, may be outside of it)
+ *  @param y Vertical position of the anchor, from the top of the texture (pixels, may be outside of it)
+ *  @remarks A new sprite has its anchor at (0, 0): its top left corner
+ */
+static  __jo_force_inline void          jo_sprite_set_anchor(const int sprite_id, const int x, const int y)
+{
+    __jo_sprite_anchor_x[sprite_id] = (short)x;
+    __jo_sprite_anchor_y[sprite_id] = (short)y;
+}
+
+/** @brief Get the horizontal position of the anchor of a sprite (see jo_sprite_set_anchor())
+ *  @param sprite_id Sprite Id
+ *  @return Pixels from the left of the texture
+ */
+static  __jo_force_inline int           jo_sprite_get_anchor_x(const int sprite_id)
+{
+    return (__jo_sprite_anchor_x[sprite_id]);
+}
+
+/** @brief Get the vertical position of the anchor of a sprite (see jo_sprite_set_anchor()): how far its top is above
+ *  the anchor (the height of a character above its feet)
+ *  @param sprite_id Sprite Id
+ *  @return Pixels from the top of the texture
+ */
+static  __jo_force_inline int           jo_sprite_get_anchor_y(const int sprite_id)
+{
+    return (__jo_sprite_anchor_y[sprite_id]);
+}
+
+/** @brief Display a sprite with its anchor at a position (see jo_sprite_set_anchor())
+ *  @param sprite_id Sprite Id
+ *  @param x Horizontal position of the anchor (pixels)
+ *  @param y Vertical position of the anchor (pixels)
+ *  @param z Z index (depth)
+ *  @param flip true: flipped horizontally around the anchor (a character turned to the left: the anchor pixel stays at
+ *  the position)
+ *  @param centered_style_coordinates true: (0, 0) is the center of the screen, false: the top left of the screen
+ *  @remarks The flip is the one given here, whatever jo_sprite_enable_horizontal_flip() (kept for the next draws). The
+ *  other effects of the sprites apply (the state set before the call)
+ */
+void        jo_sprite_draw_anchored(const int sprite_id, const int x, const int y, const int z, const bool flip,
+                                    const bool centered_style_coordinates);
+
+/** @brief Display a sprite scaled around its anchor (see jo_sprite_set_anchor()): a shadow that shrinks, an explosion that
+ *  grows, a parachute that opens, a door that turns (a horizontal scale only)
+ *  @param sprite_id Sprite Id
+ *  @param x Horizontal position of the anchor (pixels, Q16.16)
+ *  @param y Vertical position of the anchor (pixels, Q16.16)
+ *  @param z Z index (depth, Q16.16)
+ *  @param scale_x Horizontal scale (JO_FIXED_1: the size of the texture)
+ *  @param scale_y Vertical scale (JO_FIXED_1: the size of the texture)
+ *  @param flip true: flipped horizontally around the anchor
+ *  @param centered_style_coordinates true: (0, 0) is the center of the screen, false: the top left of the screen
+ *  @remarks Drawn on 4 points (jo_sprite_draw_4p_fixed()): the effects of the sprites apply
+ */
+void        jo_sprite_draw_anchored_scaled_fixed(const int sprite_id, const jo_fixed x, const jo_fixed y, const jo_fixed z,
+                                                 const jo_fixed scale_x, const jo_fixed scale_y, const bool flip,
+                                                 const bool centered_style_coordinates);
+
+/** @brief Display a sprite turned around a point of its texture (any angle: the 4 corners are computed, the sprite is
+ *  distorted by the VDP1)
+ *  @param sprite_id Sprite Id
+ *  @param x Horizontal position of the point (pixels, Q16.16)
+ *  @param y Vertical position of the point (pixels, Q16.16)
+ *  @param z Z index (depth, Q16.16)
+ *  @param pivot_x Horizontal position of the point in the texture, from its left (pixels, Q16.16: its center is half
+ *  its width)
+ *  @param pivot_y Vertical position of the point in the texture, from its top (pixels, Q16.16)
+ *  @param angle Angle (jo_angle: 65536 per turn, clockwise on the screen)
+ *  @param centered_style_coordinates true: (0, 0) is the center of the screen, false: the top left of the screen
+ *  @remarks Turned around its center: see also jo_sprite_draw_rotated_fixed() (degrees, any size). Around its anchor:
+ *  jo_sprite_draw_anchored_turned_fixed()
+ */
+void        jo_sprite_draw_turned_fixed(const int sprite_id, const jo_fixed x, const jo_fixed y, const jo_fixed z,
+                                        const jo_fixed pivot_x, const jo_fixed pivot_y, const jo_angle angle,
+                                        const bool centered_style_coordinates);
+
+/** @brief Display a sprite turned around its anchor (see jo_sprite_set_anchor()): a blade around its hub, an arm around
+ *  its shoulder, a hanging load around its hook
+ *  @param sprite_id Sprite Id
+ *  @param x Horizontal position of the anchor (pixels, Q16.16)
+ *  @param y Vertical position of the anchor (pixels, Q16.16)
+ *  @param z Z index (depth, Q16.16)
+ *  @param angle Angle (jo_angle: 65536 per turn, clockwise on the screen)
+ *  @param centered_style_coordinates true: (0, 0) is the center of the screen, false: the top left of the screen
+ */
+void        jo_sprite_draw_anchored_turned_fixed(const int sprite_id, const jo_fixed x, const jo_fixed y, const jo_fixed z,
+                                                 const jo_angle angle, const bool centered_style_coordinates);
 
 /*
 ** Colored shapes: VDP1 polygons of one color, drawn like the sprites (no texture, no sprite to add)

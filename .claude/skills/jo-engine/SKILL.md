@@ -66,7 +66,7 @@ Details and the costs: `references/performance.md`.
 | Lists | `jo_list_init()`, `jo_list_add()`, `jo_list_remove()`, `jo_list_foreach()` |
 | Loop, errors | `jo_core_init()`, `jo_core_add_callback()`, `jo_core_run()`, `jo_core_error()` (with `JO_DEBUG`), `jo_core_get_vblank_count()` (a time without a timer) |
 | Input | `jo_is_pad1_key_pressed()`, `jo_is_pad1_key_down()`, `input.h` for the other ports and devices |
-| 2D | `jo_sprite_add_tga()`, `jo_sprite_draw3D()`, `jo_sprite_draw3D_and_rotate()`, `jo_hitbox_detection()`, `map.h`, `sprite_animator.h`, `physics.h` (a platform game, in `jo_fixed`) |
+| 2D | `jo_sprite_add_tga()`, `jo_sprite_draw3D()`, `jo_sprite_draw3D_and_rotate()`, the sprite packs (`jo_sprite_add_pack()`: 16 colors sprites with their anchors, `jo_sprite_draw_anchored()`, `jo_sprite_draw_anchored_turned_fixed()`, `jo_sprite_draw_anchored_scaled_fixed()`), `jo_hitbox_detection()`, `map.h`, `sprite_animator.h`, `physics.h` (a platform game, in `jo_fixed`) |
 | Colors of sprites | `jo_sprite_set_lut()` (a palette swap: the same pixels in other colors), `jo_sprite_add_4bits_image()` and `jo_sprite_set_palette_4bits()` (16 colors sprites in sub-palettes of the color RAM), `jo_sprite_set_palette_code()` |
 | Backgrounds | `vdp2.h`, `background.h`, `palette.h`, `tga.h`; `jo_effect_tint()` (the light of a place), `jo_vdp2_blend_sprites_of_priority()` (sprites mixed by the VDP2) |
 | 3D | `jo_3d_load_model()`, `jo_3d_model_draw()`, `jo_3d_camera_*()`, `jo_3d_push_matrix()`, `jo_3d_translate_matrix_fixed()`, `jo_3d_rotate_matrix()`, `jo_3d_set_depth_bias()` |

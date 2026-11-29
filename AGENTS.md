@@ -23,7 +23,7 @@ engine. For Claude Code, the skill `.claude/skills/jo-engine` has the details.
   | Lists | `jo_list_init()`, `jo_list_add()`, `jo_list_foreach()`... |
   | Main loop | `jo_core_init()`, `jo_core_add_callback()`, `jo_core_run()`; errors: `jo_core_error()` (`JO_DEBUG`) |
   | Pad | `jo_is_pad1_key_pressed()`, `jo_is_pad1_key_down()` |
-  | Sprites, 2D | `jo_sprite_add_tga()`, `jo_sprite_draw3D()`; collisions: `jo_hitbox_detection()`; a platform game: `physics.h` |
+  | Sprites, 2D | `jo_sprite_add_tga()`, `jo_sprite_draw3D()`; a game's 16 colors sprites with their anchors: `jo_sprite_add_pack()`, `jo_sprite_draw_anchored()`; collisions: `jo_hitbox_detection()`; a platform game: `physics.h` |
   | Backgrounds | the VDP2 planes and bitmaps (`vdp2.h`), not big sprites |
   | 3D | `jo_3d_load_model()` (`.JOM`), `jo_3d_model_draw()`, the camera (`jo_3d_camera_*`), the matrices (`jo_3d_push_matrix()`...) |
   | Files | `jo_fs_read_file()` (reads the files compressed by `jo_lz.py` as they are) |
@@ -34,7 +34,9 @@ engine. For Claude Code, the skill `.claude/skills/jo-engine` has the details.
 - **The assets go through the tools of the engine**, never a file format written by hand:
   `Compiler/COMMON/jo_model.py` (OBJ + MTL → `.JOM` models, `--check-sort` for the glitches),
   `Compiler/COMMON/jo_mesh.py` (models built by a Python program), `Compiler/COMMON/jo_level` (levels `.JOL`),
-  `Compiler/COMMON/jo_lz.py` (compression). The formats: `Documentation/model_format.md`, `Documentation/level_format.md`.
+  `Compiler/COMMON/jo_sprite_pack.py` (16 colors sprites with their anchors `.SPR`, from images or a Python program),
+  `Compiler/COMMON/jo_lz.py` (compression). The formats: `Documentation/model_format.md`, `Documentation/level_format.md`,
+  `Documentation/sprite_pack_format.md`.
 - A feature that the engine doesn't have yet but that any game could use belongs in the engine (`jo_engine/`), with its
   documentation in the header, not copied in each game.
 

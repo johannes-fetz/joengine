@@ -32,6 +32,15 @@ a generated file by hand, never write a file format of the engine by hand: the t
 - Sprites and backgrounds: TGA (`jo_sprite_add_tga()`, `tga.h`): 8 bits with a palette (the palette set first, see
   `tga.h`), 24 or 32 bits (converted to the 16 bits colors of the Saturn), raw or RLE. The width of a sprite is a
   multiple of 8.
+- The sprites of a game (characters, vehicles, effects, the HUD): sprite packs (`.SPR`), all the 16 colors textures in
+  one file, each with its color table and its anchor (the pixel drawn at the position: the feet, a hub, a hand).
+  `python3 Compiler/COMMON/jo_sprite_pack.py build cd/HERO.SPR a.png@X,Y b.png ... --compress` (from images, the colors
+  reduced to 14), or `jo_sprite_pack.Texture` and `write_pack()` from a generator in Python; `info` prints a pack.
+  The game: `jo_sprite_add_pack()` (RGB tables), `_palette()` and `_bank()` (colors of the color RAM, the palette file
+  read by `jo_palette_load()`), `jo_sprite_replace_pack()`, `jo_sprite_add_pack_from_memory()`; the draws
+  `jo_sprite_draw_anchored()` (flipped around the anchor), `_scaled_fixed()`, `_turned_fixed()`. Crop each frame to its
+  pixels: the anchor keeps it in place. The format: `Documentation/sprite_pack_format.md`, the sample
+  `Samples/demo - sprite pack`.
 - 16 colors for the textures of the 3D when possible (half the VRAM of 8 bits, a quarter of 16 bits): `jo_lut 1` in the
   MTL, or `jo_mesh.Texture`.
 - Big backgrounds go to the VDP2 (`vdp2.h`, `background.h`), with their palette (`palette.h`).

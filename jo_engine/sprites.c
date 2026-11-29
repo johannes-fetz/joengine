@@ -71,6 +71,9 @@ unsigned short          __jo_sprite_lut[JO_MAX_SPRITE];
 /* Mean color of the pixels of a texture with smaller copies (set by jo_3d_set_texture_mipmaps() in 3d.c), 0: unknown. A
    polygon with the texture seen as a thin line is drawn with it (see jo_3d_emit_sliver()) */
 unsigned short          __jo_sprite_mean_color[JO_MAX_SPRITE];
+/* The anchor of each sprite (see jo_sprite_set_anchor()) */
+short                   __jo_sprite_anchor_x[JO_MAX_SPRITE];
+short                   __jo_sprite_anchor_y[JO_MAX_SPRITE];
 /* Gouraud tables of jo_set_gouraud_shading_colors() (see JO_SPRITE_GOURAUD_OFFSET in internal/sprites.h) */
 int                     __jo_gouraud_shading_runtime_index = -1;
 int                     __jo_gouraud_shading_set = 0;
@@ -293,6 +296,8 @@ static int                  __internal_jo_sprite_add_prefix(void * const data, c
     __jo_sprite_end_codes[__jo_sprite_id] = false;
     __jo_sprite_lut[__jo_sprite_id] = 0;
     __jo_sprite_mean_color[__jo_sprite_id] = 0;
+    JO_ZERO(__jo_sprite_anchor_x[__jo_sprite_id]);
+    JO_ZERO(__jo_sprite_anchor_y[__jo_sprite_id]);
     picture->data = (void *)(JO_VDP1_VRAM + JO_MULT_BY_8(texture->adr));
 
     if (data != JO_NULL)
@@ -642,6 +647,98 @@ void                    jo_sprite_draw_segment_fixed(const int sprite_id, const 
 }
 
 /** @brief Fill the attribute of a sprite with the current sprite attributes (see __jo_sprite_attributes_of_state()) */
+void                    jo_sprite_draw_turned_fixed(const int sprite_id, const jo_fixed x, const jo_fixed y, const jo_fixed z,
+                                                    const jo_fixed pivot_x, const jo_fixed pivot_y, const jo_angle angle,
+                                                    const bool centered_style_coordinates)
+{
+    jo_pos2D_fixed      p[4];
+    jo_fixed            s;
+    jo_fixed            c;
+    jo_fixed            right;
+    jo_fixed            bottom;
+
+    if (sprite_id < 0)
+        return;
+    jo_sincos_angle(angle, &s, &c);
+    right = jo_int2fixed(jo_sprite_get_width(sprite_id)) - pivot_x;
+    bottom = jo_int2fixed(jo_sprite_get_height(sprite_id)) - pivot_y;
+    // Corners (-pivot_x, -pivot_y), (right, -pivot_y), (right, bottom), (-pivot_x, bottom) turned: (u cos - v sin, u sin + v cos)
+    p[0].x = x + jo_fixed_mult(-pivot_x, c) - jo_fixed_mult(-pivot_y, s);
+    p[0].y = y + jo_fixed_mult(-pivot_x, s) + jo_fixed_mult(-pivot_y, c);
+    p[1].x = x + jo_fixed_mult(right, c) - jo_fixed_mult(-pivot_y, s);
+    p[1].y = y + jo_fixed_mult(right, s) + jo_fixed_mult(-pivot_y, c);
+    p[2].x = x + jo_fixed_mult(right, c) - jo_fixed_mult(bottom, s);
+    p[2].y = y + jo_fixed_mult(right, s) + jo_fixed_mult(bottom, c);
+    p[3].x = x + jo_fixed_mult(-pivot_x, c) - jo_fixed_mult(bottom, s);
+    p[3].y = y + jo_fixed_mult(-pivot_x, s) + jo_fixed_mult(bottom, c);
+    jo_sprite_draw_4p_fixed(sprite_id, p, z, centered_style_coordinates);
+}
+
+void                    jo_sprite_draw_anchored_turned_fixed(const int sprite_id, const jo_fixed x, const jo_fixed y,
+                                                             const jo_fixed z, const jo_angle angle,
+                                                             const bool centered_style_coordinates)
+{
+    if (sprite_id < 0)
+        return;
+    jo_sprite_draw_turned_fixed(sprite_id, x, y, z, jo_int2fixed(__jo_sprite_anchor_x[sprite_id]),
+                                jo_int2fixed(__jo_sprite_anchor_y[sprite_id]), angle, centered_style_coordinates);
+}
+
+void                    jo_sprite_draw_anchored(const int sprite_id, const int x, const int y, const int z, const bool flip,
+                                                const bool centered_style_coordinates)
+{
+    unsigned short      direction;
+    int                 left;
+    int                 top;
+
+    if (sprite_id < 0)
+        return;
+    left = x - (flip ? jo_sprite_get_width(sprite_id) - 1 - __jo_sprite_anchor_x[sprite_id] : __jo_sprite_anchor_x[sprite_id]);
+    top = y - __jo_sprite_anchor_y[sprite_id];
+    if (centered_style_coordinates)
+    {
+        left += __jo_screen.width_2;
+        top += __jo_screen.height_2;
+    }
+    direction = __jo_sprite_attributes.direction;
+    if (flip)
+        JO_ADD_FLAG(__jo_sprite_attributes.direction, JO_VDP1_H_FLIP);
+    else
+        JO_REMOVE_FLAG(__jo_sprite_attributes.direction, JO_VDP1_H_FLIP);
+    __jo_vdp1_draw_sprite3D2(sprite_id, left, top, z);
+    __jo_sprite_attributes.direction = direction;
+}
+
+void                    jo_sprite_draw_anchored_scaled_fixed(const int sprite_id, const jo_fixed x, const jo_fixed y,
+                                                             const jo_fixed z, const jo_fixed scale_x, const jo_fixed scale_y,
+                                                             const bool flip, const bool centered_style_coordinates)
+{
+    jo_pos2D_fixed      p[4];
+    jo_fixed            left;
+    jo_fixed            right;
+    jo_fixed            top;
+    jo_fixed            bottom;
+    int                 anchor;
+
+    if (sprite_id < 0)
+        return;
+    anchor = flip ? jo_sprite_get_width(sprite_id) - 1 - __jo_sprite_anchor_x[sprite_id] : __jo_sprite_anchor_x[sprite_id];
+    left = x - jo_fixed_mult(jo_int2fixed(anchor), scale_x);
+    right = left + jo_fixed_mult(jo_int2fixed(jo_sprite_get_width(sprite_id)), scale_x);
+    top = y - jo_fixed_mult(jo_int2fixed(__jo_sprite_anchor_y[sprite_id]), scale_y);
+    bottom = top + jo_fixed_mult(jo_int2fixed(jo_sprite_get_height(sprite_id)), scale_y);
+    // (flipped: the left corners on the right, the texture read from its right edge)
+    p[0].x = flip ? right : left;
+    p[1].x = flip ? left : right;
+    p[2].x = p[1].x;
+    p[3].x = p[0].x;
+    p[0].y = top;
+    p[1].y = top;
+    p[2].y = bottom;
+    p[3].y = bottom;
+    jo_sprite_draw_4p_fixed(sprite_id, p, z, centered_style_coordinates);
+}
+
 static  __jo_force_inline void __jo_set_sprite_attributes(jo_vdp1_sprite_attribute *attr, const int sprite_id)
 {
     __jo_sprite_attributes_of_state(attr, sprite_id, &__jo_sprite_attributes);

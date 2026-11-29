@@ -2071,6 +2071,11 @@ void            jo_fs_set_read_sector_count(const int count)
     __jo_fs_read_buffer_size = count * JO_SECTOR_SIZE;
 }
 
+int             jo_fs_get_read_sector_count(void)
+{
+    return ((int)((unsigned int)__jo_fs_read_buffer_size / JO_SECTOR_SIZE));
+}
+
 #endif /* !JO_COMPILE_WITH_FS_SUPPORT */
 
 /*

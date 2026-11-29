@@ -430,5 +430,238 @@ int							jo_sprite_add_image_pack(const char * const sub_dir, const char * cons
 #endif /* !JO_COMPILE_WITH_FS_SUPPORT */
 
 /*
+** Sprite packs (see Documentation/sprite_pack_format.md)
+*/
+
+/** @brief "JSP1", the count of textures; each texture: width, height, anchor x and y, 16 colors, the pixels (2 per byte) */
+#define JO_SPRITE_PACK_MAGIC                "JSP1"
+#define JO_SPRITE_PACK_MAGIC_SIZE           (4)
+#define JO_SPRITE_PACK_COUNT_SIZE           (2)
+#define JO_SPRITE_PACK_HEADER_WORDS         (4)
+#define JO_SPRITE_PACK_COLORS               (16)
+#define JO_SPRITE_PACK_PIXELS_PER_BYTE      (2)
+#define JO_SPRITE_PACK_ENTRY_BYTES          ((JO_SPRITE_PACK_HEADER_WORDS + JO_SPRITE_PACK_COLORS) * sizeof(unsigned short))
+/** @brief The sectors read at once from a pack (its textures one after the other: few calls of the CD) */
+#define JO_SPRITE_PACK_READ_SECTORS         (16)
+
+/** @brief A pack read from a file or from the memory */
+typedef struct
+{
+#ifdef JO_COMPILE_WITH_FS_SUPPORT
+    jo_file                                 *file;
+#endif
+    const unsigned char                     *data;
+    int                                     left;
+}                                           jo_sprite_pack_reader;
+
+static bool                                 jo_sprite_pack_read(jo_sprite_pack_reader * const r, void * const dst, const unsigned int n)
+{
+#ifdef JO_COMPILE_WITH_FS_SUPPORT
+    if (r->file != JO_NULL)
+        return (jo_fs_read_exact(r->file, dst, n));
+#endif
+    if ((int)n > r->left)
+        return (false);
+    jo_memcpy(dst, r->data, n);
+    r->data += n;
+    r->left -= (int)n;
+    return (true);
+}
+
+static  __jo_force_inline unsigned short    jo_sprite_pack_word(const unsigned char * const p, const int index)
+{
+    return ((unsigned short)((p[2 * index] << 8) | p[2 * index + 1]));
+}
+
+/** @brief The pixels and the colors of a 16 colors texture put in the place of the ones of a sprite of the same size
+ *  @return false if its size is not the same or the sprite has no table */
+static bool                                 jo_sprite_pack_replace(const int sprite_id, unsigned char * const pixels, const int width,
+                                                                   const int height, const jo_color * const lut)
+{
+    jo_img_4bits                            img;
+    jo_color                                *colors;
+    int                                     c;
+
+    if (sprite_id > jo_get_last_sprite_id())
+        return (false);
+    colors = jo_sprite_get_lut(sprite_id);
+    if (jo_sprite_get_width(sprite_id) != width || jo_sprite_get_height(sprite_id) != height || colors == JO_NULL)
+        return (false);
+    img.width = (unsigned short)width;
+    img.height = (unsigned short)height;
+    img.data = pixels;
+    jo_sprite_replace_4bits_image(&img, sprite_id);
+    for (JO_ZERO(c); c < JO_SPRITE_PACK_COLORS; ++c)
+        colors[c] = lut[c];
+    return (true);
+}
+
+/** @brief Read the textures of a pack
+ *  @param r The pack
+ *  @param palette_code -1: RGB tables; else added to the palette indexes of the tables (see jo_sprite_add_pack_palette())
+ *  @param color_codes JO_NULL: each texture with its table; else color bank mode (see jo_sprite_add_pack_bank())
+ *  @param max_count Size of color_codes
+ *  @param replace -1: the textures added; else the sprite Id of the first sprite replaced (see jo_sprite_replace_pack())
+ *  @return Sprite Id of the first texture, -1 if failed
+ */
+static int                                  jo_sprite_pack_load(jo_sprite_pack_reader * const r, const int palette_code,
+                                                                unsigned short * const color_codes, const int max_count,
+                                                                const int replace)
+{
+    jo_img_4bits                            img;
+    unsigned char                           head[JO_SPRITE_PACK_ENTRY_BYTES];
+    unsigned char                           *pixels;
+    unsigned int                            capacity;
+    unsigned int                            bytes;
+    jo_color                                lut[JO_SPRITE_PACK_COLORS];
+    bool                                    ok;
+    int                                     first;
+    int                                     count;
+    int                                     width;
+    int                                     height;
+    int                                     id;
+    int                                     i;
+    int                                     c;
+
+    if (!jo_sprite_pack_read(r, head, JO_SPRITE_PACK_MAGIC_SIZE + JO_SPRITE_PACK_COUNT_SIZE))
+        return (-1);
+    if (jo_memcmp(head, JO_SPRITE_PACK_MAGIC, JO_SPRITE_PACK_MAGIC_SIZE) != 0)
+    {
+#ifdef JO_DEBUG
+        jo_core_error("Not a sprite pack (JSP1)");
+#endif
+        return (-1);
+    }
+    count = jo_sprite_pack_word(head + JO_SPRITE_PACK_MAGIC_SIZE, 0);
+    if (color_codes != JO_NULL && count > max_count)
+        return (-1);
+    pixels = JO_NULL;
+    JO_ZERO(capacity);
+    first = -1;
+    ok = count > 0;
+    for (JO_ZERO(i); ok && i < count; ++i)
+    {
+        ok = false;
+        if (!jo_sprite_pack_read(r, head, JO_SPRITE_PACK_ENTRY_BYTES))
+            break;
+        width = jo_sprite_pack_word(head, 0);
+        height = jo_sprite_pack_word(head, 1);
+        bytes = (unsigned int)(width * height / JO_SPRITE_PACK_PIXELS_PER_BYTE);
+        // (the buffer of the biggest texture so far: one allocation for most of the pack)
+        if (bytes > capacity)
+        {
+            if (pixels != JO_NULL)
+                jo_free(pixels);
+            pixels = (unsigned char *)jo_malloc(bytes);
+            capacity = bytes;
+        }
+        if (pixels == JO_NULL || !jo_sprite_pack_read(r, pixels, bytes))
+            break;
+        if (color_codes != JO_NULL)
+        {
+            color_codes[i] = (unsigned short)(palette_code + JO_MULT_BY_16(jo_sprite_pack_word(head, JO_SPRITE_PACK_HEADER_WORDS)));
+            img.width = (unsigned short)width;
+            img.height = (unsigned short)height;
+            img.data = pixels;
+            id = jo_sprite_add_4bits_image(&img);
+        }
+        else
+        {
+            for (JO_ZERO(c); c < JO_SPRITE_PACK_COLORS; ++c)
+            {
+                lut[c] = jo_sprite_pack_word(head, JO_SPRITE_PACK_HEADER_WORDS + c);
+                if (palette_code >= 0 && lut[c] != 0)
+                    lut[c] = (jo_color)(palette_code + lut[c]);
+            }
+            if (replace >= 0)
+                id = jo_sprite_pack_replace(replace + i, pixels, width, height, lut) ? replace + i : -1;
+            else
+                id = jo_sprite_add_4bits_lut(pixels, (unsigned short)width, (unsigned short)height, lut);
+        }
+        if (id < 0)
+            break;
+        jo_sprite_set_anchor(id, (short)jo_sprite_pack_word(head, 2), (short)jo_sprite_pack_word(head, 3));
+        if (i == 0)
+            first = id;
+        ok = true;
+    }
+    if (pixels != JO_NULL)
+        jo_free(pixels);
+    if (ok)
+        return (first);
+    // (the sprites added by the call freed: the next ones are added in their place)
+    if (replace < 0 && first >= 0)
+        jo_sprite_free_from(first);
+    return (-1);
+}
+
+int                                         jo_sprite_add_pack_from_memory(const void * const data, const int length)
+{
+    jo_sprite_pack_reader                   r;
+
+    if (data == JO_NULL)
+        return (-1);
+#ifdef JO_COMPILE_WITH_FS_SUPPORT
+    r.file = JO_NULL;
+#endif
+    r.data = (const unsigned char *)data;
+    r.left = length;
+    return (jo_sprite_pack_load(&r, -1, JO_NULL, 0, -1));
+}
+
+#ifdef JO_COMPILE_WITH_FS_SUPPORT
+
+static int                                  jo_sprite_pack_load_file(const char * const filename, const int palette_code,
+                                                                     unsigned short * const color_codes, const int max_count,
+                                                                     const int replace)
+{
+    jo_sprite_pack_reader                   r;
+    jo_file                                 file;
+    bool                                    opened;
+    int                                     sectors;
+    int                                     first;
+
+    sectors = jo_fs_get_read_sector_count();
+    jo_fs_set_read_sector_count(JO_SPRITE_PACK_READ_SECTORS);
+    opened = jo_fs_open(&file, filename);
+    jo_fs_set_read_sector_count(sectors);
+    if (!opened)
+        return (-1);
+    r.file = &file;
+    r.data = JO_NULL;
+    JO_ZERO(r.left);
+    first = jo_sprite_pack_load(&r, palette_code, color_codes, max_count, replace);
+    jo_fs_close(&file);
+    return (first);
+}
+
+int                                         jo_sprite_add_pack(const char * const filename)
+{
+    return (jo_sprite_pack_load_file(filename, -1, JO_NULL, 0, -1));
+}
+
+int                                         jo_sprite_add_pack_palette(const char * const filename, const int palette_code)
+{
+    return (jo_sprite_pack_load_file(filename, palette_code, JO_NULL, 0, -1));
+}
+
+int                                         jo_sprite_add_pack_bank(const char * const filename, const int palette_code,
+                                                                    unsigned short * const color_codes, const int max_count)
+{
+    if (color_codes == JO_NULL)
+        return (-1);
+    return (jo_sprite_pack_load_file(filename, palette_code, color_codes, max_count, -1));
+}
+
+bool                                        jo_sprite_replace_pack(const char * const filename, const int first_sprite_id)
+{
+    if (first_sprite_id < 0)
+        return (false);
+    return (jo_sprite_pack_load_file(filename, -1, JO_NULL, 0, first_sprite_id) >= 0);
+}
+
+#endif /* !JO_COMPILE_WITH_FS_SUPPORT */
+
+/*
 ** END OF FILE
 */

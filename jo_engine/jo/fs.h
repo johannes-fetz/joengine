@@ -156,6 +156,12 @@ void                                        jo_fs_close(jo_file * const file);
  */
 void                                        jo_fs_set_read_sector_count(const int count);
 
+/** @brief Get the size of the read buffer of the files opened by jo_fs_open() (see jo_fs_set_read_sector_count()): a
+ *  loader that changes it for its file puts it back after jo_fs_open()
+ *  @return Number of sectors (2048 bytes)
+ */
+int                                         jo_fs_get_read_sector_count(void);
+
 /** @brief Read bytes from a file
  *  @param file Pointer to an allocated and valid jo_file struct
  *  @param buffer Pointer to an allocated buffer (length >= nbytes)

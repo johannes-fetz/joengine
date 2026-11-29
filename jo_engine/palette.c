@@ -64,6 +64,52 @@ void                jo_create_palette(jo_palette * const output)
     output->id = output->data != JO_NULL ? __jo_current_palette_id : -1;
 }
 
+#ifdef JO_COMPILE_WITH_FS_SUPPORT
+
+/** @brief Palette file: "JPL1", the count of colors, the colors (16 bits each, big endian) */
+#define JO_PALETTE_FILE_MAGIC               "JPL1"
+#define JO_PALETTE_FILE_MAGIC_SIZE          (4)
+#define JO_PALETTE_FILE_COUNT_SIZE          (2)
+
+bool                jo_palette_load(const char * const filename, jo_palette * const palette)
+{
+    unsigned char   *data;
+    unsigned char   *colors;
+    int             len;
+    int             count;
+    int             i;
+
+    data = (unsigned char *)jo_fs_read_file(filename, &len);
+    if (data == JO_NULL)
+        return (false);
+    if (len < JO_PALETTE_FILE_MAGIC_SIZE + JO_PALETTE_FILE_COUNT_SIZE ||
+        jo_memcmp(data, JO_PALETTE_FILE_MAGIC, JO_PALETTE_FILE_MAGIC_SIZE) != 0)
+    {
+#ifdef JO_DEBUG
+        jo_core_error("%s: not a palette file (JPL1)", filename);
+#endif
+        jo_free(data);
+        return (false);
+    }
+    count = (data[JO_PALETTE_FILE_MAGIC_SIZE] << 8) | data[JO_PALETTE_FILE_MAGIC_SIZE + 1];
+    count = JO_MIN(count, JO_MIN(JO_PALETTE_MAX_COLORS,
+                                 (len - JO_PALETTE_FILE_MAGIC_SIZE - JO_PALETTE_FILE_COUNT_SIZE) / (int)sizeof(jo_color)));
+    if (palette->data == JO_NULL)
+        jo_create_palette(palette);
+    if (palette->data == JO_NULL)
+    {
+        jo_free(data);
+        return (false);
+    }
+    colors = data + JO_PALETTE_FILE_MAGIC_SIZE + JO_PALETTE_FILE_COUNT_SIZE;
+    for (JO_ZERO(i); i < count; ++i)
+        palette->data[i] = (jo_color)((colors[2 * i] << 8) | colors[2 * i + 1]);
+    jo_free(data);
+    return (true);
+}
+
+#endif /* !JO_COMPILE_WITH_FS_SUPPORT */
+
 void        jo_set_palette_register(const unsigned short palette_index, const jo_color color)
 {
 #ifdef JO_DEBUG
