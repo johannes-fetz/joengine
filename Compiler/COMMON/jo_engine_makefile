@@ -215,6 +215,12 @@ ifneq (${JO_VDP1_MAX_COMMANDS},)
 	CCFLAGS += -DJO_VDP1_MAX_COMMANDS=${JO_VDP1_MAX_COMMANDS}
 endif
 
+# Entries of the table of the copies of the vertex indexes (1024 by default: 768 meshes, see jo_3d_set_polygon_indexes()
+# in jo/3d.h): a power of 2, up to 65536, 12 bytes each
+ifneq (${JO_3D_MAX_POLYGON_INDEXES},)
+	CCFLAGS += -DJO_3D_MAX_POLYGON_INDEXES=${JO_3D_MAX_POLYGON_INDEXES}
+endif
+
 ifeq (${JO_MAX_SPRITE},)
 	CCFLAGS += -DJO_MAX_SPRITE=255
 else

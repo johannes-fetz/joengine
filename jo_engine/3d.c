@@ -5886,17 +5886,26 @@ typedef struct
     unsigned int                            *indexes;       // 2 words per polygon: the 4 indexes, the first one in the high half
 }                                           jo_3d_index_entry;
 
-/** @brief Entries of the table (a power of 2) */
+/** @brief Entries of the table (a power of 2, from 16 to 65536; JO_3D_MAX_POLYGON_INDEXES in the makefile of the game) */
 #ifndef JO_3D_MAX_POLYGON_INDEXES
 # define JO_3D_MAX_POLYGON_INDEXES          (1024)
 #endif
 _Static_assert((JO_3D_MAX_POLYGON_INDEXES & (JO_3D_MAX_POLYGON_INDEXES - 1)) == 0, "JO_3D_MAX_POLYGON_INDEXES: a power of 2");
+_Static_assert(JO_3D_MAX_POLYGON_INDEXES >= 16 && JO_3D_MAX_POLYGON_INDEXES <= 65536, "JO_3D_MAX_POLYGON_INDEXES: 16 to 65536");
 /** @brief Most entries used: 3/4 of the table (the probes stay short) */
 # define JO_3D_POLYGON_INDEXES_LOAD         (JO_3D_MAX_POLYGON_INDEXES - JO_DIV_BY_4(JO_3D_MAX_POLYGON_INDEXES))
 /** @brief Multiplier of the hash of an address (Knuth) */
 # define JO_3D_INDEX_HASH_MULTIPLIER        (2654435761u)
-/** @brief Bits of the hash kept: the high bits of the product */
+/** @brief Bits of the hash kept: the high bits of the product, as many as the bits of an index of the table */
+#if JO_3D_MAX_POLYGON_INDEXES <= 1024
 # define JO_3D_INDEX_HASH_SHIFT             (22)
+#elif JO_3D_MAX_POLYGON_INDEXES <= 4096
+# define JO_3D_INDEX_HASH_SHIFT             (20)
+#elif JO_3D_MAX_POLYGON_INDEXES <= 16384
+# define JO_3D_INDEX_HASH_SHIFT             (18)
+#else
+# define JO_3D_INDEX_HASH_SHIFT             (16)
+#endif
 _Static_assert((1 << (32 - JO_3D_INDEX_HASH_SHIFT)) >= JO_3D_MAX_POLYGON_INDEXES, "JO_3D_INDEX_HASH_SHIFT: too few bits");
 
 static jo_3d_index_entry                    *__jo_3d_index_table = JO_NULL;

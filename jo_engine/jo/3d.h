@@ -527,6 +527,8 @@ void                        jo_3d_free_mesh(const jo_3d_mesh * const mesh);
  *  @param pdata Polygon data (a mesh: &mesh->data); called again: the copy is updated
  *  @return false if out of memory or the table of the copies is full (JO_3D_MAX_POLYGON_INDEXES meshes, 3/4 of it):
  *          the indexes of the polygons are read, as before
+ *  @remarks The table: 1024 entries by default (768 meshes), JO_3D_MAX_POLYGON_INDEXES in the makefile of the game for
+ *           more (a power of 2, up to 65536; 12 bytes per entry, allocated with the first copy)
  *  @remarks 8 bytes per polygon, allocated with jo_malloc() (the high work RAM first). Found by the address of the
  *           polygons: a change of pdata->polygons or of their count drops the copy; a change of the indexes of a polygon
  *           needs this call again
