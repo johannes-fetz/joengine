@@ -787,7 +787,22 @@ In the makefile of the game: JO_COMPILE_WITH_3D_MODULE = 1.
 - `jo_malloc_with_behaviour(unsigned int n, const jo_malloc_behaviour behaviour) -> void *`: dynamic memory allocator with specific behaviour
 - `jo_malloc(unsigned int n) -> void *`: dynamic memory allocator
 - `jo_free(const void * const p) -> void`: function frees the memory space pointed to by p
-- `jo_reduce_memory_fragmentation(void) -> void`: Reduce memory fragmentation for faster memory allocation
+- `jo_realloc(void *p, unsigned int n) -> void *`: Change the size of a block, its content kept (the smaller of the 2 sizes)
+- `jo_malloc_aligned(unsigned int n, const unsigned int alignment) -> void *`: Allocate a block at an address multiple of an alignment (a buffer read by a DMA, a line of the cache)
+- `jo_malloc_memory`: The memories of jo_malloc_largest_free_block()
+- `jo_malloc_largest_free_block(const jo_malloc_memory memory) -> unsigned int`: The biggest size jo_malloc() can give now in a memory (instead of halving sizes with jo_malloc() and jo_free())
+- `typedef void (*jo_malloc_walker)(const void *ptr, unsigned int size, bool used, const void *caller, void *user)`: A block given to the function of jo_malloc_walk()
+- `jo_malloc_walk(const jo_malloc_walker walker, void * const user) -> void`: Call a function for each block of the zones, in their order (a list of the blocks still allocated: the leaks)
+- `jo_malloc_check(void) -> bool`: Check the blocks of the zones: their headers, the free blocks and their lists, the end of the blocks in use (JO_DEBUG: a block written past its end, with an error)
+- `jo_arena`: Arena: a block of jo_malloc() given in parts, all of them freed at once (the data of a level: no fragmentation, no jo_free() for each part)
+- `jo_arena_create(jo_arena * const arena, const unsigned int size, const jo_malloc_behaviour behaviour) -> bool`: Allocate the block of an arena
+- `jo_arena_alloc(jo_arena * const arena, const unsigned int n) -> void *`: Take bytes from an arena (aligned on 4 bytes)
+- `jo_arena_mark(const jo_arena * const arena) -> void *`: The place of an arena now, for jo_arena_release()
+- `jo_arena_release(jo_arena * const arena, const void * const mark) -> void`: Free all the bytes taken from an arena after a mark
+- `jo_arena_reset(jo_arena * const arena) -> void`: Free all the bytes taken from an arena (its block is kept)
+- `jo_arena_get_free(const jo_arena * const arena) -> unsigned int`: Bytes left in an arena
+- `jo_arena_destroy(jo_arena * const arena) -> void`: Give the block of an arena back to jo_malloc()
+- `jo_reduce_memory_fragmentation(void) -> void`: Obsolete and useless (a warning of the compiler for each call): jo_free() already merges a block with the free blocks before and after it, remove the call
 - `jo_malloc_set_slow_memory_first(const bool enabled) -> void`: The next allocations take the slower memories first (the low work RAM, the RAM cartridge given by jo_add_memory_zone()), then the high work RAM when they are full
 - `jo_add_memory_zone(unsigned char *ptr, const unsigned int size_in_bytes) -> void`: Register a memory segment for jo_malloc() usage
 - `jo_get_extended_ram_cartridge_type(void) -> jo_extended_ram_cartridge_type` (JO_COMPILE_WITH_RAM_CARD_MODULE, on by default): Get the extended RAM cartridge type if available
