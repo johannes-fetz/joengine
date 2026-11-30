@@ -111,7 +111,7 @@ static jo_color             __jo_voxel_colors[256];
  */
 static __jo_force_inline int    jo_voxel_draw_column(const jo_voxel * const voxel_data, const int x, jo_fixed rx, jo_fixed ry,
                                                      const jo_fixed deltax, const jo_fixed deltay, const jo_fixed * const above,
-                                                     const jo_fixed * const scales, const int count, const bool clear)
+                                                     const jo_fixed * const scales, const int count)
 {
     jo_software_renderer_gfx * const gfx = voxel_data->gfx;
     const int               pitch = gfx->vram_size.width;
@@ -149,13 +149,10 @@ static __jo_force_inline int    jo_voxel_draw_column(const jo_voxel * const voxe
                 jo_fixed *depth = depth_buffer + x + y * pitch;
                 for (; y < maxheight; ++y, pixel += pitch, depth += pitch)
                 {
+                    // (hidden: the pixel of an object drawn before in this image, the depth buffer is cleared at each
+                    // flush. It was cleared in black too)
                     if (!jo_voxel_depth_test(depth_mode, z, *depth))
-                    {
-                        // (hidden: the pixel of a cleared buffer, each pixel of the column is visited once)
-                        if (clear)
-                            *pixel = JO_COLOR_Black;
                         continue;
-                    }
                     *pixel = color;
                     *depth = z;
                 }
@@ -199,6 +196,7 @@ static void                 jo_voxel_draw_columns(const jo_voxel_columns * const
 {
     const jo_voxel * const  voxel_data = c->voxel_data;
     jo_color * const        color_buffer = voxel_data->gfx->color_buffer;
+    const jo_fixed * const  depth_buffer = voxel_data->use_zbuffer ? voxel_data->gfx->depth_buffer : JO_NULL;
     const int               pitch = voxel_data->gfx->vram_size.width;
     jo_fixed                deltax;
     jo_fixed                deltay;
@@ -213,14 +211,19 @@ static void                 jo_voxel_draw_columns(const jo_voxel_columns * const
     {
         if (c->count <= JO_VOXEL_SCALE_TABLE_SIZE)
             maxheight = jo_voxel_draw_column(voxel_data, x, voxel_data->camera.x, voxel_data->camera.y, deltax, deltay, __jo_voxel_above,
-                                             __jo_voxel_scales, c->count, c->clear);
+                                             __jo_voxel_scales, c->count);
         else
             maxheight = jo_voxel_draw_column(voxel_data, x, voxel_data->camera.x, voxel_data->camera.y, deltax, deltay, __jo_voxel_above,
-                                             JO_NULL, c->count, c->clear);
-        // (instead of clearing the whole buffer first: the pixels of the column above the terrain)
-        if (c->clear)
+                                             JO_NULL, c->count);
+        // (instead of clearing the whole buffer first: the pixels of the column above the terrain, not the pixels of the
+        // objects drawn before in this image when they are in the depth buffer)
+        if (c->clear && depth_buffer == JO_NULL)
             for (JO_ZERO(y), pixel = color_buffer + x; y < maxheight; ++y, pixel += pitch)
                 *pixel = JO_COLOR_Black;
+        else if (c->clear)
+            for (JO_ZERO(y), pixel = color_buffer + x; y < maxheight; ++y, pixel += pitch)
+                if (depth_buffer[x + y * pitch] == JO_FIXED_MIN)
+                    *pixel = JO_COLOR_Black;
         deltax += voxel_data->__cache.deltax_incr;
         deltay += voxel_data->__cache.deltay_incr;
     }
