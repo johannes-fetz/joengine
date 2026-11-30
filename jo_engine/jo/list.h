@@ -140,11 +140,13 @@ static  __jo_force_inline jo_node   *jo_list_at(jo_list * const list, int index)
 
 /** @brief Remove an item on the list from index
  *  @param list List
- *  @param index Node index
+ *  @param index Node index (out of the list, negative too: nothing removed)
  */
 static  __jo_force_inline void      jo_list_remove_at(jo_list * const list, const int index)
 {
-    jo_list_remove(list, jo_list_at(list, index));
+    // (jo_list_at() gives the first node for a negative index: it was removed)
+    if (index >= 0)
+        jo_list_remove(list, jo_list_at(list, index));
 }
 
 /** @brief Free node pointer and remove the item from the list
@@ -272,8 +274,15 @@ static  __jo_force_inline bool	    jo_list_remove_first_value(jo_list * const li
  */
 static  __jo_force_inline void	    jo_list_remove_all_value(jo_list * const list, jo_list_data data)
 {
-    while (jo_list_remove_first_value(list, data))
-        ;
+    jo_node *tmp;
+    jo_node *next;
+    // (one pass: the search from the first node after each removal was quadratic)
+    for (tmp = list->first; tmp != JO_NULL; tmp = next)
+    {
+        next = tmp->next;
+        if (tmp->data.integer == data.integer)
+            jo_list_remove(list, tmp);
+    }
 }
 
 /** @brief Append all items on the list to output list
@@ -283,8 +292,15 @@ static  __jo_force_inline void	    jo_list_remove_all_value(jo_list * const list
 static  __jo_force_inline void	    jo_list_append(const jo_list * const list, jo_list * const output)
 {
     jo_node *tmp;
+    jo_node *last;
+    // (up to the last node before the copies: a list appended to itself grew until the memory was full)
+    last = list->last;
     for (tmp = list->first; tmp != JO_NULL; tmp = tmp->next)
+    {
         jo_list_add(output, tmp->data);
+        if (tmp == last)
+            break;
+    }
 }
 
 #ifdef __cplusplus
