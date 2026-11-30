@@ -925,7 +925,8 @@ static unsigned short                   *jo_vdp1_radix_sort(const jo_vdp1_frame 
  *  @param frame Frame
  *  @param order The sorted commands (see jo_vdp1_radix_sort())
  *  @param windows Output: the windows of the commands (one run of commands each, one header)
- *  @return The grouped commands (__jo_vdp1_sort_a: the sort does not use it any more)
+ *  @return The grouped commands (the other buffer of the sort: the sort returns __jo_vdp1_sort_a when its second pass is
+ *  skipped, the commands were scattered over the indexes not read yet)
  */
 static unsigned short                   *jo_vdp1_group_windows(const jo_vdp1_frame * const frame, const unsigned short * const order,
                                                                unsigned int * const windows)
@@ -934,7 +935,9 @@ static unsigned short                   *jo_vdp1_group_windows(const jo_vdp1_fra
     unsigned int                        sum;
     register unsigned int               i;
     unsigned int                        n;
+    unsigned short                      *result;
 
+    result = order == __jo_vdp1_sort_a ? __jo_vdp1_sort_b : __jo_vdp1_sort_a;
     n = frame->count;
     for (JO_ZERO(i); i < JO_VDP1_HEADER_SLOTS; ++i)
         JO_ZERO(first[i]);
@@ -951,8 +954,8 @@ static unsigned short                   *jo_vdp1_group_windows(const jo_vdp1_fra
     }
     n = frame->count;
     for (JO_ZERO(i); i < n; ++i)
-        __jo_vdp1_sort_a[first[frame->window[order[i]]]++] = order[i];
-    return (__jo_vdp1_sort_a);
+        result[first[frame->window[order[i]]]++] = order[i];
+    return (result);
 }
 
 /** @brief The command is in the off screen window (JO_VDP1_OFF_SCREEN_WINDOW, or its state before a change in the frame,
@@ -2217,9 +2220,23 @@ static void                             __jo_vdp1_keep_window(void)
     frame = __jo_vdp1_frame;
     k = frame->window_change_count;
     // (no command yet, or none since the last change of this window: nothing to keep)
-    if (frame->count == 0 || k >= JO_VDP1_WINDOW_CHANGES ||
+    if (frame->count == 0 ||
         (k > 0 && frame->window_change_end[k - 1] == frame->count && frame->window_change_window[k - 1] == __jo_vdp1_current_window))
         return;
+    if (k >= JO_VDP1_WINDOW_CHANGES)
+    {
+#ifdef JO_DEBUG
+        // Reported once: the commands drawn before take the last state of the window
+        static bool                     reported = false;
+
+        if (!reported)
+        {
+            reported = true;
+            jo_core_error("Too many changes of the windows in a frame (max=%d)", JO_VDP1_WINDOW_CHANGES);
+        }
+#endif
+        return;
+    }
     frame->window_change_end[k] = frame->count;
     frame->window_change_window[k] = (unsigned short)__jo_vdp1_current_window;
     frame->window_change_state[k] = __jo_vdp1_windows[__jo_vdp1_current_window];

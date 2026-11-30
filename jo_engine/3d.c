@@ -242,6 +242,7 @@ static jo_3d_view_position                  __jo_3d_view[JO_3D_MAX_VERTICES] JO_
 # define JO_3D_FOG_LUT_COLORS               (16)
 # define JO_3D_FOG_PIXEL_BITS               (4)
 # define JO_3D_FOG_PIXEL_MASK               (JO_3D_FOG_LUT_COLORS - 1)
+# define JO_3D_FOG_PIXELS_PER_WORD          (32 / JO_3D_FOG_PIXEL_BITS)
 /** @brief Fog: vertices of a polygon and components of a color (see jo_3d_apply_fog()) */
 # define JO_3D_FOG_VERTICES                 (4)
 # define JO_3D_FOG_COMPONENTS               (3)
@@ -256,6 +257,7 @@ typedef struct
     jo_fixed                                end;
     unsigned int                            scale;              // (depth - start) x scale >> 32: the step of the curve (Q8)
     unsigned short                          curve[JO_3D_FOG_CURVE_POINTS];
+    bool                                    curve_set;          // A curve was chosen (see jo_3d_set_fog_curve())
 }                                           jo_3d_fog;
 #endif
 
@@ -1032,7 +1034,7 @@ static const unsigned short                 __jo_3d_fog_curves[JO_3D_FOG_SQUARED
     {0,  1,  4,   9,  16,  25,  36,  49,  64,  81, 100, 121, 144, 169, 196, 225, 256}
 };
 
-static jo_3d_fog                            __jo_3d_fog = {false, true, 0, 0, 0, 0, {0}};
+static jo_3d_fog                            __jo_3d_fog = {false, true, 0, 0, 0, 0, {0}, false};
 /** @brief The gouraud tables of the fog: address / 8 of the first one, tables of a frame (see JO_3D_CLIP_GOURAUD_SETS) */
 static unsigned short                       __jo_3d_fog_tables = 0;
 static unsigned int                         __jo_3d_fog_tables_per_frame = 0;
@@ -3016,22 +3018,26 @@ static  __jo_force_inline int               jo_3d_fog_factor(const jo_3d_fog * c
  */
 static unsigned short                       jo_3d_lut_mean_color(const int sprite_id, const unsigned int lut)
 {
-    const volatile unsigned char            *source;
+    const volatile unsigned int             *source;
     const volatile unsigned short           *colors;
     unsigned int                            count[JO_3D_FOG_LUT_COLORS];
     unsigned int                            sum[JO_3D_FOG_COMPONENTS];
     unsigned int                            n;
     unsigned int                            color;
-    int                                     bytes;
+    unsigned int                            word;
+    int                                     words;
     int                                     i;
+    int                                     k;
 
     jo_memset(count, 0, sizeof(count));
-    source = (const volatile unsigned char *)(JO_VDP1_VRAM + JO_MULT_BY_8(__jo_sprite_def[sprite_id].adr));
-    bytes = JO_DIV_BY_2(__jo_sprite_def[sprite_id].width * __jo_sprite_def[sprite_id].height);
-    for (JO_ZERO(i); i < bytes; ++i)
+    // (by 32 bits: the VRAM is slow; the width of a 16 colors texture is a multiple of 8, its pixels a multiple of 4 bytes)
+    source = (const volatile unsigned int *)(JO_VDP1_VRAM + JO_MULT_BY_8(__jo_sprite_def[sprite_id].adr));
+    words = __jo_sprite_def[sprite_id].width * __jo_sprite_def[sprite_id].height / JO_3D_FOG_PIXELS_PER_WORD;
+    for (JO_ZERO(i); i < words; ++i)
     {
-        ++count[source[i] >> JO_3D_FOG_PIXEL_BITS];
-        ++count[source[i] & JO_3D_FOG_PIXEL_MASK];
+        word = source[i];
+        for (JO_ZERO(k); k < JO_3D_FOG_PIXELS_PER_WORD; ++k, word >>= JO_3D_FOG_PIXEL_BITS)
+            ++count[word & JO_3D_FOG_PIXEL_MASK];
     }
     colors = (const volatile unsigned short *)(JO_VDP1_VRAM + JO_MULT_BY_8(lut));
     JO_ZERO(sum[0]);
@@ -3131,6 +3137,7 @@ static __attribute__((noinline)) void       jo_3d_apply_fog(jo_3d_cpu_context * 
     unsigned int                            ctrl;
     unsigned int                            pmod;
     unsigned int                            color;
+    unsigned int                            surface;
     unsigned int                            grda;
     unsigned int                            mode;
     unsigned int                            light_table;
@@ -3201,11 +3208,11 @@ static __attribute__((noinline)) void       jo_3d_apply_fog(jo_3d_cpu_context * 
         base[2] = base[0];
         base[3] = base[0];
     }
-    if (textured)
-        color = jo_3d_fog_texture_color(a);
-    material[0] = JO_COLOR_SATURN_GET_R(color);
-    material[1] = JO_COLOR_SATURN_GET_G(color);
-    material[2] = JO_COLOR_SATURN_GET_B(color);
+    // (a texture: its mean color; the color of the command stays, the color table of a 16 colors texture)
+    surface = textured ? jo_3d_fog_texture_color(a) : color;
+    material[0] = JO_COLOR_SATURN_GET_R(surface);
+    material[1] = JO_COLOR_SATURN_GET_G(surface);
+    material[2] = JO_COLOR_SATURN_GET_B(surface);
     JO_ZERO(mean[0]);
     JO_ZERO(mean[1]);
     JO_ZERO(mean[2]);
@@ -9022,29 +9029,39 @@ static int                                  jo_3d_nearest_lut_color(const jo_col
  *  @param count Pixel count
  *  @return The color (its high bit set), 0: all transparent
  */
+static  __jo_force_inline void              jo_3d_mean_color_add(const unsigned int color, unsigned int * const sum, unsigned int * const n)
+{
+    // (the transparent color and the end code of the VDP1)
+    if (color == JO_COLOR_Transparent || color == JO_VDP1_RGB_END_CODE)
+        return;
+    sum[0] += JO_COLOR_SATURN_GET_R(color);
+    sum[1] += JO_COLOR_SATURN_GET_G(color);
+    sum[2] += JO_COLOR_SATURN_GET_B(color);
+    ++*n;
+}
+
 JO_LOW_WORK_RAM_CODE
 static unsigned short                       jo_3d_mean_color(const jo_color * const pixels, const int count)
 {
     unsigned int                            sum[3];
     unsigned int                            n;
-    unsigned int                            color;
+    unsigned int                            pair;
     int                                     i;
 
     JO_ZERO(sum[0]);
     JO_ZERO(sum[1]);
     JO_ZERO(sum[2]);
     JO_ZERO(n);
-    for (JO_ZERO(i); i < count; ++i)
-    {
-        color = (unsigned int)pixels[i];
-        // (the transparent color and the end code of the VDP1)
-        if (color == JO_COLOR_Transparent || color == JO_VDP1_RGB_END_CODE)
-            continue;
-        sum[0] += color & 0x1F;
-        sum[1] += (color >> 5) & 0x1F;
-        sum[2] += (color >> 10) & 0x1F;
-        ++n;
-    }
+    JO_ZERO(i);
+    if (JO_MOD_POW2((unsigned int)pixels, sizeof(unsigned int)) == 0)
+        for (; i + 1 < count; i += 2)
+        {
+            pair = *(const volatile unsigned int *)(pixels + i);
+            jo_3d_mean_color_add(JO_DIV_BY_65536(pair), sum, &n);
+            jo_3d_mean_color_add((unsigned short)pair, sum, &n);
+        }
+    for (; i < count; ++i)
+        jo_3d_mean_color_add((unsigned int)pixels[i], sum, &n);
     if (n == 0)
         return (0);
     return ((unsigned short)(0x8000 | ((sum[2] / n) << 10) | ((sum[1] / n) << 5) | (sum[0] / n)));
@@ -10278,6 +10295,19 @@ void                                        jo_3d_free_outline(jo_3d_outline * c
     jo_free(outline);
 }
 
+/** @brief A position packed as in a VDP1 command (x in the high half) moved by one pixel */
+# define JO_3D_OUTLINE_STEP_X               (0x10000)
+# define JO_3D_OUTLINE_STEP_Y               (1)
+# define JO_3D_OUTLINE_Y_MASK               (0xFFFF)
+
+/** @brief A packed position moved by a step (y moved alone: no carry into x when it wraps) */
+static  __jo_force_inline unsigned int      jo_3d_outline_moved(const int xy, const int step)
+{
+    if (step == JO_3D_OUTLINE_STEP_Y)
+        return (((unsigned int)xy & ~JO_3D_OUTLINE_Y_MASK) | ((unsigned int)(xy + step) & JO_3D_OUTLINE_Y_MASK));
+    return ((unsigned int)(xy + step));
+}
+
 /** @brief Write the command of an edge of the outline: a line (step 0), or a polygon one pixel wide (a, b, b + step,
  *  a + step: the VDP1 draws its 2 long sides, a line 2 pixels thick in one command)
  *  @return false if the command table is full
@@ -10298,15 +10328,11 @@ static  __jo_force_inline bool              jo_3d_outline_command(jo_vdp1_comman
     JO_ZERO(words[2]);
     words[3] = (unsigned int)a;
     words[4] = (unsigned int)b;
-    words[5] = (unsigned int)(b + step);
-    words[6] = (unsigned int)(a + step);
+    words[5] = jo_3d_outline_moved(b, step);
+    words[6] = jo_3d_outline_moved(a, step);
     JO_ZERO(words[7]);
     return (true);
 }
-
-/** @brief A position packed as in a VDP1 command (x in the high half) moved by one pixel */
-# define JO_3D_OUTLINE_STEP_X               (0x10000)
-# define JO_3D_OUTLINE_STEP_Y               (1)
 
 /** @brief Check if polygon data has the polygons of an outline: the same ones, or a copy with the same vertices (the
  *  polygon data of a vertex animation, see jo_3d_model_draw_morph(): its own normals)
@@ -11882,7 +11908,7 @@ bool                                        jo_3d_set_fog(const jo_color color, 
     __jo_3d_fog.start = start;
     __jo_3d_fog.end = end;
     __jo_3d_fog.scale = (unsigned int)(((unsigned long long)JO_3D_FOG_CURVE_STEPS << (32 + JO_3D_FOG_FRACTION_BITS)) / (unsigned int)(end - start));
-    if (__jo_3d_fog.curve[JO_3D_FOG_CURVE_STEPS] == 0)
+    if (!__jo_3d_fog.curve_set)
         jo_3d_set_fog_curve(JO_3D_FOG_LINEAR);
     __jo_3d_fog.enabled = true;
     return (true);
@@ -11904,6 +11930,7 @@ void                                        jo_3d_set_fog_curve(const jo_3d_fog_
     }
     for (JO_ZERO(i); i < JO_3D_FOG_CURVE_POINTS; ++i)
         __jo_3d_fog.curve[i] = (unsigned short)(i * (JO_3D_FOG_OPAQUE / JO_3D_FOG_CURVE_STEPS));
+    __jo_3d_fog.curve_set = true;
 }
 
 void                                        jo_3d_set_fog_custom_curve(const unsigned short factors[JO_3D_FOG_CURVE_POINTS])
@@ -11912,6 +11939,7 @@ void                                        jo_3d_set_fog_custom_curve(const uns
 
     for (JO_ZERO(i); i < JO_3D_FOG_CURVE_POINTS; ++i)
         __jo_3d_fog.curve[i] = (unsigned short)JO_MIN(factors[i], JO_3D_FOG_OPAQUE);
+    __jo_3d_fog.curve_set = true;
 }
 
 void                                        jo_3d_set_fog_culling(const bool enabled)
