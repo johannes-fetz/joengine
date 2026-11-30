@@ -72,8 +72,7 @@ unsigned short          __jo_sprite_lut[JO_MAX_SPRITE];
    polygon with the texture seen as a thin line is drawn with it (see jo_3d_emit_sliver()) */
 unsigned short          __jo_sprite_mean_color[JO_MAX_SPRITE];
 /* The anchor of each sprite (see jo_sprite_set_anchor()) */
-short                   __jo_sprite_anchor_x[JO_MAX_SPRITE];
-short                   __jo_sprite_anchor_y[JO_MAX_SPRITE];
+jo_sprite_anchor        *__jo_sprite_anchors = JO_NULL;
 /* Gouraud tables of jo_set_gouraud_shading_colors() (see JO_SPRITE_GOURAUD_OFFSET in internal/sprites.h) */
 int                     __jo_gouraud_shading_runtime_index = -1;
 int                     __jo_gouraud_shading_set = 0;
@@ -82,6 +81,9 @@ int				        __jo_hash_table[JO_MAX_SPRITE];
 #endif
 static int				__jo_sprite_addr = 0;
 static int				__jo_sprite_id = -1;
+
+/** @brief The widest texture in the size word of a VDP1 command (the width by 8 on 6 bits) */
+# define JO_SPRITE_MAX_WIDTH                (504)
 
 /** @brief Bytes of the pixels of a texture: pixels x 4 >> color mode (JO_VDP1_TEXTURE_SIZE_SHIFT_xxx, 0 to 3)
  *  @param pixels Width x height
@@ -259,6 +261,15 @@ static int                  __internal_jo_sprite_add_prefix(void * const data, c
 #endif
         return (-1);
     }
+#ifdef JO_DEBUG
+    // (out of the size word of the VDP1 commands: a width of 512 was 0. A height over 255 is kept: the engine stores tiles
+    // and tables one under the other in a sprite, drawn by parts)
+    if (width == 0 || height == 0 || width > JO_SPRITE_MAX_WIDTH)
+    {
+        jo_core_error("Sprite of %dx%d: the width from 8 to %d", (int)width, (int)height, JO_SPRITE_MAX_WIDTH);
+        return (-1);
+    }
+#endif
     if (!__jo_sprite_addr)
         __jo_sprite_addr = JO_VDP1_TEXTURE_DEF_BASE_ADDRESS;
     else
@@ -302,8 +313,11 @@ static int                  __internal_jo_sprite_add_prefix(void * const data, c
 #ifdef JO_COMPILE_WITH_3D_FOG_SUPPORT
     __jo_3d_fog_forget_texture(__jo_sprite_id);
 #endif
-    JO_ZERO(__jo_sprite_anchor_x[__jo_sprite_id]);
-    JO_ZERO(__jo_sprite_anchor_y[__jo_sprite_id]);
+    if (__jo_sprite_anchors != JO_NULL)
+    {
+        JO_ZERO(__jo_sprite_anchors[__jo_sprite_id].x);
+        JO_ZERO(__jo_sprite_anchors[__jo_sprite_id].y);
+    }
     picture->data = (void *)(JO_VDP1_VRAM + JO_MULT_BY_8(texture->adr));
 
     if (data != JO_NULL)
@@ -765,14 +779,33 @@ void                    jo_sprite_draw_turned_fixed(const int sprite_id, const j
     jo_sprite_draw_4p_fixed(sprite_id, p, z, centered_style_coordinates);
 }
 
+void                    jo_sprite_set_anchor(const int sprite_id, const int x, const int y)
+{
+    if (__jo_sprite_anchors == JO_NULL)
+    {
+        if (x == 0 && y == 0)
+            return;
+        if ((__jo_sprite_anchors = (jo_sprite_anchor *)jo_malloc(JO_MAX_SPRITE * sizeof(jo_sprite_anchor))) == JO_NULL)
+        {
+#ifdef JO_DEBUG
+            jo_core_error("Out of memory for the anchors");
+#endif
+            return;
+        }
+        jo_memset(__jo_sprite_anchors, 0, JO_MAX_SPRITE * sizeof(jo_sprite_anchor));
+    }
+    __jo_sprite_anchors[sprite_id].x = (short)x;
+    __jo_sprite_anchors[sprite_id].y = (short)y;
+}
+
 void                    jo_sprite_draw_anchored_turned_fixed(const int sprite_id, const jo_fixed x, const jo_fixed y,
                                                              const jo_fixed z, const jo_angle angle,
                                                              const bool centered_style_coordinates)
 {
     if (sprite_id < 0)
         return;
-    jo_sprite_draw_turned_fixed(sprite_id, x, y, z, jo_int2fixed(__jo_sprite_anchor_x[sprite_id]),
-                                jo_int2fixed(__jo_sprite_anchor_y[sprite_id]), angle, centered_style_coordinates);
+    jo_sprite_draw_turned_fixed(sprite_id, x, y, z, jo_int2fixed(jo_sprite_get_anchor_x(sprite_id)),
+                                jo_int2fixed(jo_sprite_get_anchor_y(sprite_id)), angle, centered_style_coordinates);
 }
 
 void                    jo_sprite_draw_anchored(const int sprite_id, const int x, const int y, const int z, const bool flip,
@@ -784,8 +817,8 @@ void                    jo_sprite_draw_anchored(const int sprite_id, const int x
 
     if (sprite_id < 0)
         return;
-    left = x - (flip ? jo_sprite_get_width(sprite_id) - 1 - __jo_sprite_anchor_x[sprite_id] : __jo_sprite_anchor_x[sprite_id]);
-    top = y - __jo_sprite_anchor_y[sprite_id];
+    left = x - (flip ? jo_sprite_get_width(sprite_id) - 1 - jo_sprite_get_anchor_x(sprite_id) : jo_sprite_get_anchor_x(sprite_id));
+    top = y - jo_sprite_get_anchor_y(sprite_id);
     if (centered_style_coordinates)
     {
         left += __jo_screen.width_2;
@@ -813,10 +846,10 @@ void                    jo_sprite_draw_anchored_scaled_fixed(const int sprite_id
 
     if (sprite_id < 0)
         return;
-    anchor = flip ? jo_sprite_get_width(sprite_id) - 1 - __jo_sprite_anchor_x[sprite_id] : __jo_sprite_anchor_x[sprite_id];
+    anchor = flip ? jo_sprite_get_width(sprite_id) - 1 - jo_sprite_get_anchor_x(sprite_id) : jo_sprite_get_anchor_x(sprite_id);
     left = x - jo_fixed_mult(jo_int2fixed(anchor), scale_x);
     right = left + jo_fixed_mult(jo_int2fixed(jo_sprite_get_width(sprite_id)), scale_x);
-    top = y - jo_fixed_mult(jo_int2fixed(__jo_sprite_anchor_y[sprite_id]), scale_y);
+    top = y - jo_fixed_mult(jo_int2fixed(jo_sprite_get_anchor_y(sprite_id)), scale_y);
     bottom = top + jo_fixed_mult(jo_int2fixed(jo_sprite_get_height(sprite_id)), scale_y);
     // (flipped: the left corners on the right, the texture read from its right edge)
     p[0].x = flip ? right : left;

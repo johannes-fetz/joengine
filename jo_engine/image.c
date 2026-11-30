@@ -440,6 +440,7 @@ int							jo_sprite_add_image_pack(const char * const sub_dir, const char * cons
 #define JO_SPRITE_PACK_HEADER_WORDS         (4)
 #define JO_SPRITE_PACK_COLORS               (16)
 #define JO_SPRITE_PACK_PIXELS_PER_BYTE      (2)
+#define JO_SPRITE_PACK_WIDTH_STEP           (8)
 #define JO_SPRITE_PACK_ENTRY_BYTES          ((JO_SPRITE_PACK_HEADER_WORDS + JO_SPRITE_PACK_COLORS) * sizeof(unsigned short))
 /** @brief The sectors read at once from a pack (its textures one after the other: few calls of the CD) */
 #define JO_SPRITE_PACK_READ_SECTORS         (16)
@@ -546,6 +547,13 @@ static int                                  jo_sprite_pack_load(jo_sprite_pack_r
             break;
         width = jo_sprite_pack_word(head, 0);
         height = jo_sprite_pack_word(head, 1);
+        if (width == 0 || height == 0 || JO_MOD_POW2(width, JO_SPRITE_PACK_WIDTH_STEP) != 0)
+        {
+#ifdef JO_DEBUG
+            jo_core_error("Sprite pack: texture %d is %d x %d (a width multiple of 8)", i, width, height);
+#endif
+            break;
+        }
         bytes = (unsigned int)(width * height / JO_SPRITE_PACK_PIXELS_PER_BYTE);
         // (the buffer of the biggest texture so far: one allocation for most of the pack)
         if (bytes > capacity)

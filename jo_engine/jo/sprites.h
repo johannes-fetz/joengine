@@ -65,11 +65,16 @@ extern jo_picture_definition   __jo_sprite_pic[JO_MAX_SPRITE];
  *  @warning MC Hammer: don't touch this
  */
 extern unsigned short           __jo_sprite_lut[JO_MAX_SPRITE];
-/** @brief (internal engine usage) The anchor of each sprite (see jo_sprite_set_anchor()): pixels from its top left
- *  corner
+/** @brief (internal engine usage) The anchor of a sprite (see jo_sprite_set_anchor()): pixels from its top left corner */
+typedef struct
+{
+    short                       x;
+    short                       y;
+}                               jo_sprite_anchor;
+/** @brief (internal engine usage) The anchor of each sprite, allocated by the first jo_sprite_set_anchor() (JO_NULL: all
+ *  at (0, 0))
  */
-extern short                    __jo_sprite_anchor_x[JO_MAX_SPRITE];
-extern short                    __jo_sprite_anchor_y[JO_MAX_SPRITE];
+extern jo_sprite_anchor         *__jo_sprite_anchors;
 /** @brief (internal engine usage)
  *  @warning MC Hammer: don't touch this
  */
@@ -115,7 +120,8 @@ int     jo_get_last_sprite_id(void);
 #endif
 
 /** @brief Add a sprite
- *  @param img Pointer to a 15 bits image struct
+ *  @param img Pointer to a 15 bits image struct (the width a multiple of 8, up to 504; the height up to 255 to be drawn
+ *  whole: the VDP1 takes no more)
  *  @return Sprite Id or -1 if failed
  */
 int		jo_sprite_add(const jo_img * const img);
@@ -681,11 +687,7 @@ void        jo_sprite_draw_segment_fixed(const int sprite_id, const jo_fixed x0,
  *  @param y Vertical position of the anchor, from the top of the texture (pixels, may be outside of it)
  *  @remarks A new sprite has its anchor at (0, 0): its top left corner
  */
-static  __jo_force_inline void          jo_sprite_set_anchor(const int sprite_id, const int x, const int y)
-{
-    __jo_sprite_anchor_x[sprite_id] = (short)x;
-    __jo_sprite_anchor_y[sprite_id] = (short)y;
-}
+void                                    jo_sprite_set_anchor(const int sprite_id, const int x, const int y);
 
 /** @brief Get the horizontal position of the anchor of a sprite (see jo_sprite_set_anchor())
  *  @param sprite_id Sprite Id
@@ -693,7 +695,7 @@ static  __jo_force_inline void          jo_sprite_set_anchor(const int sprite_id
  */
 static  __jo_force_inline int           jo_sprite_get_anchor_x(const int sprite_id)
 {
-    return (__jo_sprite_anchor_x[sprite_id]);
+    return (__jo_sprite_anchors != (jo_sprite_anchor *)0 ? __jo_sprite_anchors[sprite_id].x : 0);
 }
 
 /** @brief Get the vertical position of the anchor of a sprite (see jo_sprite_set_anchor()): how far its top is above
@@ -703,7 +705,7 @@ static  __jo_force_inline int           jo_sprite_get_anchor_x(const int sprite_
  */
 static  __jo_force_inline int           jo_sprite_get_anchor_y(const int sprite_id)
 {
-    return (__jo_sprite_anchor_y[sprite_id]);
+    return (__jo_sprite_anchors != (jo_sprite_anchor *)0 ? __jo_sprite_anchors[sprite_id].y : 0);
 }
 
 /** @brief Display a sprite with its anchor at a position (see jo_sprite_set_anchor())
