@@ -107,13 +107,25 @@ static  __jo_force_inline int           jo_time_elapsed_frc(unsigned short *prev
 static unsigned int                     __jo_time_ticks = 0;
 static unsigned int                     __jo_time_microseconds = 0;
 static unsigned short                   __jo_time_previous = 0;
+/** @brief Seconds of the clocks of the CPU (see __jo_time_get_clock_seconds()): fixed seconds x 2^24 under 1 fixed unit */
+# define JO_TIME_SECONDS_SHIFT                  (40)
+/** @brief The seconds since the start (Q16.16, see jo_fixed_point_time()): counted with the ticks at each VBLANK */
+static jo_fixed                         __jo_time_seconds = 0;
+static unsigned long long               __jo_time_seconds_fraction = 0;
 
 /** @brief Count the time since the last call (the free running counter wraps after about 78 ms: counted at each VBLANK
  *  too, jo_get_ticks() called once a second lost most of the time) */
 static void                             __jo_time_update_ticks(void)
 {
+    unsigned int                        elapsed;
+
+    elapsed = (unsigned int)jo_time_elapsed_frc(&__jo_time_previous);
+    // (the fraction of a fixed unit kept for the next call)
+    __jo_time_seconds_fraction += (unsigned long long)(elapsed * __jo_time_get_clock_mode()) * __jo_time_get_clock_seconds();
+    __jo_time_seconds += (jo_fixed)(__jo_time_seconds_fraction >> JO_TIME_SECONDS_SHIFT);
+    __jo_time_seconds_fraction &= (1ull << JO_TIME_SECONDS_SHIFT) - 1;
     // (the microseconds under a millisecond are kept for the next call: called every 500 us, it advanced never)
-    __jo_time_microseconds += __jo_time_frame_count_to_mcr(jo_time_elapsed_frc(&__jo_time_previous));
+    __jo_time_microseconds += __jo_time_frame_count_to_mcr((int)elapsed);
     __jo_time_ticks += __jo_time_microseconds / 1000;
     __jo_time_microseconds %= 1000;
 }
@@ -140,18 +152,30 @@ unsigned int                            jo_get_ticks(void)
   Contributed by Ponut64: https://github.com/johannes-fetz/joengine/pull/21 & Emerald Nova
 */
 
-static jo_fixed oldtime = 0;
 jo_fixed time_in_seconds = 0;
 jo_fixed delta_time = 0;
-static unsigned short previous_frc = 0;
+static jo_fixed previous_seconds = 0;
+static bool time_started = false;
 
 void                                    jo_fixed_point_time(void)
 {
-	oldtime = time_in_seconds;
-	jo_fixed time_add = (jo_fixed)(((unsigned long long)((unsigned int)jo_time_elapsed_frc(&previous_frc) * __jo_time_get_clock_mode()) *
-                                    __jo_time_get_clock_seconds()) >> 40);
-	time_in_seconds += time_add;
-	delta_time = time_in_seconds - oldtime;
+    unsigned int                        sr;
+    jo_fixed                            seconds;
+
+    // (the time counted at each VBLANK too: a frame longer than a turn of the free running counter, about 73 ms, a loading,
+    // gave a delta of the rest of the turn only)
+    sr = __jo_core_disable_interrupts();
+    __jo_time_update_ticks();
+    seconds = __jo_time_seconds;
+    __jo_core_restore_interrupts(sr);
+    if (!time_started)
+    {
+        time_started = true;
+        previous_seconds = seconds;
+    }
+    delta_time = seconds - previous_seconds;
+    time_in_seconds += delta_time;
+    previous_seconds = seconds;
 }
 
 /*
