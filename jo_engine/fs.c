@@ -2192,7 +2192,7 @@ bool                    jo_fs_records_read(jo_fs_records * const records, const 
     records->size[k] = size;
     ++records->count;
     ++records->total;
-    records->head = at + size;
+    records->head = (at + size + sizeof(unsigned int) - 1) & ~(sizeof(unsigned int) - 1);
     if (records->file.read >= records->file.size)
         records->ended = true;
     return (true);

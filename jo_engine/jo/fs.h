@@ -265,7 +265,7 @@ bool                                        jo_fs_records_read(jo_fs_records * c
 /** @brief The oldest record read (its size field first)
  *  @param records The records
  *  @param size Its size (the 4 bytes of the size included), JO_NULL: not wanted
- *  @return The record (in the ring), JO_NULL if none is read yet
+ *  @return The record (in the ring, 4 bytes aligned: its 32 bits fields can be read in place), JO_NULL if none is read yet
  */
 const unsigned char                         *jo_fs_records_first(const jo_fs_records * const records, unsigned int * const size);
 
