@@ -127,6 +127,7 @@ char                                        __jo_last_error[JO_PRINTF_BUF_SIZE];
 
 /** @brief Number of VBLANK since startup */
 volatile unsigned int                       __jo_core_vblank_count = 0;
+bool                                        __jo_core_started = false;
 static unsigned int                         __jo_core_last_synch_vblank = 0;
 /** @brief VBLANKs per frame (see jo_core_set_framerate()): JO_FRAMERATE at the start */
 unsigned int                                __jo_core_framerate = JO_FRAMERATE;
@@ -330,7 +331,7 @@ static void                 jo_add_free_high_work_ram_zone(unsigned int begin, c
         jo_add_memory_zone((unsigned char *)begin, end - begin);
 }
 
-static bool                 jo_init_memory(void)
+static bool                 jo_init_memory_zones(void)
 {
     static unsigned char    global_memory[JO_GLOBAL_MEMORY_SIZE_FOR_MALLOC];
 
@@ -372,6 +373,19 @@ static bool                 jo_init_memory(void)
         return (false);
 #endif
     return (true);
+}
+
+bool                        __jo_init_memory(void)
+{
+    static bool             done = false;
+    static bool             ok = false;
+
+    if (!done)
+    {
+        done = true;
+        ok = jo_init_memory_zones();
+    }
+    return (ok);
 }
 
 /*
@@ -501,6 +515,7 @@ static void                                 jo_core_init_system(void)
     __jo_core_enable_scu_interrupts(JO_SCU_INT_VBLANK_IN | JO_SCU_INT_VBLANK_OUT | JO_SCU_INT_SMPC);
     JO_ZERO(__jo_core_vblank_count);
     JO_ZERO(__jo_core_last_synch_vblank);
+    __jo_core_started = true;
     __jo_core_set_sr(JO_SH2_SR_INTERRUPTS_ON);
 }
 
@@ -684,7 +699,7 @@ void			    jo_core_init(const jo_color back_color)
     JO_ZERO(__jo_last_error[0]);
     is_memory_ok =
 #endif
-    jo_init_memory();
+    __jo_init_memory();
 #if JO_TV_WIDTH == 352 || JO_TV_WIDTH == 704
     // 352 and 704 pixels width modes need the 28.6 MHz clock. The change resets the VDPs, the SCU and the slave CPU,
     // and the SMPC sends an NMI to the master CPU: the routine of the Boot ROM does it (SYS_CHGSYSCK), before the
@@ -947,6 +962,8 @@ void            __jo_core_error(char *message, const char *function)
         __jo_core_error_handler(message, function);
         return;
     }
+    // (the text and the bitmap of NBG1 are in the VRAM of the frame buffer: hidden by it)
+    jo_vdp2_stop_framebuffer();
 #ifdef JO_COMPILE_WITH_PRINTF_SUPPORT
 
     jo_core_error_background(JO_COLOR_Blue);

@@ -36,6 +36,15 @@
 
 #ifndef __JO_INTERNAL_CORE_H__
 # define __JO_INTERNAL_CORE_H__
+/** @brief The memory zones of jo_malloc() (Internal usage): added by the first call only (jo_core_init(), or a new of a
+ *  global object of C++ before it)
+ *  @return false if the memory is outside of the user RAM area (JO_DEBUG)
+ */
+bool    __jo_init_memory(void);
+/** @brief The interrupts of the engine are set (Internal usage): the code before (the constructors of C++) runs with the
+ *  interrupts masked
+ */
+extern bool    __jo_core_started;
 
 #ifdef JO_DEBUG
 

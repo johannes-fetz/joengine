@@ -407,10 +407,12 @@ const void                      *__jo_memory_check(unsigned int * const previous
 /** @brief Check if the memory is used from the slave CPU or from an interrupt (a VBLANK callback): the blocks of the zones
  *  are not shared, a jo_malloc() or a jo_free() in the middle of one of the master CPU broke them (any crash later)
  *  @return true with the error (in the function that uses it) if so
+ *  @remarks Before the interrupts of the engine are set (the constructors of C++), the interrupts are masked: allowed
  */
 # define JO_MALLOC_WRONG_CONTEXT() \
     ((__jo_core_on_slave_cpu() && (jo_core_error("Not on the slave CPU (only the master CPU allocates)"), true)) || \
-     ((__jo_core_get_sr() & JO_SH2_SR_INTERRUPT_MASK) != 0 && (jo_core_error("Not in an interrupt (a VBLANK callback)"), true)))
+     (__jo_core_started && (__jo_core_get_sr() & JO_SH2_SR_INTERRUPT_MASK) != 0 && \
+      (jo_core_error("Not in an interrupt (a VBLANK callback)"), true)))
 
 #endif
 

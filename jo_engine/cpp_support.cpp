@@ -37,15 +37,37 @@
 ** INCLUDES
 */
 #include "jo/jo.h"
+extern "C"
+{
+#include "internal/core.h"
+}
+
+/** @brief The memory of new: the memory zones added first when a global object is built (its constructor runs before
+ *  main(), so before jo_core_init())
+ *  @return JO_NULL if out of memory (the error screen with JO_DEBUG)
+ */
+static void             *jo_cpp_new(const __SIZE_TYPE__ size)
+{
+    void                *ptr;
+
+    if (!__jo_core_started)
+        __jo_init_memory();
+    ptr = jo_malloc(size);
+#ifdef JO_DEBUG
+    if (ptr == JO_NULL)
+        jo_core_error("new: out of memory (%d bytes)", (int)size);
+#endif
+    return (ptr);
+}
 
 void                    *operator new(__SIZE_TYPE__ size)
 {
-    return (jo_malloc(size));
+    return (jo_cpp_new(size));
 }
 
 void                    *operator new[](__SIZE_TYPE__ size)
 {
-    return (jo_malloc(size));
+    return (jo_cpp_new(size));
 }
 
 void                    operator delete(void *ptr) noexcept
