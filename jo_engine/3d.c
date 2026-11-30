@@ -11600,6 +11600,29 @@ static bool                                 jo_3d_is_sphere_out_of_view_rect(con
     return (false);
 }
 
+/** @brief Smallest size on the screen of the objects tested (see jo_3d_set_min_screen_size()), 0: none */
+static jo_fixed                             __jo_3d_min_screen_size = JO_FIXED_1;
+
+void                                        jo_3d_set_min_screen_size(const jo_fixed pixels)
+{
+    __jo_3d_min_screen_size = pixels > 0 ? pixels : 0;
+}
+
+/** @brief Check if an object is smaller on the screen than jo_3d_set_min_screen_size(), without division: its size on the
+ *  screen is at most 2 x half x (pd + the longest half side of the view) / its nearest depth (an object near the side of the
+ *  view is seen bigger); 3 for 2: the margin of its own depth (its nearest point is nearer than its center)
+ *  @param half Half size of the object (view space)
+ *  @param nearest Depth of its nearest point (above 0)
+ *  @param scale Projection distance + the longest half side of the view (Q16.16 pixels)
+ */
+static  __jo_force_inline bool              jo_3d_is_too_small(const unsigned int half, const unsigned int nearest, const unsigned int scale)
+{
+    const unsigned long long                size = (unsigned long long)half * scale;
+
+    // (unsigned: signed, GCC 8 multiplied the sign of a value chosen by a test too, 3 products for one)
+    return (JO_MULT_BY_2(size) + size < (unsigned long long)nearest * (unsigned int)__jo_3d_min_screen_size);
+}
+
 /** @brief Check if a sphere can be seen (see jo_3d_is_sphere_visible())
  *  @param r The rectangle of jo_3d_set_view_rect() (of the master CPU, or its copy for the slave CPU)
  *  @param pd Projection distance (of the CPU that draws)
@@ -11628,7 +11651,9 @@ static bool                                 jo_3d_is_sphere_visible_in(const jo_
     // The rectangle where the objects can be seen (the door of the building of the camera)
     if (r->enabled && jo_3d_is_sphere_out_of_view_rect(r, center, radius))
         return (false);
-    return (true);
+    // (last: only the spheres on the screen pay for it)
+    return (__jo_3d_min_screen_size <= 0 || center->z <= radius ||
+            !jo_3d_is_too_small(radius, center->z - radius, pd + JO_MULT_BY_65536(JO_MAX(__jo_screen.width_2, __jo_screen.height_2))));
 }
 
 bool                                        jo_3d_is_sphere_visible(const jo_pos3D_fixed * const center, const jo_fixed radius, const jo_fixed max_distance)
@@ -11661,6 +11686,11 @@ bool                                        jo_3d_slave_is_sphere_visible(const 
  */
 # define JO_3D_BOX_MAX_MATRIX_VALUE          (1U << 20)
 # define JO_3D_BOX_MAX_PROJECTION_DISTANCE   (1 << 26)
+/** @brief The sums of the side tests of a box divided by 2^shift (4 of them: no overflow), the rounding down they lost (2 x
+ *  4 x 1), the largest sum for jo_3d_is_box_too_small() (beyond: no overflow of its products, the box is not small) */
+# define JO_3D_BOX_SPREAD_SHIFT              (2)
+# define JO_3D_BOX_SPREAD_ROUNDING           (8)
+# define JO_3D_BOX_SPREAD_MAX                (1ULL << 60)
 
 /** @brief Tolerance of the orthogonality of the rows of a matrix (see jo_3d_matrix_stretch()): the dot products of 2 rows
  *  under 1/2^shift of the longest one squared */
@@ -11740,10 +11770,14 @@ static bool                                 jo_3d_is_bounding_sphere_seen_in(con
     int                                     cy;
     int                                     right;
     int                                     bottom;
+    int                                     half_x;
+    int                                     half_y;
 
     if (radius <= 0 || (stretch = jo_3d_matrix_stretch(ctx->matrix)) <= 0)
         return (true);
     r = (jo_fixed)JO_MIN((long long)JO_DIV_BY_65536((unsigned long long)((long long)radius * stretch)) + 1, (long long)JO_FIXED_MAX);
+    // (a plain 32 bits value for GCC 8: taken from a 64 bits value, its products were 3 multiplications, not one)
+    __asm__ ("" : "+r" (r));
     jo_3d_transform_point_by((const jo_fixed (*)[3])ctx->matrix, center, &v);
     // Behind the near plane (the polygons all behind are not drawn) or beyond the depth limit of the window
     w = &__jo_vdp1_windows[window];
@@ -11755,8 +11789,14 @@ static bool                                 jo_3d_is_bounding_sphere_seen_in(con
     bottom = w->screen ? w->bottom - w->top : __jo_vdp1_system_clip_bottom;
     cx = JO_3D_WINDOW_CX(w);
     cy = JO_3D_WINDOW_CY(w);
-    return (!jo_3d_is_sphere_beyond_sides(v.x, v.z, r, JO_MAX(cx, right - cx), *ctx->projection_distance) &&
-            !jo_3d_is_sphere_beyond_sides(v.y, v.z, r, JO_MAX(cy, bottom - cy), *ctx->projection_distance));
+    half_x = JO_MAX(cx, right - cx);
+    half_y = JO_MAX(cy, bottom - cy);
+    if (jo_3d_is_sphere_beyond_sides(v.x, v.z, r, half_x, *ctx->projection_distance) ||
+        jo_3d_is_sphere_beyond_sides(v.y, v.z, r, half_y, *ctx->projection_distance))
+        return (false);
+    // (last: only the spheres on the screen pay for it)
+    return (__jo_3d_min_screen_size <= 0 || v.z <= r ||
+            !jo_3d_is_too_small(r, v.z - r, *ctx->projection_distance + JO_MULT_BY_65536(JO_MAX(half_x, half_y))));
 }
 
 bool                                        jo_3d_is_bounding_sphere_seen(const jo_pos3D_fixed * const center, const jo_fixed radius)
@@ -11794,10 +11834,12 @@ static  __jo_force_inline unsigned int      jo_3d_unsigned_abs(const int x)
  *  @param h Half sizes (the space of the object)
  *  @param half The longest side of the view from the center of the projection (pixels)
  *  @param pd Projection distance (below JO_3D_BOX_MAX_PROJECTION_DISTANCE)
+ *  @param spread (positive + negative) / 2^JO_3D_BOX_SPREAD_SHIFT added: at least pd x the extent of the box on the axis / 2
+ *  (|u - v| + |u + v| >= 2 |u|), for jo_3d_is_box_too_small()
  */
 static  __jo_force_inline bool              jo_3d_is_box_beyond_sides(const jo_fixed (* const m)[3], const int axis, const jo_fixed a,
                                                                       const jo_fixed z, const jo_fixed * const h, const int half,
-                                                                      const jo_fixed pd)
+                                                                      const jo_fixed pd, unsigned long long * const spread)
 {
     const long long                         along = (long long)a * pd;
     const long long                         depth = (long long)z * JO_MULT_BY_65536(half);
@@ -11817,8 +11859,31 @@ static  __jo_force_inline bool              jo_3d_is_box_beyond_sides(const jo_f
         positive += (unsigned long long)(jo_3d_unsigned_abs(p - q) + 1) * (unsigned int)h[j];
         negative += (unsigned long long)(jo_3d_unsigned_abs(p + q) + 1) * (unsigned int)h[j];
     }
+    *spread += (positive >> JO_3D_BOX_SPREAD_SHIFT) + (negative >> JO_3D_BOX_SPREAD_SHIFT);
     return ((along - depth > 0 && (unsigned long long)(along - depth) > positive) ||
             (-along - depth > 0 && (unsigned long long)(-along - depth) > negative));
+}
+
+/** @brief Check if an oriented box is smaller on the screen than jo_3d_set_min_screen_size(), without division: its size on
+ *  the screen is at most 2 x (its extents on the screen and in depth x pd) / its nearest depth; 3 for 2, as
+ *  jo_3d_is_too_small()
+ *  @param spread The sums of jo_3d_is_box_beyond_sides() (both axes)
+ *  @param nearest Depth of its nearest point (above 0)
+ *  @param ez Its extent in depth
+ *  @param pd Projection distance
+ *  @remarks Not inlined: inlined, GCC took its 32 bits values as 64 bits values (3 products for one); ez and pd unsigned:
+ *           signed, GCC 8 multiplied the sign of ez too
+ */
+static __attribute__((noinline)) bool      jo_3d_is_box_too_small(const unsigned long long spread, const jo_fixed nearest, const unsigned int ez,
+                                                                   const unsigned int pd)
+{
+    unsigned long long                      size;
+
+    if (spread >= JO_3D_BOX_SPREAD_MAX)
+        return (false);
+    // (the sums rounded down: one more per term)
+    size = JO_MULT_BY_2(spread) + JO_3D_BOX_SPREAD_ROUNDING + (unsigned long long)ez * pd;
+    return (JO_MULT_BY_2(size) + size < (unsigned long long)(unsigned int)nearest * (unsigned int)__jo_3d_min_screen_size);
 }
 
 /** @brief Check if an oriented bounding box can be seen with the matrix of a CPU in a window (see jo_3d_is_bounding_box_seen())
@@ -11834,6 +11899,7 @@ static bool                                 jo_3d_is_bounding_box_seen_in(const 
     const jo_vdp1_window                    *w;
     jo_pos3D_fixed                          v;
     unsigned long long                      depth_extent;
+    unsigned long long                      spread;
     long long                               ez;
     int                                     cx;
     int                                     cy;
@@ -11862,8 +11928,13 @@ static bool                                 jo_3d_is_bounding_box_seen_in(const 
     bottom = w->screen ? w->bottom - w->top : __jo_vdp1_system_clip_bottom;
     cx = JO_3D_WINDOW_CX(w);
     cy = JO_3D_WINDOW_CY(w);
-    return (!jo_3d_is_box_beyond_sides(m, 0, v.x, v.z, h, JO_MAX(cx, right - cx), *ctx->projection_distance) &&
-            !jo_3d_is_box_beyond_sides(m, 1, v.y, v.z, h, JO_MAX(cy, bottom - cy), *ctx->projection_distance));
+    spread = 0;
+    if (jo_3d_is_box_beyond_sides(m, 0, v.x, v.z, h, JO_MAX(cx, right - cx), *ctx->projection_distance, &spread) ||
+        jo_3d_is_box_beyond_sides(m, 1, v.y, v.z, h, JO_MAX(cy, bottom - cy), *ctx->projection_distance, &spread))
+        return (false);
+    // (last: only the boxes on the screen pay for it)
+    return (__jo_3d_min_screen_size <= 0 || (long long)v.z <= ez ||
+            !jo_3d_is_box_too_small(spread, v.z - (jo_fixed)ez, (unsigned int)ez, (unsigned int)*ctx->projection_distance));
 }
 
 bool                                        jo_3d_is_bounding_box_seen(const jo_pos3D_fixed * const center, const jo_pos3D_fixed * const half_size)

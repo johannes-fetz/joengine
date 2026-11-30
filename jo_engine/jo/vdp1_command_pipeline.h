@@ -350,6 +350,25 @@ void                        __jo_vdp1_set_window(const short left, const short t
  */
 void                        jo_3d_set_depth_limit(const int z);
 
+/** @brief Automatic depth limit of the windows of the screen: shortened after a late frame (see
+ *  jo_core_get_late_frame_count()) or a frame near the most VDP1 commands (see jo_vdp1_command_max()), then lengthened slowly
+ *  when the frames are on time again
+ *  @param min Shortest limit (world units)
+ *  @param max Longest limit (world units, the start), 0 or less: stop (the limits of jo_3d_set_depth_limit() again)
+ *  @remarks Each window keeps the shorter of its own limit (jo_3d_set_depth_limit(), jo_3d_window()) and of this one: the
+ *           same distance for all the views of a split screen. Not the off-screen window
+ *  @remarks Down by 1/8 of the range after a slow frame, up by 1/128 per frame after 30 frames on time
+ *  @remarks A frame slow for another reason (a loading) shortens it too: call it again after a loading to start from max
+ *  @remarks No gain when the frames are slow because of what is near the camera
+ */
+void                        jo_3d_set_auto_depth_limit(const int min, const int max);
+
+/** @brief The automatic depth limit now (see jo_3d_set_auto_depth_limit()), to move the fog or the far objects of the game
+ *  with it
+ *  @return World units, -1: off
+ */
+int                         jo_3d_get_auto_depth_limit(void);
+
 /** @brief The frame buffer is cleared at the start of each frame (see jo_3d_set_frame_clear()) */
 extern bool                 __jo_vdp1_frame_clear;
 

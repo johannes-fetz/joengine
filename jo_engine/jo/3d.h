@@ -1864,6 +1864,16 @@ bool                                jo_3d_is_bounding_sphere_seen(const jo_pos3D
 /** @brief jo_3d_is_bounding_sphere_seen() for the slave CPU: its matrix, its window, its projection (see jo_3d_slave_begin()) */
 bool                                jo_3d_slave_is_bounding_sphere_seen(const jo_pos3D_fixed * const center, const jo_fixed radius);
 
+/** @brief Smallest size on the screen of the objects tested by jo_3d_is_bounding_sphere_seen(), jo_3d_is_bounding_box_seen(),
+ *  jo_3d_is_sphere_visible() (and their versions for the slave CPU), so of the models drawn by jo_3d_model_draw(): a smaller
+ *  object (far away) is not drawn
+ *  @param pixels Size (Q16.16 pixels: the diameter of the sphere, the longest side of the box on the screen), 0: none
+ *  @remarks JO_FIXED_1 by default: the objects smaller than a pixel. The objects that must stay seen as a dot (lights far
+ *           away) are drawn without the test, or with the size set to 0 for them
+ *  @remarks Tested last (after the sides of the view): only the objects on the screen pay for it, a few products
+ */
+void                                jo_3d_set_min_screen_size(const jo_fixed pixels);
+
 /** @brief Check if the oriented bounding box of an object (in its own space) can be seen with the current matrix in the
  *  current window: the same planes as jo_3d_is_bounding_sphere_seen(), but tighter for the long or flat objects
  *  @param center Center of the box (the space of the object: the current matrix transforms it)

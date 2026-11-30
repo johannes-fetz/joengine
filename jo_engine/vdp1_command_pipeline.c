@@ -167,6 +167,24 @@ unsigned short                          __jo_vdp1_display_level = 1;
 jo_fixed                                __jo_vdp1_near_z = JO_MULT_BY_65536(JO_TV_WIDTH_2) >> 1;
 short                                   __jo_vdp1_system_clip_right = JO_TV_WIDTH - 1;
 short                                   __jo_vdp1_system_clip_bottom = JO_TV_HEIGHT - 1;
+/** @brief The depth limits of the windows set by the game (see jo_3d_set_depth_limit()): the windows keep the shorter of it and of
+ *  the automatic depth limit (see jo_3d_set_auto_depth_limit()) */
+static jo_fixed                         __jo_vdp1_set_zlimits[JO_VDP1_WINDOW_COUNT];
+/** @brief The automatic depth limit (JO_VDP1_NO_Z_LIMIT: off), its range, the frames left before it grows, the late frames
+ *  seen (see jo_core_get_late_frame_count()) */
+static jo_fixed                         __jo_vdp1_auto_zlimit = JO_VDP1_NO_Z_LIMIT;
+static jo_fixed                         __jo_vdp1_auto_zlimit_min;
+static jo_fixed                         __jo_vdp1_auto_zlimit_max;
+static int                              __jo_vdp1_auto_zlimit_hold;
+static unsigned int                     __jo_vdp1_auto_zlimit_late;
+/** @brief The automatic depth limit: shortened by 1/8 of its range after a slow frame, lengthened by 1/128 per frame */
+# define JO_VDP1_AUTO_ZLIMIT_DOWN_SHIFT     (3)
+# define JO_VDP1_AUTO_ZLIMIT_UP_SHIFT       (7)
+/** @brief Frames on time before the automatic depth limit grows again */
+# define JO_VDP1_AUTO_ZLIMIT_HOLD_FRAMES    (30)
+/** @brief A frame near the most VDP1 commands is slow (within 1/8), the limit grows under 3/4 of them only */
+# define JO_VDP1_AUTO_ZLIMIT_HIGH_SHIFT     (3)
+# define JO_VDP1_AUTO_ZLIMIT_LOW_SHIFT      (2)
 /** @brief The system clipping area in the local coordinates of each window, packed as the positions of the commands (right
  *  in the high half, bottom in the low half, see JO_VDP1_OUTSIDE()) for the pre-clipping of the sprites: a window with its
  *  own local coordinates (a screen of its own) has JO_VDP1_NO_PRE_CLIP_AREA (see jo_vdp1_update_pre_clip_areas()) */
@@ -552,12 +570,14 @@ void                                    __jo_vdp1_init(void)
         __jo_vdp1_windows[i].center_x = __jo_screen.width_2;
         __jo_vdp1_windows[i].center_y = __jo_screen.height_2;
         __jo_vdp1_windows[i].zlimit = JO_VDP1_NO_Z_LIMIT;
+        __jo_vdp1_set_zlimits[i] = JO_VDP1_NO_Z_LIMIT;
         __jo_vdp1_windows[i].clip_mode = 0;
         __jo_vdp1_windows[i].origin_x = 0;
         __jo_vdp1_windows[i].origin_y = 0;
         __jo_vdp1_windows[i].screen = false;
     }
     __jo_vdp1_current_window = 0;
+    __jo_vdp1_auto_zlimit = JO_VDP1_NO_Z_LIMIT;
     jo_vdp1_update_pre_clip_areas();
     __jo_vdp1_set_registers();
     JO_VDP1_PTMR = JO_VDP1_PTMR_AUTOMATIC_DRAW;
@@ -1454,6 +1474,63 @@ static void                             jo_vdp1_send_frame(void *argument)
 #endif
 }
 
+/** @brief The depth limit of a window: the one of the game, or the automatic one when it is shorter (not the off-screen window)
+ *  @param window Window
+ *  @param z Depth limit set by the game
+ */
+static  __jo_force_inline jo_fixed      jo_vdp1_window_zlimit(const int window, const jo_fixed z)
+{
+    return (window == JO_VDP1_OFF_SCREEN_WINDOW ? z : JO_MIN(z, __jo_vdp1_auto_zlimit));
+}
+
+/** @brief The automatic depth limit after a frame (see jo_3d_set_auto_depth_limit()), given to the windows for the next frame
+ *  @param count Commands of the frame
+ */
+static void                             jo_vdp1_update_auto_zlimit(const int count)
+{
+    const jo_fixed                      range = __jo_vdp1_auto_zlimit_max - __jo_vdp1_auto_zlimit_min;
+    const int                           max = jo_vdp1_command_max();
+    int                                 i;
+
+    if (__jo_vdp1_auto_zlimit == JO_VDP1_NO_Z_LIMIT)
+        return;
+    if (__jo_core_late_frames != __jo_vdp1_auto_zlimit_late || count > max - (int)((unsigned int)max >> JO_VDP1_AUTO_ZLIMIT_HIGH_SHIFT))
+    {
+        __jo_vdp1_auto_zlimit = JO_MAX(__jo_vdp1_auto_zlimit_min, __jo_vdp1_auto_zlimit - JO_MAX((jo_fixed)((unsigned int)range >> JO_VDP1_AUTO_ZLIMIT_DOWN_SHIFT), JO_FIXED_1));
+        __jo_vdp1_auto_zlimit_hold = JO_VDP1_AUTO_ZLIMIT_HOLD_FRAMES;
+    }
+    else if (__jo_vdp1_auto_zlimit_hold > 0)
+        --__jo_vdp1_auto_zlimit_hold;
+    else if (count < max - (int)((unsigned int)max >> JO_VDP1_AUTO_ZLIMIT_LOW_SHIFT))
+        __jo_vdp1_auto_zlimit = JO_MIN(__jo_vdp1_auto_zlimit_max, __jo_vdp1_auto_zlimit + JO_MAX((jo_fixed)((unsigned int)range >> JO_VDP1_AUTO_ZLIMIT_UP_SHIFT), 1));
+    __jo_vdp1_auto_zlimit_late = __jo_core_late_frames;
+    for (JO_ZERO(i); i < JO_VDP1_WINDOW_COUNT; ++i)
+        __jo_vdp1_windows[i].zlimit = jo_vdp1_window_zlimit(i, __jo_vdp1_set_zlimits[i]);
+}
+
+void                                    jo_3d_set_auto_depth_limit(const int min, const int max)
+{
+    int                                 i;
+
+    if (max <= 0 || max >= 0x7fff)
+        __jo_vdp1_auto_zlimit = JO_VDP1_NO_Z_LIMIT;
+    else
+    {
+        __jo_vdp1_auto_zlimit_max = JO_INT_TO_FIXED((jo_fixed)max);
+        __jo_vdp1_auto_zlimit_min = JO_INT_TO_FIXED((jo_fixed)JO_MIN(JO_MAX(min, 1), max));
+        __jo_vdp1_auto_zlimit = __jo_vdp1_auto_zlimit_max;
+        JO_ZERO(__jo_vdp1_auto_zlimit_hold);
+        __jo_vdp1_auto_zlimit_late = __jo_core_late_frames;
+    }
+    for (JO_ZERO(i); i < JO_VDP1_WINDOW_COUNT; ++i)
+        __jo_vdp1_windows[i].zlimit = jo_vdp1_window_zlimit(i, __jo_vdp1_set_zlimits[i]);
+}
+
+int                                     jo_3d_get_auto_depth_limit(void)
+{
+    return (__jo_vdp1_auto_zlimit == JO_VDP1_NO_Z_LIMIT ? -1 : JO_FIXED_TO_INT(__jo_vdp1_auto_zlimit));
+}
+
 void                                    __jo_vdp1_frame_start(void)
 {
     JO_SHARED(__jo_vdp1_frame_field) = JO_SHARED(__jo_vdp1_vblank_fields);
@@ -1490,6 +1567,7 @@ void                                    __jo_vdp1_end_frame(void)
     frame->windows_apart = __jo_vdp1_windows_apart;
     frame->off_screen_apart = __jo_vdp1_off_screen_window_only;
     __jo_vdp1_last_count = frame->count;
+    jo_vdp1_update_auto_zlimit(frame->count);
     // The pace of the images (see JO_VDP1_PACED): the table is sent in the last field of the frame at the earliest, the
     // VDP1 takes it at the VBLANK that starts the next frame (the master CPU waits for that VBLANK anyway)
     // (at 60 frames per second there is no field to wait for)
@@ -2255,7 +2333,8 @@ void                                    __jo_vdp1_set_window(const short left, c
     w->top = top;
     w->right = right;
     w->bottom = bottom;
-    w->zlimit = JO_INT_TO_FIXED((jo_fixed)zlimit);
+    __jo_vdp1_set_zlimits[__jo_vdp1_current_window] = JO_INT_TO_FIXED((jo_fixed)zlimit);
+    w->zlimit = jo_vdp1_window_zlimit(__jo_vdp1_current_window, __jo_vdp1_set_zlimits[__jo_vdp1_current_window]);
     w->center_x = center_x;
     w->center_y = center_y;
     // (a clipped window of windows apart: its own screen, see jo_3d_window_clip())
@@ -2267,7 +2346,8 @@ void                                    __jo_vdp1_set_window(const short left, c
 
 void                                    jo_3d_set_depth_limit(const int z)
 {
-    __jo_vdp1_windows[__jo_vdp1_current_window].zlimit = z < 0 || z >= 0x7fff ? JO_VDP1_NO_Z_LIMIT : JO_INT_TO_FIXED((jo_fixed)z);
+    __jo_vdp1_set_zlimits[__jo_vdp1_current_window] = z < 0 || z >= 0x7fff ? JO_VDP1_NO_Z_LIMIT : JO_INT_TO_FIXED((jo_fixed)z);
+    __jo_vdp1_windows[__jo_vdp1_current_window].zlimit = jo_vdp1_window_zlimit(__jo_vdp1_current_window, __jo_vdp1_set_zlimits[__jo_vdp1_current_window]);
 }
 
 void                                    __jo_vdp1_set_window_clip(const bool clip)
