@@ -85,6 +85,8 @@ int             jo_3d_render_to_image_add_sprite(void);
 /** @brief The image (32768 colors, the background transparent): the frame drawn before, updated when the VDP1 finishes a
  *  frame (show it on NBG1 with jo_vdp2_set_nbg1_image(), read its pixels)
  *  @return The image, JO_NULL if the render to image is not running
+ *  @remarks Its pixels read by the master CPU: the image of the last VBLANK (its cache is purged at each VBLANK, the DMA
+ *  writes the next image during the frame); the slave CPU purges its cache before each of its jobs
  */
 const jo_img    *jo_3d_render_to_image_get(void);
 
