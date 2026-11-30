@@ -171,6 +171,9 @@ void                jo_palette_set_light_shades(jo_palette * const palette, cons
     int             g;
     int             b;
 
+    // (the color RAM full: no palette)
+    if (palette->data == JO_NULL)
+        return ;
     for (JO_ZERO(s); s < levels; ++s)
     {
         // Light level of the shade (0 to 31, 16 = the color itself): from 35 % of the color to 125 %. The shade levels / 2
