@@ -329,6 +329,8 @@ static bool                         jo_audio_job_post(jo_audio_job_area * const 
     volatile unsigned int           *dst32;
     volatile unsigned short         *dst16;
     unsigned int                    size;
+    unsigned int                    full;
+    unsigned int                    tail;
     unsigned int                    at;
     unsigned int                    i;
     unsigned int                    k;
@@ -347,18 +349,26 @@ static bool                         jo_audio_job_post(jo_audio_job_area * const 
         }
         jo_cpu_pause();
     }
-    // The bytes (by 32 bits when the data is aligned: the writes on the B bus are slow)
-    if (((unsigned int)data & 3) == 0)
+    // The bytes (by 32 bits when the data is aligned: the writes on the B bus are slow), the last word completed with zeros
+    full = bytes & ~(sizeof(unsigned int) - 1);
+    if (JO_MOD_POW2((unsigned int)data, sizeof(unsigned int)) == 0)
     {
         dst32 = (volatile unsigned int *)(JO_SOUND_RAM + area->start + at);
-        for (JO_ZERO(i); i < size; i += 4)
+        for (JO_ZERO(i); i < full; i += sizeof(unsigned int))
             *dst32++ = *(const unsigned int *)(data + i);
     }
     else
     {
         dst16 = (volatile unsigned short *)(JO_SOUND_RAM + area->start + at);
-        for (JO_ZERO(i); i < size; i += 2)
+        for (JO_ZERO(i); i < full; i += sizeof(unsigned short))
             *dst16++ = (unsigned short)((data[i] << 8) | data[i + 1]);
+    }
+    if (full < bytes)
+    {
+        JO_ZERO(tail);
+        for (i = full; i < bytes; ++i)
+            tail |= (unsigned int)data[i] << JO_MULT_BY_8(sizeof(unsigned int) - 1 - (i - full));
+        *(volatile unsigned int *)(JO_SOUND_RAM + area->start + at + full) = tail;
     }
     area->head = at + size;
     i = __jo_audio_job_head & (JO_DRIVER_JOB_LENGTH - 1);
@@ -2217,7 +2227,8 @@ static unsigned int                 jo_audio_music_post_ima(const unsigned int c
                                header + bytes, __jo_audio_music_sound_ram, JO_AUDIO_MUSIC_RING_SAMPLES,
                                __jo_audio_music.written))
         {
-            // (the driver stopped: the block from its start again, decoded by the SH-2)
+            // (the driver stopped: the block from its start again, decoded by the SH-2 at the place of its first sample)
+            __jo_audio_music.written -= __jo_audio_music.samples_per_block - __jo_audio_music.ima_left;
             JO_ZERO(__jo_audio_music.ima_left);
             break;
         }
@@ -2926,6 +2937,10 @@ unsigned int                        jo_audio_get_music_underruns(void)
 # define JO_AUDIO_STREAM_BLOCK_SAMPLES      (4096)
 /** @brief The compressed bytes of a stream given to the 68000 (IMA ADPCM) */
 # define JO_AUDIO_STREAM_JOB_AREA_SIZE      (8192)
+/** @brief Fewest blocks in the ring (one block: the block played never changes) */
+# define JO_AUDIO_STREAM_MIN_BLOCKS         (2)
+/** @brief Most blocks in the ring (the SCSP tells the block it plays on 4 bits) */
+# define JO_AUDIO_STREAM_MAX_BLOCKS         (16)
 /** @brief Samples decoded by the SH-2 before they are written in the sound RAM (IMA ADPCM without the driver) */
 # define JO_AUDIO_STREAM_STAGE_SAMPLES      (256)
 
@@ -3059,11 +3074,12 @@ bool                                jo_audio_stream_open(const jo_audio_stream_f
     unsigned int                    size;
     unsigned int                    i;
 
-    if (channels < 1 || channels > 2 || rate < 4000 || rate > 88200 || ring_samples < JO_AUDIO_STREAM_BLOCK_SAMPLES ||
-        ring_samples > 16 * JO_AUDIO_STREAM_BLOCK_SAMPLES || (ring_samples & (ring_samples - 1)) != 0)
+    if (channels < 1 || channels > 2 || rate < 4000 || rate > 88200 ||
+        ring_samples < JO_AUDIO_STREAM_MIN_BLOCKS * JO_AUDIO_STREAM_BLOCK_SAMPLES ||
+        ring_samples > JO_AUDIO_STREAM_MAX_BLOCKS * JO_AUDIO_STREAM_BLOCK_SAMPLES || (ring_samples & (ring_samples - 1)) != 0)
     {
 #ifdef JO_DEBUG
-        jo_core_error("Stream: 1 or 2 channels, 4000 to 88200 Hz, 4096 to 65536 samples (a power of 2)");
+        jo_core_error("Stream: 1 or 2 channels, 4000 to 88200 Hz, 8192 to 65536 samples (a power of 2)");
 #endif
         return (false);
     }
@@ -3106,12 +3122,34 @@ bool                                jo_audio_stream_open(const jo_audio_stream_f
     return (true);
 }
 
+/** @brief Samples written too late (their place played): the rest of the block played silenced, the next ones written
+ *  in the next block */
+static void                         jo_audio_stream_catch_up(void)
+{
+    volatile unsigned int           *block;
+    unsigned int                    start;
+    unsigned int                    c;
+    unsigned int                    i;
+
+    if (!__jo_audio_stream.playing || (int)(__jo_audio_stream.written - jo_audio_stream_played()) >= 0)
+        return;
+    start = JO_MULT_BY_2((__jo_audio_stream.played_blocks * JO_AUDIO_STREAM_BLOCK_SAMPLES) & (__jo_audio_stream.ring_samples - 1));
+    for (JO_ZERO(c); c < __jo_audio_stream.channels; ++c)
+    {
+        block = (volatile unsigned int *)(JO_SOUND_RAM + __jo_audio_stream.sound_ram + c * __jo_audio_stream.side_size + start);
+        for (JO_ZERO(i); i < JO_DIV_BY_2(JO_AUDIO_STREAM_BLOCK_SAMPLES); ++i)
+            block[i] = 0;
+    }
+    __jo_audio_stream.written = (__jo_audio_stream.played_blocks + 1) * JO_AUDIO_STREAM_BLOCK_SAMPLES;
+}
+
 unsigned int                        jo_audio_stream_room(void)
 {
     unsigned int                    played;
 
     if (!__jo_audio_stream.open)
         return (0);
+    jo_audio_stream_catch_up();
     // (the samples of the blocks played: the block played now is not overwritten)
     played = __jo_audio_stream.playing ? __jo_audio_stream.played_blocks * JO_AUDIO_STREAM_BLOCK_SAMPLES : 0;
     return (played + __jo_audio_stream.ring_samples - __jo_audio_stream.written);

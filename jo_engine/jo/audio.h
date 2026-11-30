@@ -399,7 +399,7 @@ typedef enum
  *  @param format Format of the samples given to jo_audio_stream_write()
  *  @param channels 1 or 2 (2: left and right)
  *  @param rate Samples per second (4000 to 88200: 22050 for a voice, 44100 for a music)
- *  @param ring_samples Samples per channel in the ring: 4096 to 65536, a power of 2 (16384: 0.37 s at 44100 Hz). The
+ *  @param ring_samples Samples per channel in the ring: 8192 to 65536, a power of 2 (16384: 0.37 s at 44100 Hz). The
  *  game can write the ring ahead by this many samples (minus the block of 4096 played)
  *  @return false if the sound RAM has no room (the ring: ring_samples x 2 bytes per channel, 8 KB more for IMA ADPCM with
  *  the sound driver)
@@ -420,6 +420,8 @@ bool            jo_audio_stream_write(const void * const data, const unsigned in
 
 /** @brief Samples per channel that can be written now (jo_audio_stream_write())
  *  @return Count
+ *  @remarks Samples written too late (the SCSP played their place): the rest of the block played is silenced and the next
+ *  samples go to the next block (jo_audio_stream_written() jumps forward)
  */
 unsigned int    jo_audio_stream_room(void);
 
