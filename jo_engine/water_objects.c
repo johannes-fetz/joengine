@@ -535,7 +535,7 @@ static int                  seen_rgb_texture(const jo_water * const w, const int
     for (JO_ZERO(k); k < size; ++k)
     {
         c = from[k];
-        img.data[k] = c == JO_COLOR_Transparent || (c & 0x7FFF) == 0x7FFF ? c : jo_water_seen_color(w, c, amount);
+        img.data[k] = c == JO_COLOR_Transparent || c == JO_VDP1_RGB_END_CODE ? c : jo_water_seen_color(w, c, amount);
     }
     k = jo_sprite_add(&img);
     jo_free(img.data);

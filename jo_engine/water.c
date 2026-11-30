@@ -88,8 +88,10 @@
 # define FOAM_GRID          (1 << FOAM_GRID_SHIFT)
 # define FOAM_CELL_SHIFT    (3)
 # define FOAM_REGION_SHIFT  (FOAM_GRID_SHIFT + FOAM_CELL_SHIFT)
-/** @brief Cells of the depth map per side of a block (see jo_water_set_depth_map()) */
-# define DEPTH_BLOCK        (4)
+/** @brief Cells of the depth map per side of a block at least, blocks per side of the map at most (see
+ *  jo_water_set_depth_map()) */
+# define DEPTH_BLOCK_SHIFT  (2)
+# define DEPTH_BLOCKS       (16)
 /** @brief Levels where the vertices take the foam of the grid (quads of 8 and 16 units), the reflections of the clouds */
 # define FOAM_LEVELS        (2)
 # define REFLECTION_LEVELS  (2)
@@ -289,10 +291,11 @@ struct                      s_jo_water
     unsigned short          bottom_cache[BOTTOM_PHASES][BOTTOM_LUTS][16] __attribute__((aligned(4)));
     int                     bottom_phase;   // The place of the band of light in the VRAM (-1: none yet)
     jo_3d_polygon_attribute bottomy;
-    // The depth map (see jo_water_set_depth_map()); its blocks of DEPTH_BLOCK x DEPTH_BLOCK cells with shallow water (a row
-    // of vertices out of them: deep, no lookup)
-    unsigned char           depth_blocks[256];
+    // The depth map (see jo_water_set_depth_map()); its blocks of 2^depth_block_shift cells per side with shallow water (a
+    // row of vertices out of them: deep, no lookup)
+    unsigned char           depth_blocks[DEPTH_BLOCKS * DEPTH_BLOCKS];
     int                     depth_block_count;
+    int                     depth_block_shift;
     const unsigned char     *depth_map;
     int                     depth_size;
     int                     depth_shift;
@@ -906,8 +909,12 @@ void                        jo_water_set_depth_map(jo_water * const w, const uns
     w->depth_shift = shift;
     w->depth_x = x;
     w->depth_z = z;
-    // The blocks with shallow water (or next to it: the interpolation reads the next cells)
-    w->depth_block_count = JO_MIN(16, size / DEPTH_BLOCK);
+    // The blocks with shallow water (or next to it: the interpolation reads the next cells), bigger for a big map (the
+    // whole map in the blocks)
+    w->depth_block_shift = DEPTH_BLOCK_SHIFT;
+    while ((DEPTH_BLOCKS << w->depth_block_shift) < size)
+        ++w->depth_block_shift;
+    w->depth_block_count = (size + (1 << w->depth_block_shift) - 1) >> w->depth_block_shift;
     jo_memset(w->depth_blocks, 0, sizeof(w->depth_blocks));
     if (map == JO_NULL)
         return;
@@ -917,9 +924,9 @@ void                        jo_water_set_depth_map(jo_water * const w, const uns
                 for (n = 0; n < 9; ++n)
                 {
                     // (the block of the cell and the blocks of its neighbors)
-                    if ((i + n % 3 - 1) / DEPTH_BLOCK < w->depth_block_count && (j + n / 3 - 1) / DEPTH_BLOCK < w->depth_block_count &&
-                        i + n % 3 - 1 >= 0 && j + n / 3 - 1 >= 0)
-                        w->depth_blocks[((j + n / 3 - 1) / DEPTH_BLOCK) * 16 + (i + n % 3 - 1) / DEPTH_BLOCK] = 1;
+                    if (i + n % 3 - 1 >= 0 && j + n / 3 - 1 >= 0 && ((i + n % 3 - 1) >> w->depth_block_shift) < w->depth_block_count &&
+                        ((j + n / 3 - 1) >> w->depth_block_shift) < w->depth_block_count)
+                        w->depth_blocks[((j + n / 3 - 1) >> w->depth_block_shift) * DEPTH_BLOCKS + ((i + n % 3 - 1) >> w->depth_block_shift)] = 1;
                 }
 }
 
@@ -931,14 +938,14 @@ static bool                 shallow_row(const jo_water * const w, const int z, c
     int                     b1;
     int                     block;
 
-    block = DEPTH_BLOCK << w->depth_shift;
+    block = 1 << (w->depth_block_shift + w->depth_shift);
     bj = (z - w->depth_z) / block;
     if (z < w->depth_z || bj >= w->depth_block_count)
         return (false);
     b0 = JO_MAX(0, (x0 - w->depth_x) / block);
     b1 = JO_MIN(w->depth_block_count - 1, (x1 - w->depth_x) / block);
     for (; b0 <= b1; ++b0)
-        if (w->depth_blocks[bj * 16 + b0])
+        if (w->depth_blocks[bj * DEPTH_BLOCKS + b0])
             return (true);
     return (false);
 }
