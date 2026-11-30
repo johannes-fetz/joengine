@@ -1864,6 +1864,19 @@ bool                                jo_3d_is_bounding_sphere_seen(const jo_pos3D
 /** @brief jo_3d_is_bounding_sphere_seen() for the slave CPU: its matrix, its window, its projection (see jo_3d_slave_begin()) */
 bool                                jo_3d_slave_is_bounding_sphere_seen(const jo_pos3D_fixed * const center, const jo_fixed radius);
 
+/** @brief Check if the oriented bounding box of an object (in its own space) can be seen with the current matrix in the
+ *  current window: the same planes as jo_3d_is_bounding_sphere_seen(), but tighter for the long or flat objects
+ *  @param center Center of the box (the space of the object: the current matrix transforms it)
+ *  @param half_size Half sizes on x, y and z (Q16.16, the space of the object), one below 0: always seen
+ *  @return true if a part of the box may be in the view (the test is conservative)
+ *  @remarks About 20 products more than jo_3d_is_bounding_sphere_seen(): still much less than the vertices of a model
+ *  @remarks jo_3d_mesh_get_bounding_box() gives the box of a mesh
+ */
+bool                                jo_3d_is_bounding_box_seen(const jo_pos3D_fixed * const center, const jo_pos3D_fixed * const half_size);
+
+/** @brief jo_3d_is_bounding_box_seen() for the slave CPU: its matrix, its window, its projection (see jo_3d_slave_begin()) */
+bool                                jo_3d_slave_is_bounding_box_seen(const jo_pos3D_fixed * const center, const jo_pos3D_fixed * const half_size);
+
 /** @brief A rectangle of the screen (pixels, the edges are in it) */
 typedef struct
 {
@@ -1894,6 +1907,15 @@ bool                                jo_3d_get_view_rect(jo_3d_rect * const rect)
  *  of the view
  */
 int                                 jo_3d_mesh_get_bounding_sphere(const jo_3d_mesh * const mesh, jo_pos3D_fixed * const center);
+
+/** @brief Bounding box of the points of a mesh
+ *  @param mesh Mesh
+ *  @param center Center of the box (output, in the space of the mesh)
+ *  @param half_size Half sizes on x, y and z (output, one more than the points: they are rounded to whole units)
+ *  @remarks Computed once (when the mesh is loaded), then used with jo_3d_is_bounding_box_seen()
+ */
+void                                jo_3d_mesh_get_bounding_box(const jo_3d_mesh * const mesh, jo_pos3D_fixed * const center,
+                                                                jo_pos3D_fixed * const half_size);
 
 /** @brief Plane of a polygon for the rays (see jo_3d_mesh_create_ray_planes()): the normal and its distance, without the
  *  vertices (the models are in the slow work RAM) */

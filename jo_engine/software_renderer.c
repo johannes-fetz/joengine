@@ -593,20 +593,28 @@ static __jo_force_inline int                jo_sr_div64(const int high, const un
     return (JO_SH2_DVDNTL);
 }
 
-/** @brief Start the division of jo_sr_w() (the CPU works during the division, read by jo_sr_w_result()) */
+/** @brief Start the division of jo_sr_w() (the CPU works during the division, read by jo_sr_w_result()). Not positive:
+ *  JO_FIXED_MAX / 1 (the result always read from the division unit: a choice with a constant made GCC multiply it by 3
+ *  products, not one dmuls.l)
+ */
 static __jo_force_inline void               jo_sr_w_start(const int inverse_w)
 {
-    if (inverse_w <= 0)
+    if (inverse_w > 0)
+    {
+        JO_SH2_DVSR = inverse_w;
+        JO_SH2_DVDNTH = 1 << (40 - 32);
+        JO_SH2_DVDNTL = 0;
         return;
-    JO_SH2_DVSR = inverse_w;
-    JO_SH2_DVDNTH = 1 << (40 - 32);
-    JO_SH2_DVDNTL = 0;
+    }
+    JO_SH2_DVSR = 1;
+    JO_SH2_DVDNTH = 0;
+    JO_SH2_DVDNTL = JO_FIXED_MAX;
 }
 
 /** @brief The result of jo_sr_w_start() (waits for the end of the division) */
-static __jo_force_inline jo_fixed           jo_sr_w_result(const int inverse_w)
+static __jo_force_inline jo_fixed           jo_sr_w_result(void)
 {
-    return (inverse_w > 0 ? JO_SH2_DVDNTL : JO_FIXED_MAX);
+    return (JO_SH2_DVDNTL);
 }
 
 /** @brief Bits of a quotient of the division unit (signed 32 bits) */
@@ -633,7 +641,7 @@ static __jo_force_inline jo_fixed           jo_sr_w(const int inverse_w)
 {
     // (2^40 / (2^24 / w) = w x 2^16)
     jo_sr_w_start(inverse_w);
-    return (jo_sr_w_result(inverse_w));
+    return (jo_sr_w_result());
 }
 
 /** @brief A texel (repeated: the coordinates wrap around the texture)
@@ -1117,7 +1125,7 @@ static void                                 jo_sr_fill_triangle(const jo_softwar
             jo_sr_w_start(v[JO_SR_INVERSE_W]);
             for (first = x; first < x_end; first += count, count = next)
             {
-                w = jo_sr_w_result(v[JO_SR_INVERSE_W]);
+                w = jo_sr_w_result();
                 u1 = jo_fixed_mult(v[JO_SR_U], w);
                 v1 = jo_fixed_mult(v[JO_SR_V], w);
                 du = count == JO_SR_SPAN ? (u1 - u0) >> JO_SR_SPAN_SHIFT : (u1 - u0) / count;

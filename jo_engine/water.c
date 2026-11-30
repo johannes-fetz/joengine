@@ -398,6 +398,16 @@ static  __jo_force_inline jo_fixed  fast_sin(const int angle)
     return (sines[((unsigned int)angle >> 8) & 255]);
 }
 
+/** @brief Arithmetic right shift (x >> n, rounded toward minus infinity) of any value, by logical shifts: the SH-2 shifts
+ *  arithmetically by one bit only, GCC called a routine of its library for each (see jo_shift_right8())
+ *  @param x Value
+ *  @param n Bits (a constant)
+ */
+static  __jo_force_inline int  shift_right(const int x, const int n)
+{
+    return (x < 0 ? (int)~(~(unsigned int)x >> n) : (int)((unsigned int)x >> n));
+}
+
 /** @brief A value rounded down to a multiple of step (negative values too) */
 static int                  snap(const int value, const int step)
 {
@@ -894,7 +904,7 @@ static  __jo_force_inline int  foam_of(const foam_cell * const c, const int fram
     age = (unsigned short)(frame - c->time);
     if (age >= c->life * 4)
         return (0);
-    return (255 - ((age * foam_inverses[c->life]) >> 8));
+    return (255 - (int)((unsigned int)(age * foam_inverses[c->life]) >> 8));
 }
 
 void                        jo_water_set_depth_map(jo_water * const w, const unsigned char * const map, const int size, const int shift,
@@ -1866,17 +1876,12 @@ static  __jo_force_inline void  wave_span(jo_fixed * const row, const bool set, 
             row[i] += table[(phase >> 8) & 255];
 }
 
-/** @brief Fade of the waves of a level at a point: 1 inside, 0 on its edge (jo_fixed)
+/** @brief Distance of a point to the edge of a level (units): the waves of the level fade out from config.fade to 0
  *  @param edge_z Distance to the edge along z (units)
  */
-static  __jo_force_inline jo_fixed  fade_at(const jo_water * const w, const int level, const int x, const int edge_z)
+static  __jo_force_inline int       fade_edge(const jo_water * const w, const int level, const int x, const int edge_z)
 {
-    int                     edge;
-
-    edge = JO_MIN(edge_z, JO_MIN(x - w->bound_x[level], w->bound_x[level] + w->bound_side[level] - x));
-    if (edge >= w->config.fade)
-        return (JO_FIXED_1);
-    return (JO_MAX(0, edge) * (JO_FIXED_1 / w->config.fade));
+    return (JO_MIN(edge_z, JO_MIN(x - w->bound_x[level], w->bound_x[level] + w->bound_side[level] - x)));
 }
 
 /** @brief Heights of rows of a level (on either CPU: it only writes the heights of these rows, not those inside its hole)
@@ -1900,6 +1905,9 @@ static void                 level_heights(const int k, const int first, const in
     int                     start;
     int                     end;
     int                     edge_z;
+    int                     edge;
+    int                     fade;
+    jo_fixed                fade_step;
     int                     events;
     int                     lo;
     int                     hi;
@@ -1978,6 +1986,10 @@ static void                 level_heights(const int k, const int first, const in
                 continue;
             }
             edge_z = JO_MIN(z - w->bound_z[l], w->bound_z[l] + w->bound_side[l] - z);
+            // (the step of the fade divided once per row, not per vertex (a call of the library); inside, the wave as it
+            // is: the same as x 1, without a product)
+            fade = w->config.fade;
+            fade_step = fade > 0 ? JO_FIXED_1 / fade : 0;
             for (i = lo; i < hi; ++i)
             {
                 if (i == end)
@@ -1985,7 +1997,8 @@ static void                 level_heights(const int k, const int first, const in
                 if (i >= hi)
                     break;
                 x = g->origin_x + i * g->cell;
-                row[i] += jo_fixed_mult(rows[l][i], fade_at(w, l, x, edge_z));
+                edge = fade_edge(w, l, x, edge_z);
+                row[i] += edge >= fade ? rows[l][i] : jo_fixed_mult(rows[l][i], JO_MAX(0, edge) * fade_step);
             }
         }
     }
@@ -2146,9 +2159,10 @@ static void                 blend_edge(jo_water * const w, const int k)
         else
         {
             if (fi)
-                c = jo_color_mix(c, pc[1], (fi * g->inv_ratio) >> 8);
+                c = jo_color_mix(c, pc[1], (int)((unsigned int)(fi * g->inv_ratio) >> 8));
             if (fj)
-                c = jo_color_mix(c, fi ? jo_color_mix(pc[v], pc[v + 1], (fi * g->inv_ratio) >> 8) : pc[v], (fj * g->inv_ratio) >> 8);
+                c = jo_color_mix(c, fi ? jo_color_mix(pc[v], pc[v + 1], (int)((unsigned int)(fi * g->inv_ratio) >> 8)) : pc[v],
+                                 (int)((unsigned int)(fj * g->inv_ratio) >> 8));
         }
         // (on the edge: its color; then half of it)
         own = g->colors[g->blend_vertex[n]];
@@ -2267,7 +2281,7 @@ static jo_color             vertex_color(const jo_water * const w, const int x, 
     b = c->deep.b + ((near * (c->shallow.b - c->deep.b)) >> 16);
     // The slopes (limited: a high wave is steep), the caustics near the camera
     base = JO_MAX(c->slope_light_min, JO_MIN(c->slope_light_max, ((ns - w->sun_y) * SLOPE_LIGHT) >> 16)) +
-           (((near >> 8) * (light >> 8)) >> 16);
+           ((((int)((unsigned int)near >> 8)) * jo_shift_right8(light)) >> 16);
     // The sky at a low angle: pale blue
     sky = ((JO_FIXED_1 - JO_MAX(0, JO_MIN(JO_FIXED_1, nv))) * c->sky) >> 16;
     // The clouds: R = 2 (N.V) N - V, on a plane above: R.x / R.y, R.z / R.y in the map of the clouds (and the position: they
@@ -2279,10 +2293,10 @@ static jo_color             vertex_color(const jo_water * const w, const int x, 
         rx = -jo_fixed_mult(ry, nx) - vx;
         rz = -jo_fixed_mult(ry, nz) - vz;
         ry -= vy;
-        ry = reflection_inverses[JO_MAX(0, JO_MIN(64, ry >> 10))];
+        ry = reflection_inverses[JO_MAX(0, JO_MIN(64, shift_right(ry, 10)))];
         clouds = __jo_water_sky_reflection[((((rz * ry) >> 16) + (z >> REFLECTION_DRIFT)) & (SKY_REFLECTION_SIZE - 1)) * SKY_REFLECTION_SIZE +
                                 ((((rx * ry) >> 16) + (x >> REFLECTION_DRIFT)) & (SKY_REFLECTION_SIZE - 1))];
-        clouds = (clouds * c->reflection * (JO_FIXED_1 / 4 + JO_FIXED_1 - JO_MAX(0, JO_MIN(JO_FIXED_1, nv)))) >> 24;
+        clouds = shift_right(clouds * c->reflection * (JO_FIXED_1 / 4 + JO_FIXED_1 - JO_MAX(0, JO_MIN(JO_FIXED_1, nv))), 24);
     }
     white = JO_MIN(WHITE_MAX, ((spot * c->spot) >> 16) + glint + clouds);
     // The shallow water: lighter (the sand under it), the waves break on the shore (bands of foam that come in)
@@ -2290,22 +2304,22 @@ static jo_color             vertex_color(const jo_water * const w, const int x, 
     {
         shallow = w->shallow_scale != 0 ? (int)(((unsigned int)(c->shallow_depth - depth) * w->shallow_scale) >> 16) :
                                           (c->shallow_depth - depth) * 256 / c->shallow_depth;
-        r += (c->shore.r * shallow) >> 8;
-        g += (c->shore.g * shallow) >> 8;
-        b += (c->shore.b * shallow) >> 8;
+        r += jo_shift_right8(c->shore.r * shallow);
+        g += jo_shift_right8(c->shore.g * shallow);
+        b += jo_shift_right8(c->shore.b * shallow);
         if (c->surf > 0 && depth < 64)
         {
             shallow = fast_sin(depth * 1024 + w->frame * 180) + JO_FIXED_1 / 3;
             if (shallow > 0)
-                foam = JO_MAX(foam, (((shallow >> 8) * (64 - depth)) * c->surf) >> 14);
+                foam = JO_MAX(foam, shift_right(((int)((unsigned int)shallow >> 8) * (64 - depth)) * c->surf, 14));
         }
     }
     // Foam: white on all the slopes (the shadow of a slope lighter)
     if (foam > 0)
     {
-        white = JO_MIN(FOAM_WHITE_MAX, white + ((foam * c->foam_white) >> 8));
+        white = JO_MIN(FOAM_WHITE_MAX, white + jo_shift_right8(foam * c->foam_white));
         if (base < 0)
-            base = (base * (256 - foam)) >> 8;
+            base = jo_shift_right8(base * (256 - foam));
     }
     r = soft_top(r + base + sky / 3 + white);
     g = soft_top(g + base + sky * 2 / 3 + white);

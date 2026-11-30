@@ -1889,13 +1889,12 @@ static  __jo_force_inline jo_fixed      jo_vdp1_window_center_y(void)
 }
 
 /** @brief Perspective scale at a depth
- *  @param z Depth
+ *  @param z Depth, beyond the near clipping plane (positive: checked by jo_vdp1_is_sprite_visible() before. A test of z
+ *  here made GCC multiply the scale by 3 products, not one dmuls.l)
  *  @return projection distance / z
  */
 static  __jo_force_inline jo_fixed      jo_vdp1_perspective_scale(const jo_fixed z)
 {
-    if (z <= 0)
-        return (0);
     return (jo_fixed_div(__jo_vdp1_projection_distance, z));
 }
 

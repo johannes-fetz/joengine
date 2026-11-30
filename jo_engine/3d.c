@@ -236,6 +236,9 @@ static jo_3d_view_position                  __jo_3d_view[JO_3D_MAX_VERTICES] JO_
 /** @brief Fog: bits of the fraction of a step of the curve (see jo_3d_fog_factor()) */
 # define JO_3D_FOG_FRACTION_BITS            (8)
 # define JO_3D_FOG_FRACTION_MASK            ((1 << JO_3D_FOG_FRACTION_BITS) - 1)
+# if JO_3D_FOG_FRACTION_BITS != 8
+#  error "The fog shifts its fractions by jo_shift_right8() (see jo_3d_fog_factor(), jo_3d_apply_fog())"
+# endif
 /** @brief Fog: shortest distance between its start and its end (Q16.16, see jo_3d_set_fog()) */
 # define JO_3D_FOG_MIN_RANGE                (JO_FIXED_1)
 /** @brief Fog: colors of a 16 colors texture (4 bits a pixel, see jo_3d_lut_mean_color()) */
@@ -3008,7 +3011,8 @@ static  __jo_force_inline int               jo_3d_fog_factor(const jo_3d_fog * c
     q = (unsigned int)(((unsigned long long)(unsigned int)(z - fog->start) * fog->scale) >> 32);
     i = (int)(q >> JO_3D_FOG_FRACTION_BITS);
     f = fog->curve[i];
-    return (f + (((fog->curve[i + 1] - f) * (int)(q & JO_3D_FOG_FRACTION_MASK)) >> JO_3D_FOG_FRACTION_BITS));
+    // (jo_shift_right8(): the same shift without a routine of the library, the difference can be negative)
+    return (f + jo_shift_right8((fog->curve[i + 1] - f) * (int)(q & JO_3D_FOG_FRACTION_MASK)));
 }
 
 /** @brief Mean color of the pixels of a 16 colors texture that are not transparent (the color 0)
@@ -3223,7 +3227,7 @@ static __attribute__((noinline)) void       jo_3d_apply_fog(jo_3d_cpu_context * 
         lit[2] = jo_3d_fog_clamp(material[2] + JO_COLOR_SATURN_GET_B(base[i]) - JO_3D_LIGHT_NEUTRAL_LEVEL);
         for (JO_ZERO(c); c < JO_3D_FOG_COMPONENTS; ++c)
         {
-            target[i][c] = lit[c] + (((fog_color[c] - lit[c]) * f[i] + JO_DIV_BY_2(JO_3D_FOG_OPAQUE)) >> JO_3D_FOG_FRACTION_BITS);
+            target[i][c] = lit[c] + jo_shift_right8((fog_color[c] - lit[c]) * f[i] + JO_DIV_BY_2(JO_3D_FOG_OPAQUE));
             mean[c] += target[i][c];
         }
     }
@@ -11070,21 +11074,19 @@ bool                jo_3d_create_sprite_quad(const int sprite_id)
     return (true);
 }
 
-int                                         jo_3d_mesh_get_bounding_sphere(const jo_3d_mesh * const mesh, jo_pos3D_fixed * const center)
+/** @brief The bounds of the points of a mesh (whole units)
+ *  @param lo x, y, z min (output)
+ *  @param hi x, y, z max (output)
+ *  @return false if the mesh has no point
+ */
+static bool                                 jo_3d_mesh_get_whole_bounds(const jo_3d_mesh * const mesh, int * const lo, int * const hi)
 {
-    int                                     lo[3];
-    int                                     hi[3];
     const jo_fixed                          *v;
     unsigned int                            j;
     int                                     k;
 
     if (mesh->data.point_count == 0)
-    {
-        center->x = 0;
-        center->y = 0;
-        center->z = 0;
-        return (0);
-    }
+        return (false);
     for (k = 0; k < 3; ++k)
     {
         lo[k] = 0x7fffffff;
@@ -11099,6 +11101,21 @@ int                                         jo_3d_mesh_get_bounding_sphere(const
             hi[k] = JO_MAX(hi[k], jo_fixed2int(v[k]));
         }
     }
+    return (true);
+}
+
+int                                         jo_3d_mesh_get_bounding_sphere(const jo_3d_mesh * const mesh, jo_pos3D_fixed * const center)
+{
+    int                                     lo[3];
+    int                                     hi[3];
+
+    if (!jo_3d_mesh_get_whole_bounds(mesh, lo, hi))
+    {
+        center->x = 0;
+        center->y = 0;
+        center->z = 0;
+        return (0);
+    }
     center->x = jo_int2fixed((lo[0] + hi[0]) / 2);
     center->y = jo_int2fixed((lo[1] + hi[1]) / 2);
     center->z = jo_int2fixed((lo[2] + hi[2]) / 2);
@@ -11106,6 +11123,34 @@ int                                         jo_3d_mesh_get_bounding_sphere(const
     // (unsigned: the sum of the 3 squares goes over 2^31)
     return (jo_sqrt((unsigned int)JO_SQUARE((hi[0] - lo[0] + 1) / 2) + (unsigned int)JO_SQUARE((hi[1] - lo[1] + 1) / 2) +
                     (unsigned int)JO_SQUARE((hi[2] - lo[2] + 1) / 2)) + 2);
+}
+
+void                                        jo_3d_mesh_get_bounding_box(const jo_3d_mesh * const mesh, jo_pos3D_fixed * const center,
+                                                                        jo_pos3D_fixed * const half_size)
+{
+    int                                     lo[3];
+    int                                     hi[3];
+    jo_fixed                                *c;
+    jo_fixed                                *h;
+    int                                     k;
+
+    c = (jo_fixed *)center;
+    h = (jo_fixed *)half_size;
+    if (!jo_3d_mesh_get_whole_bounds(mesh, lo, hi))
+    {
+        for (k = 0; k < 3; ++k)
+        {
+            c[k] = 0;
+            h[k] = 0;
+        }
+        return;
+    }
+    // (the points are rounded down to whole units: one more on each side)
+    for (k = 0; k < 3; ++k)
+    {
+        c[k] = (jo_int2fixed(lo[k]) >> 1) + (jo_int2fixed(hi[k]) >> 1);
+        h[k] = (jo_fixed)JO_MIN((unsigned int)(hi[k] - lo[k]) * JO_FIXED_1_DIV_2 + JO_FIXED_1, (unsigned int)JO_FIXED_MAX);
+    }
 }
 
 /** @brief The box of a ray segment (whole units, a margin of 1)
@@ -11611,6 +11656,12 @@ bool                                        jo_3d_slave_is_sphere_visible(const 
 #endif
 }
 
+/** @brief The largest values of the matrix and projection distance of jo_3d_is_bounding_box_seen(): its coefficients fit in 32
+ *  bits (a scale of 16, a projection distance of 1024 pixels; beyond: always seen)
+ */
+# define JO_3D_BOX_MAX_MATRIX_VALUE          (1U << 20)
+# define JO_3D_BOX_MAX_PROJECTION_DISTANCE   (1 << 26)
+
 /** @brief Tolerance of the orthogonality of the rows of a matrix (see jo_3d_matrix_stretch()): the dot products of 2 rows
  *  under 1/2^shift of the longest one squared */
 # define JO_3D_STRETCH_ORTHOGONAL_SHIFT     (6)
@@ -11721,6 +11772,114 @@ bool                                        jo_3d_slave_is_bounding_sphere_seen(
 #else
     // (no slave CPU: the master CPU runs its jobs)
     return (jo_3d_is_bounding_sphere_seen(center, radius));
+#endif
+}
+
+/** @brief Absolute value as an unsigned value (no branch: (unsigned long long) of it stays a dmulu.l)
+ *  @param x Value
+ */
+static  __jo_force_inline unsigned int      jo_3d_unsigned_abs(const int x)
+{
+    const unsigned int                      sign = (unsigned int)(x >> 31);
+
+    return (((unsigned int)x ^ sign) - sign);
+}
+
+/** @brief Check if an oriented box is wholly outside of a side plane ±a x pd = z x half of a view: the plane function at the
+ *  center minus its largest change over the box, Σ |pd x m[j][axis] ∓ half x m[j][z]| x h[j], is above 0 (no division)
+ *  @param m The matrix (its values below JO_3D_BOX_MAX_MATRIX_VALUE: the coefficients fit in 32 bits)
+ *  @param axis 0: x, 1: y
+ *  @param a Center: view space x or y
+ *  @param z Center: view space depth
+ *  @param h Half sizes (the space of the object)
+ *  @param half The longest side of the view from the center of the projection (pixels)
+ *  @param pd Projection distance (below JO_3D_BOX_MAX_PROJECTION_DISTANCE)
+ */
+static  __jo_force_inline bool              jo_3d_is_box_beyond_sides(const jo_fixed (* const m)[3], const int axis, const jo_fixed a,
+                                                                      const jo_fixed z, const jo_fixed * const h, const int half,
+                                                                      const jo_fixed pd)
+{
+    const long long                         along = (long long)a * pd;
+    const long long                         depth = (long long)z * JO_MULT_BY_65536(half);
+    unsigned long long                      positive;
+    unsigned long long                      negative;
+    jo_fixed                                p;
+    jo_fixed                                q;
+    int                                     j;
+
+    positive = 0;
+    negative = 0;
+    for (j = 0; j < 3; ++j)
+    {
+        // (p rounded down: one more covers it)
+        p = (jo_fixed)(((long long)m[j][axis] * pd) >> 16);
+        q = m[j][2] * half;
+        positive += (unsigned long long)(jo_3d_unsigned_abs(p - q) + 1) * (unsigned int)h[j];
+        negative += (unsigned long long)(jo_3d_unsigned_abs(p + q) + 1) * (unsigned int)h[j];
+    }
+    return ((along - depth > 0 && (unsigned long long)(along - depth) > positive) ||
+            (-along - depth > 0 && (unsigned long long)(-along - depth) > negative));
+}
+
+/** @brief Check if an oriented bounding box can be seen with the matrix of a CPU in a window (see jo_3d_is_bounding_box_seen())
+ *  @param ctx The CPU
+ *  @param window The window it draws in
+ */
+static bool                                 jo_3d_is_bounding_box_seen_in(const jo_3d_cpu_context * const ctx, const int window,
+                                                                          const jo_pos3D_fixed * const center,
+                                                                          const jo_pos3D_fixed * const half_size)
+{
+    const jo_fixed                          (*m)[3];
+    const jo_fixed                          *h;
+    const jo_vdp1_window                    *w;
+    jo_pos3D_fixed                          v;
+    unsigned long long                      depth_extent;
+    long long                               ez;
+    int                                     cx;
+    int                                     cy;
+    int                                     right;
+    int                                     bottom;
+    int                                     j;
+
+    m = (const jo_fixed (*)[3])ctx->matrix;
+    h = (const jo_fixed *)half_size;
+    if (h[0] < 0 || h[1] < 0 || h[2] < 0 || *ctx->projection_distance >= JO_3D_BOX_MAX_PROJECTION_DISTANCE)
+        return (true);
+    depth_extent = 0;
+    for (j = 0; j < 3; ++j)
+    {
+        if (jo_3d_unsigned_abs(m[j][0]) >= JO_3D_BOX_MAX_MATRIX_VALUE || jo_3d_unsigned_abs(m[j][1]) >= JO_3D_BOX_MAX_MATRIX_VALUE ||
+            jo_3d_unsigned_abs(m[j][2]) >= JO_3D_BOX_MAX_MATRIX_VALUE)
+            return (true);
+        depth_extent += (unsigned long long)jo_3d_unsigned_abs(m[j][2]) * (unsigned int)h[j];
+    }
+    jo_3d_transform_point_by(m, center, &v);
+    ez = (long long)(depth_extent >> 16) + 1;
+    w = &__jo_vdp1_windows[window];
+    if ((long long)v.z + ez < *ctx->near_z || (long long)v.z - ez > w->zlimit)
+        return (false);
+    right = w->screen ? w->right - w->left : __jo_vdp1_system_clip_right;
+    bottom = w->screen ? w->bottom - w->top : __jo_vdp1_system_clip_bottom;
+    cx = JO_3D_WINDOW_CX(w);
+    cy = JO_3D_WINDOW_CY(w);
+    return (!jo_3d_is_box_beyond_sides(m, 0, v.x, v.z, h, JO_MAX(cx, right - cx), *ctx->projection_distance) &&
+            !jo_3d_is_box_beyond_sides(m, 1, v.y, v.z, h, JO_MAX(cy, bottom - cy), *ctx->projection_distance));
+}
+
+bool                                        jo_3d_is_bounding_box_seen(const jo_pos3D_fixed * const center, const jo_pos3D_fixed * const half_size)
+{
+    __jo_3d_master.matrix = JO_3D_CURRENT_MATRIX;
+    return (jo_3d_is_bounding_box_seen_in(&__jo_3d_master, __jo_vdp1_current_window, center, half_size));
+}
+
+bool                                        jo_3d_slave_is_bounding_box_seen(const jo_pos3D_fixed * const center,
+                                                                             const jo_pos3D_fixed * const half_size)
+{
+#ifdef JO_COMPILE_WITH_DUAL_CPU_SUPPORT
+    return (jo_3d_is_bounding_box_seen_in(&__jo_3d_slave, __jo_3d_slave_window, center, half_size));
+#else
+    // (no slave CPU: the master CPU runs its jobs)
+    return (jo_3d_is_bounding_box_seen(center, half_size));
 #endif
 }
 
