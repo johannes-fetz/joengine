@@ -43,6 +43,12 @@ SUBDIVISION_NEAR = jo_model.MAT_SUBDIVISION_NEAR
 HIGH_SPEED_SHRINK = jo_model.MAT_HIGH_SPEED_SHRINK
 
 
+# The width of a color lookup table alone (Texture.table()): a texture of 8 x 1, the smallest of the VDP1
+TABLE_WIDTH = 8
+# A material without a table of its own in the "MLUT" chunk (-1 as s16)
+NO_LUT = 0xFFFF
+
+
 def user(n):
     """A flag of the game (n from 0 to 15: the bits 16 to 31 of the flags of a material, read by the game)"""
     return 1 << (16 + n)
@@ -108,6 +114,20 @@ class Texture:
         self.palette = pal
         self.index = index.astype(np.uint8)
 
+    @classmethod
+    def table(cls, name, palette):
+        """A color lookup table alone (16 RGB 555 colors, the color 0 transparent): a 16 colors texture of 8 x 1, for the
+        materials that draw the pixels of another texture in these colors (Material lut)"""
+        t = cls.__new__(cls)
+        t.name = name
+        t.rgb = np.zeros((1, TABLE_WIDTH, 3), np.uint8)
+        t.alpha = np.zeros((1, TABLE_WIDTH), bool)
+        t.colors16 = True
+        t.palette = list(palette)
+        t.index = np.zeros((1, TABLE_WIDTH), np.uint8)
+        assert len(name) < 16 and len(t.palette) == 16
+        return t
+
     def crop(self, name, x, y, w, h):
         """A part of the texture (x, w: multiples of 8), the same colors (16 colors: the same table, no new quantization)"""
         part = Texture.__new__(type(self))
@@ -141,14 +161,16 @@ class Texture:
 
 class Material:
     """A material: color (0 to 255, the polygons without texture), texture (Texture or None), flags (DUAL_PLANE...,
-    user()), value (the value of the game)"""
+    user()), value (the value of the game), lut (a 16 colors Texture, or Texture.table(): the pixels of the texture drawn
+    with its color lookup table, the "MLUT" chunk; None: the table of the texture)"""
 
-    def __init__(self, name, color=(255, 255, 255), texture=None, flags=GOURAUD, value=0):
+    def __init__(self, name, color=(255, 255, 255), texture=None, flags=GOURAUD, value=0, lut=None):
         self.name = name
         self.color = tuple(int(round(v)) for v in color) if texture is None else color
         self.texture = texture
         self.flags = flags
         self.value = value
+        self.lut = lut
 
 
 class Mesh:
@@ -319,8 +341,9 @@ def write(mesh, embed=True, embedded_names=(), in_place=False):
             mats.append(m)
     texs = []
     for m in mats:
-        if m.texture is not None and m.texture not in texs:
-            texs.append(m.texture)
+        for t in (m.texture, getattr(m, 'lut', None)):
+            if t is not None and t not in texs:
+                texs.append(t)
     center, radius = mesh.bounds()
     out = jo_model.jom_header([fx(v) for v in center], fx(radius))
     timg = [t for t in texs if embed and t.name not in embedded_names]
@@ -332,6 +355,10 @@ def write(mesh, embed=True, embedded_names=(), in_place=False):
     out += jo_model.values_chunk('QMAT', [mats.index(m) for _, m, _, _ in mesh.quads])
     out += jo_model.records_chunk('MATL', [jo_model.material_record(m.name, m.color, texs.index(m.texture) if m.texture else -1,
                                                                     m.flags, m.value) for m in mats])
+    # (the color lookup tables of the materials: before the chunks given back after the model is made, see in_place)
+    if any(getattr(m, 'lut', None) is not None and m.texture is not None for m in mats):
+        out += jo_model.values_chunk('MLUT', [texs.index(m.lut) if getattr(m, 'lut', None) is not None and m.texture is not None
+                                              else NO_LUT for m in mats])
     if in_place:
         out += timg_chunk
     if texs:

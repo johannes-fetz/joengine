@@ -1008,6 +1008,27 @@ jo_3d_model                                 *__jo_3d_load_model_for_tint(const c
 
 #endif /* JO_COMPILE_WITH_FS_SUPPORT */
 
+/** @brief The color lookup table of a textured polygon from the "MLUT" chunk: the table of another 16 colors texture of
+ *  the model (the same pixels in other colors), kept when the texture is not in 16 colors with a table
+ *  @param model The model
+ *  @param material The material of the polygon
+ *  @param a Its attribute (the texture set)
+ */
+static void                                 jo_3d_model_set_material_lut(const jo_3d_model * const model, const unsigned int material,
+                                                                         jo_3d_polygon_attribute * const a)
+{
+    int                                     lut;
+
+    if (model->material_luts == JO_NULL || material >= model->material_count ||
+        (a->draw_mode & JO_VDP1_COLOR_MODE_MASK) != JO_VDP1_COLOR_MODE_16_LOOKUP)
+        return;
+    lut = model->material_luts[material];
+    if (lut < 0 || (unsigned int)lut >= model->texture_count || model->textures[lut] < 0 ||
+        __jo_sprite_lut[model->textures[lut]] == 0)
+        return;
+    a->color = __jo_sprite_lut[model->textures[lut]];
+}
+
 /** @brief Set the attributes of the polygons from their materials */
 JO_LOW_WORK_RAM_CODE
 static void                                 jo_3d_model_set_attributes(jo_3d_model * const model, const unsigned short * const gouraud)
@@ -1033,6 +1054,9 @@ static void                                 jo_3d_model_set_attributes(jo_3d_mod
         if (m == JO_NULL)
             continue;
         a = &mesh->data.attributes[k];
+        // (before the copies of the tables with a light: made from the table of the material)
+        if (texture >= 0)
+            jo_3d_model_set_material_lut(model, model->polygon_materials[k], a);
         a->plane = (m->flags & JO_3D_MATERIAL_DUAL_PLANE) ? JO_3D_DUAL_PLANE : JO_3D_SINGLE_PLANE;
         // (both: the depth of the previous polygon, a decal on the face drawn just before it)
         if ((m->flags & JO_3D_MATERIAL_SORT_PREVIOUS) == JO_3D_MATERIAL_SORT_PREVIOUS)
@@ -1805,7 +1829,7 @@ bool                                        jo_3d_slave_model_draw_morph(const j
  */
 static bool                                 jo_3d_model_chunk_seen(const unsigned char * const p, unsigned int * const seen)
 {
-    static const char                       tags[] = "PNTSQUADQMATMATLTIMGTEXTNTABCNRMVCOLGOURGRUPBONEANIMMRPHSKIN";
+    static const char                       tags[] = "PNTSQUADQMATMATLTIMGTEXTNTABCNRMVCOLGOURGRUPBONEANIMMRPHSKINMLUT";
     unsigned int                            k;
 
     for (JO_ZERO(k); k < sizeof(tags) / 4; ++k)
@@ -1866,6 +1890,7 @@ static jo_3d_model                          *jo_3d_create_model(const unsigned c
     unsigned int                            storage_polygons;
     unsigned int                            storage_textures;
     unsigned int                            qmat_count;
+    unsigned int                            mlut_count;
     unsigned int                            cnrm_count;
     unsigned int                            vcol_count;
     unsigned int                            gouraud_size;
@@ -1877,6 +1902,7 @@ static jo_3d_model                          *jo_3d_create_model(const unsigned c
 
     wrong = false;
     JO_ZERO(qmat_count);
+    JO_ZERO(mlut_count);
     JO_ZERO(cnrm_count);
     JO_ZERO(vcol_count);
     JO_ZERO(gouraud_size);
@@ -1955,6 +1981,11 @@ static jo_3d_model                          *jo_3d_create_model(const unsigned c
         {
             model->material_count = count;
             model->materials = (jo_3d_material *)jo_3d_model_copy(model, p + 12, count * sizeof(jo_3d_material));
+        }
+        else if (jo_3d_model_is_tag(p, "MLUT"))
+        {
+            mlut_count = count;
+            model->material_luts = (short *)jo_3d_model_copy(model, p + 12, count * sizeof(short));
         }
         else if (jo_3d_model_is_tag(p, "TIMG"))
         {
@@ -2064,6 +2095,9 @@ static jo_3d_model                          *jo_3d_create_model(const unsigned c
             wrong = true;
     }
     // (a "QMAT" chunk of 0 materials: its table was read for each polygon, after its end)
+    // (a table of the color lookup tables shorter than the materials: read after its end)
+    if (model->material_luts != JO_NULL && mlut_count < model->material_count)
+        wrong = true;
     if ((model->polygon_materials != JO_NULL && qmat_count < polygon_count) ||
         (gouraud != JO_NULL && gouraud_size < polygon_count * 4 * sizeof(unsigned short)))
         wrong = true;
@@ -2251,6 +2285,8 @@ static void                                 jo_3d_model_free(jo_3d_model * const
         jo_free(model->materials);
     if (model->polygon_materials != JO_NULL)
         jo_free(model->polygon_materials);
+    if (model->material_luts != JO_NULL)
+        jo_free(model->material_luts);
     if (model->textures != JO_NULL)
         jo_free(model->textures);
     if (model->normals != JO_NULL)
