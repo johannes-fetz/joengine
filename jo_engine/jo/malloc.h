@@ -246,6 +246,8 @@ void            jo_malloc_set_slow_memory_first(const bool enabled);
  *  @remarks See also JO_MALLOC_MAX_MEMORY_ZONE
  *  @remarks A zone in the low work RAM starts after the functions of the engine there (JO_LOW_WORK_RAM_FREE, see
  *  JO_LOW_WORK_RAM_CODE): jo_add_memory_zone(JO_WORK_RAM_LOW, size) gives what is free after them
+ *  @remarks The part of the segment already in a zone is skipped (with JO_LOW_WORK_RAM_FOR_MALLOC = 1 in the makefile, the
+ *  engine gives the whole low work RAM: a game that gives it too keeps working)
  */
 void            jo_add_memory_zone(unsigned char *ptr, const unsigned int size_in_bytes);
 

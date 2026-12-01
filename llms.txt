@@ -17,6 +17,7 @@ Key facts:
 - [API reference](https://www.jo-engine.org/doxygen/): Doxygen documentation generated from the headers
 - [FAQ](https://github.com/johannes-fetz/joengine/blob/master/FAQ.TXT): Memory, resolution, frame rate, CD audio, burning, porting from SGL
 - [Performance](https://github.com/johannes-fetz/joengine/blob/master/Documentation/performance.md): Making a game fast on the Saturn
+- [Memory](https://github.com/johannes-fetz/joengine/blob/master/Documentation/memory.md): Where the RAM goes, the low work RAM for jo_malloc(), the sizes of the engine tables
 - [3D model format](https://github.com/johannes-fetz/joengine/blob/master/Documentation/model_format.md): The `.JOM` format and its converter
 - [Level format](https://github.com/johannes-fetz/joengine/blob/master/Documentation/level_format.md): The `.JOL` format
 - [Water](https://github.com/johannes-fetz/joengine/blob/master/Documentation/water.md): The water surfaces of the engine

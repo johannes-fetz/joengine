@@ -351,6 +351,10 @@ static bool                 jo_init_memory_zones(void)
 #else
     jo_add_free_high_work_ram_zone((unsigned int)&_jo_work_end, JO_WORK_RAM_STACK_BOTTOM);
 #endif
+#ifdef JO_LOW_WORK_RAM_FOR_MALLOC
+    // The low work RAM after the high work RAM (slower: its zone after them), without the functions of the engine there
+    jo_add_memory_zone((unsigned char *)JO_WORK_RAM_LOW, JO_WORK_RAM_SIZE);
+#endif
 #ifdef JO_COMPILE_WITH_RAM_CARD_SUPPORT
     if (jo_get_extended_ram_cartridge_type() == CART_8MBits)
     {

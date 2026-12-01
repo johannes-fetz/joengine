@@ -98,6 +98,36 @@ typedef struct
 
 static jo_memory_zone   memory_zones[JO_MALLOC_MAX_MEMORY_ZONE];
 
+/** @brief The bits of an address that are not the view of the memory (cache, cache through) */
+#define JO_MALLOC_PHYSICAL_MASK         (0x0FFFFFFFu)
+#define JO_MALLOC_PHYSICAL_ADDRESS(A)   ((A) & JO_MALLOC_PHYSICAL_MASK)
+
+/** @brief Remove from a new zone the part already in a zone (the low work RAM given by the engine, then by the game)
+ *  @param zone A zone
+ *  @param begin Start of the new zone (changed)
+ *  @param end End of the new zone (changed, begin when nothing is left)
+ */
+static void             jo_malloc_clip_zone(const jo_memory_zone * const zone, unsigned int * const begin, unsigned int * const end)
+{
+    const unsigned int  view = *begin & ~JO_MALLOC_PHYSICAL_MASK;
+    const unsigned int  zone_begin = JO_MALLOC_PHYSICAL_ADDRESS((unsigned int)zone->begin);
+    const unsigned int  zone_end = JO_MALLOC_PHYSICAL_ADDRESS((unsigned int)zone->end);
+    unsigned int        b;
+    unsigned int        e;
+
+    b = JO_MALLOC_PHYSICAL_ADDRESS(*begin);
+    e = JO_MALLOC_PHYSICAL_ADDRESS(*end);
+    if (zone_end <= b || zone_begin >= e)
+        return;
+    // (a zone inside the new one: the bigger side is kept)
+    if (zone_begin <= b || (zone_end < e && e - zone_end > zone_begin - b))
+        b = JO_MIN(zone_end, e);
+    else
+        e = zone_begin;
+    *begin = view | b;
+    *end = view | JO_MAX(b, e);
+}
+
 void                    jo_add_memory_zone(unsigned char *ptr, unsigned int size_in_bytes)
 {
     jo_memory_zone      *zone;
@@ -128,6 +158,8 @@ void                    jo_add_memory_zone(unsigned char *ptr, unsigned int size
     // (the blocks start and end on a word)
     begin = ((unsigned int)ptr + JO_MALLOC_UNIT - 1) & ~(JO_MALLOC_UNIT - 1);
     end = ((unsigned int)ptr + size_in_bytes) & ~(JO_MALLOC_UNIT - 1);
+    for (k = 0; k < (unsigned int)__jo_memory_zone_index; ++k)
+        jo_malloc_clip_zone(&memory_zones[k], &begin, &end);
     if (end <= begin)
         return ;
     zone = &memory_zones[__jo_memory_zone_index];

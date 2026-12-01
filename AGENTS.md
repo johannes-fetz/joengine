@@ -25,7 +25,7 @@ engine. For Claude Code, the skill `.claude/skills/jo-engine` has the details.
   | Pad | `jo_is_pad1_key_pressed()`, `jo_is_pad1_key_down()` |
   | Sprites, 2D | `jo_sprite_add_tga()`, `jo_sprite_draw3D()`; a game's 16 colors sprites with their anchors: `jo_sprite_add_pack()`, `jo_sprite_draw_anchored()`; collisions: `jo_hitbox_detection()`; a platform game: `physics.h` |
   | Backgrounds | the VDP2 planes and bitmaps (`vdp2.h`), not big sprites |
-  | 3D | `jo_3d_load_model()` (`.JOM`), `jo_3d_model_draw()`, the camera (`jo_3d_camera_*`), the matrices (`jo_3d_push_matrix()`...) |
+  | 3D | `jo_3d_load_model()` (`.JOM`), `jo_3d_model_draw()`, the camera (`jo_3d_camera_*`), the matrices (`jo_3d_push_matrix()`...); skip the objects out of view: `jo_3d_is_bounding_sphere_seen()`, `jo_3d_is_bounding_box_seen()` (long or flat objects, `jo_3d_mesh_get_bounding_box()`); the objects smaller than a pixel are skipped by default (`jo_3d_set_min_screen_size()`); a draw distance that follows the load: `jo_3d_set_auto_depth_limit()` |
   | Files | `jo_fs_read_file()` (reads the files compressed by `jo_lz.py` as they are) |
   | Sound | `jo_audio_play_sound()`, the CD tracks: `jo_audio_play_cd_track()` |
   | The second CPU | `jo_core_exec_on_slave()`, `jo_core_wait_for_slave()` |
@@ -53,6 +53,9 @@ engine. For Claude Code, the skill `.claude/skills/jo-engine` has the details.
 - **Products of fixed point numbers**: `jo_fixed_mult()`, or `(long long)a * b` (one instruction): a 32 bits product
   overflows quickly.
 - **No allocation in the frame loop**: allocate when a level is loaded, free when it is left.
+- **Memory**: the low work RAM (1 MB) is unused unless the makefile has `JO_LOW_WORK_RAM_FOR_MALLOC = 1`; the tables of the
+  engine follow `JO_VDP1_MAX_COMMANDS`, `JO_3D_MAX_VERTICES`, `JO_3D_SLAVE_MAX_VERTICES`, `JO_3D_SLAVE_MAX_COMMANDS`,
+  `JO_MAX_SPRITE`. See `Documentation/memory.md`.
 - **Loadings**: reading the CD is most of their time: compress the data files with `jo_lz.py -f` (read decompressed by
   `jo_fs_read_file()` and `jo_fs_open()`), measure with `jo_fs_get_read_stats()`.
 - **The 2 CPUs**: give the slave CPU about half of the work of a frame (`jo_core_exec_on_slave()`). Its stack is small:

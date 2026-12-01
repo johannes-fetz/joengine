@@ -70,3 +70,5 @@ read faster there (a read from the low work RAM takes about twice the time).
   buffer at a fixed address) must start at `JO_LOW_WORK_RAM_FREE`, or it writes over the code of the engine: the game
   crashes later, without an error message. This is why the option is off by default.
 - **Not for a function called at each frame:** its instructions are read from the low work RAM too.
+- **The rest of the low work RAM** goes to `jo_malloc()` with `JO_LOW_WORK_RAM_FOR_MALLOC = 1`, and the tables of the
+  engine can be made smaller: see `Documentation/memory.md`.

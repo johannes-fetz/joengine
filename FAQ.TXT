@@ -38,11 +38,24 @@ A:	There is a 90% chance that it comes from the memory space reserved for jo_mal
 	The default value is 393216 bytes. If the game needs more, increase it in your makefile:
 		JO_GLOBAL_MEMORY_SIZE_FOR_MALLOC = 524288
 	Warning: jo_malloc() is also used internally by the engine (sprites, files, 3D models, sounds...).
+	jo_malloc() also gets the high work RAM left after the program, and the low work RAM with
+	JO_LOW_WORK_RAM_FOR_MALLOC = 1 (see "The engine takes too much RAM").
 
 Q:	The build stops with "Program too big". Why?
 A:	The program, its static data and the memory of jo_malloc() don't fit below the stack (0x060FBC00).
 	Reduce JO_GLOBAL_MEMORY_SIZE_FOR_MALLOC in your makefile (see the previous question),
 	or make the program smaller (see "How can I make my program smaller?").
+
+Q:	The engine takes too much RAM. How can my game get more?
+A:	1. Give the low work RAM (1 MB, unused by default) to jo_malloc() in your makefile:
+		JO_LOW_WORK_RAM_FOR_MALLOC = 1
+	   Not if your game reads or writes the low work RAM by itself at fixed addresses.
+	2. Make the tables of the engine fit your game (the defaults are for a big 3D game), for example:
+		JO_VDP1_MAX_COMMANDS = 500
+		JO_3D_MAX_VERTICES = 1024
+		JO_3D_SLAVE_MAX_VERTICES = 512
+	3. Turn off the modules your game doesn't use, and JO_DEBUG = 0 for the release.
+	game.map (written by each build) shows the biggest tables. See Documentation/memory.md.
 
 Q:	My game stops on a blue screen with "Jo Engine error handler". What does it mean?
 A:	In debug mode, the engine checks the parameters and the memory.
