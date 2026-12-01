@@ -234,9 +234,24 @@ else
 	CCFLAGS += -DJO_GLOBAL_MEMORY_SIZE_FOR_MALLOC=${JO_GLOBAL_MEMORY_SIZE_FOR_MALLOC}
 endif
 
-# Maximum VDP1 commands per frame (1000 by default, see jo/vdp1_command_pipeline.h): smaller to save RAM
+# Maximum VDP1 commands per frame (1000 by default, see jo/vdp1_command_pipeline.h): smaller to save RAM (about 110 bytes
+# of the high work RAM per command with the slave CPU, 40 without, see Documentation/memory.md)
 ifneq (${JO_VDP1_MAX_COMMANDS},)
 	CCFLAGS += -DJO_VDP1_MAX_COMMANDS=${JO_VDP1_MAX_COMMANDS}
+endif
+
+# The 3D tables of the engine, in the high work RAM (smaller to save RAM, see Documentation/memory.md):
+#   JO_3D_MAX_VERTICES: the points of a mesh drawn by the master CPU (2048 by default, 16 bytes each: 32 KB)
+#   JO_3D_SLAVE_MAX_VERTICES: the same on the slave CPU (1024 by default: 16 KB)
+#   JO_3D_SLAVE_MAX_COMMANDS: the VDP1 commands of the slave CPU (JO_VDP1_MAX_COMMANDS - 40 by default, 34 bytes each)
+ifneq (${JO_3D_MAX_VERTICES},)
+	CCFLAGS += -DJO_3D_MAX_VERTICES=${JO_3D_MAX_VERTICES}
+endif
+ifneq (${JO_3D_SLAVE_MAX_VERTICES},)
+	CCFLAGS += -DJO_3D_SLAVE_MAX_VERTICES=${JO_3D_SLAVE_MAX_VERTICES}
+endif
+ifneq (${JO_3D_SLAVE_MAX_COMMANDS},)
+	CCFLAGS += -DJO_3D_SLAVE_MAX_COMMANDS=${JO_3D_SLAVE_MAX_COMMANDS}
 endif
 
 # Entries of the table of the copies of the vertex indexes (1024 by default: 768 meshes, see jo_3d_set_polygon_indexes()
@@ -334,6 +349,14 @@ endif
 # the low work RAM from 0x00200000 by itself would write over them)
 ifeq (1,${JO_COMPILE_WITH_LOW_WORK_RAM_CODE})
 	CCFLAGS += -DJO_COMPILE_WITH_LOW_WORK_RAM_CODE
+endif
+
+# JO_LOW_WORK_RAM_FOR_MALLOC = 1: the low work RAM (1 MB, unused by the engine) goes to jo_malloc(), after the high work
+# RAM (the faster one is used first), without the functions of JO_COMPILE_WITH_LOW_WORK_RAM_CODE. Off by default: a program
+# that writes in the low work RAM by itself at fixed addresses would write over the blocks of jo_malloc() (a program that
+# gives it to jo_malloc() with jo_add_memory_zone() keeps working). See Documentation/memory.md
+ifeq (1,${JO_LOW_WORK_RAM_FOR_MALLOC})
+	CCFLAGS += -DJO_LOW_WORK_RAM_FOR_MALLOC
 endif
 
 ifeq (${JO_COMPILE_WITH_DUAL_CPU_MODULE},)

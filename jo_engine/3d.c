@@ -75,7 +75,11 @@ static int                          __jo_sprite_quad_count = 0;
 ** INTERNAL MACROS
 */
 # define JO_3D_MATRIX_STACK_DEPTH           (20)
+/** @brief Points of a mesh drawn by the master CPU at most (16 bytes each in the high work RAM, see jo_engine_makefile) */
+#ifndef JO_3D_MAX_VERTICES
 # define JO_3D_MAX_VERTICES                 (2048)
+#endif
+_Static_assert(JO_3D_MAX_VERTICES >= 64 && JO_3D_MAX_VERTICES <= 65535, "JO_3D_MAX_VERTICES: 64 to 65535");
 # define JO_3D_CURRENT_MATRIX               (__jo_3d_matrix_stack[__jo_3d_matrix_level])
 /** @brief Lighting: neutral brightness level (gouraud table index) */
 # define JO_3D_LIGHT_NEUTRAL_LEVEL          (16)
@@ -9541,9 +9545,17 @@ static  __jo_force_inline void              jo_3d_fade_attribute(jo_vdp1_sprite_
 */
 
 /* (the commands of the slave CPU are added to the frame of the master CPU: 40 commands of the frame stay for the master
-** CPU, 960 by default) */
-# define JO_3D_SLAVE_MAX_COMMANDS           (JO_VDP1_MAX_COMMANDS - 40)
+** CPU, 960 by default; 34 bytes each in the high work RAM. The points: 16 bytes each. See jo_engine_makefile) */
+# define JO_3D_SLAVE_ROOM_FOR_MASTER        (40)
+#ifndef JO_3D_SLAVE_MAX_COMMANDS
+# define JO_3D_SLAVE_MAX_COMMANDS           (JO_VDP1_MAX_COMMANDS - JO_3D_SLAVE_ROOM_FOR_MASTER)
+#endif
+#ifndef JO_3D_SLAVE_MAX_VERTICES
 # define JO_3D_SLAVE_MAX_VERTICES           (1024)
+#endif
+_Static_assert(JO_3D_SLAVE_MAX_COMMANDS >= 16 && JO_3D_SLAVE_MAX_COMMANDS <= JO_VDP1_MAX_COMMANDS - JO_3D_SLAVE_ROOM_FOR_MASTER,
+               "JO_3D_SLAVE_MAX_COMMANDS: 16 to JO_VDP1_MAX_COMMANDS - 40");
+_Static_assert(JO_3D_SLAVE_MAX_VERTICES >= 64 && JO_3D_SLAVE_MAX_VERTICES <= 65535, "JO_3D_SLAVE_MAX_VERTICES: 64 to 65535");
 
 static jo_vdp1_command                      __jo_3d_slave_commands[JO_3D_SLAVE_MAX_COMMANDS] __attribute__((aligned(4)));
 static unsigned short                       __jo_3d_slave_keys[JO_3D_SLAVE_MAX_COMMANDS] __attribute__((aligned(4)));

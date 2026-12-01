@@ -2197,10 +2197,11 @@ void                                jo_3d_slave_set_scale_fixed(const jo_fixed x
 
 /** @brief Draw some ranges of polygons of a mesh on the slave CPU, without copying them (see jo_3d_mesh_draw_ranges())
  *  @param mesh Mesh
- *  @param point_count Number of points used by these polygons (1024 at most)
+ *  @param point_count Number of points used by these polygons (JO_3D_SLAVE_MAX_VERTICES at most)
  *  @param ranges Ranges of polygons
  *  @param range_count Number of ranges
- *  @return false if the command table of the slave CPU is full (960 commands) or a polygon uses a point after point_count
+ *  @return false if the command table of the slave CPU is full (JO_3D_SLAVE_MAX_COMMANDS) or a polygon uses a point after
+ *  point_count
  */
 bool                                jo_3d_slave_mesh_draw_ranges(const jo_3d_mesh * const mesh, const unsigned int point_count,
                                                                  const jo_3d_polygon_range * const ranges, const int range_count);
@@ -2211,8 +2212,8 @@ bool                                __jo_3d_slave_draw_ranges_from(const jo_3d_m
                                                                    const jo_3d_polygon_range * const ranges, const int range_count);
 
 /** @brief Draw a mesh on the slave CPU (call it on the slave CPU, between jo_3d_slave_begin() and jo_3d_slave_end())
- *  @param mesh Mesh (1024 points at most, JO_3D_SLAVE_MAX_VERTICES)
- *  @return false if the command table of the slave CPU is full (960 commands)
+ *  @param mesh Mesh (JO_3D_SLAVE_MAX_VERTICES points at most, 1024 by default, see jo_engine_makefile)
+ *  @return false if the command table of the slave CPU is full (JO_3D_SLAVE_MAX_COMMANDS, 960 by default)
  */
 static  __jo_force_inline bool      jo_3d_slave_mesh_draw(const jo_3d_mesh * const mesh)
 {
