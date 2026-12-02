@@ -256,7 +256,6 @@ static void             t_malloc(void)
         blocks[i] = jo_malloc(32 + i * 13);
     for (i = 0; i < 24; ++i)
         jo_free(blocks[i]);
-    jo_reduce_memory_fragmentation();
     JT_EQ(JT_MEMORY_USAGE(), before);
     // Two allocations don't overlap
     p = (unsigned char *)jo_malloc(256);

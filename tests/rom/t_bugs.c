@@ -7,6 +7,12 @@
 #include "tests.h"
 
 #define T_REG(ADDRESS)          (jo_vdp2_get_registers()[((ADDRESS) - 0x25F80000) / 2])
+/* The guard word at the end of each block of jo_malloc() in JO_DEBUG (see malloc.c) */
+#ifdef JO_DEBUG
+# define T_MALLOC_GUARD_SIZE    (sizeof(unsigned int))
+#else
+# define T_MALLOC_GUARD_SIZE    (0)
+#endif
 
 static void             t_sprintf_bugs(void)
 {
@@ -185,8 +191,13 @@ static void             t_sprite_bugs(void)
     JT_EQ(jo_replace_sprite_anim(first_anim, (unsigned short)id, 4, 2), first_anim);
     JT_EQ(jo_replace_sprite_anim(first_anim + 1, (unsigned short)id, 4, 2), -1);
     JT_EQ(jo_replace_sprite_anim(-1, (unsigned short)id, 4, 2), -1);
-    for (anim = first_anim, i = 0; i < JO_MAX_SPRITE_ANIM + 2 && anim >= 0; ++i)
+    // (a break: with the test of anim in the condition of the for, GCC 8.2 with LTO kept the first value in JO_DEBUG)
+    for (anim = first_anim, i = 0; i < JO_MAX_SPRITE_ANIM + 2; ++i)
+    {
         anim = jo_create_sprite_anim((unsigned short)id, 4, 2);
+        if (anim < 0)
+            break;
+    }
     JT_EQ(anim, -1);
     jt_expect_errors(false);
     jo_sprite_free_from(id);
@@ -338,8 +349,8 @@ static void __attribute__((noinline))   t_fs_async(void)
     if (t_async_contents == JO_NULL || ref == JO_NULL || t_async_length != ref_len ||
         jo_memcmp(t_async_contents, ref, (unsigned int)ref_len + 1) != 0)
         bad |= 2;
-    // (the size of the block, its header of 8 bytes included, see malloc.c)
-    else if (((const unsigned int *)t_async_contents)[-1] > 8 + (((unsigned int)ref_len + 1 + 3) & ~3u))
+    // (the size of the block, its header of 8 bytes and its guard word in JO_DEBUG included, see malloc.c)
+    else if (((const unsigned int *)t_async_contents)[-1] > 8 + T_MALLOC_GUARD_SIZE + (((unsigned int)ref_len + 1 + 3) & ~3u))
         bad |= 4;
     if (ref != JO_NULL)
         jo_free(ref);
@@ -1448,7 +1459,7 @@ static void             t_round6_b_bugs(void)
         probe = (unsigned char *)jo_malloc(block + 256);
         if (probe != JO_NULL)
         {
-            for (untouched = 1, k = block; k < block + 64; ++k)
+            for (untouched = 1, k = block + T_MALLOC_GUARD_SIZE; k < block + T_MALLOC_GUARD_SIZE + 64; ++k)
                 if (probe[k] != 0x5A)
                     untouched = 0;
             jo_free(probe);

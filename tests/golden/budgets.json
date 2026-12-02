@@ -1,563 +1,619 @@
 {
  "rom:320x224": {
-  "perf.cubes_40.3d_polygons": 12390,
-  "perf.cubes_40.3d_vertices": 7419,
-  "perf.cubes_40.callbacks": 26059,
-  "perf.cubes_40.frame": 26152,
+  "perf.cubes_40.3d_polygons": 12657,
+  "perf.cubes_40.3d_vertices": 7277,
+  "perf.cubes_40.callbacks": 26666,
+  "perf.cubes_40.frame": 26784,
   "perf.cubes_40.vdp1_commands": 240,
-  "perf.cubes_40.vdp1_draw": 14083,
+  "perf.cubes_40.vdp1_draw": 12796,
   "perf.empty.3d_polygons": 0,
   "perf.empty.3d_vertices": 0,
-  "perf.empty.callbacks": 6,
-  "perf.empty.frame": 16734,
+  "perf.empty.callbacks": 13,
+  "perf.empty.frame": 16733,
   "perf.empty.vdp1_commands": 0,
-  "perf.empty.vdp1_draw": 1440,
+  "perf.empty.vdp1_draw": 1446,
   "perf.nbg1_pattern.3d_polygons": 0,
   "perf.nbg1_pattern.3d_vertices": 0,
-  "perf.nbg1_pattern.callbacks": 8983,
-  "perf.nbg1_pattern.frame": 9067,
+  "perf.nbg1_pattern.callbacks": 5378,
+  "perf.nbg1_pattern.frame": 5488,
   "perf.nbg1_pattern.vdp1_commands": 0,
-  "perf.nbg1_pattern.vdp1_draw": 1441,
+  "perf.nbg1_pattern.vdp1_draw": 1448,
   "perf.printf_12.3d_polygons": 0,
   "perf.printf_12.3d_vertices": 0,
-  "perf.printf_12.callbacks": 660,
-  "perf.printf_12.frame": 16734,
+  "perf.printf_12.callbacks": 830,
+  "perf.printf_12.frame": 16741,
   "perf.printf_12.vdp1_commands": 0,
-  "perf.printf_12.vdp1_draw": 1439,
+  "perf.printf_12.vdp1_draw": 1445,
   "perf.sprites_200.3d_polygons": 0,
   "perf.sprites_200.3d_vertices": 0,
-  "perf.sprites_200.callbacks": 3992,
-  "perf.sprites_200.frame": 16734,
+  "perf.sprites_200.callbacks": 3624,
+  "perf.sprites_200.frame": 16733,
   "perf.sprites_200.vdp1_commands": 200,
-  "perf.sprites_200.vdp1_draw": 13459
+  "perf.sprites_200.vdp1_draw": 12533
  },
  "rom:704x480": {
-  "perf.cubes_40.3d_polygons": 18130,
-  "perf.cubes_40.3d_vertices": 7588,
-  "perf.cubes_40.callbacks": 32726,
-  "perf.cubes_40.frame": 32815,
+  "perf.cubes_40.3d_polygons": 18772,
+  "perf.cubes_40.3d_vertices": 7321,
+  "perf.cubes_40.callbacks": 33250,
+  "perf.cubes_40.frame": 33361,
   "perf.cubes_40.vdp1_commands": 240,
   "perf.cubes_40.vdp1_draw": 0,
   "perf.empty.3d_polygons": 0,
   "perf.empty.3d_vertices": 0,
-  "perf.empty.callbacks": 6,
-  "perf.empty.frame": 16681,
+  "perf.empty.callbacks": 7,
+  "perf.empty.frame": 16680,
   "perf.empty.vdp1_commands": 0,
-  "perf.empty.vdp1_draw": 1405,
+  "perf.empty.vdp1_draw": 1411,
   "perf.nbg1_pattern.3d_polygons": 0,
   "perf.nbg1_pattern.3d_vertices": 0,
-  "perf.nbg1_pattern.callbacks": 16313,
-  "perf.nbg1_pattern.frame": 16389,
+  "perf.nbg1_pattern.callbacks": 12571,
+  "perf.nbg1_pattern.frame": 12666,
   "perf.nbg1_pattern.vdp1_commands": 0,
-  "perf.nbg1_pattern.vdp1_draw": 1406,
+  "perf.nbg1_pattern.vdp1_draw": 1417,
   "perf.printf_12.3d_polygons": 0,
   "perf.printf_12.3d_vertices": 0,
-  "perf.printf_12.callbacks": 619,
-  "perf.printf_12.frame": 16681,
+  "perf.printf_12.callbacks": 776,
+  "perf.printf_12.frame": 16680,
   "perf.printf_12.vdp1_commands": 0,
-  "perf.printf_12.vdp1_draw": 1405,
+  "perf.printf_12.vdp1_draw": 1412,
   "perf.sprites_200.3d_polygons": 0,
   "perf.sprites_200.3d_vertices": 0,
-  "perf.sprites_200.callbacks": 3742,
-  "perf.sprites_200.frame": 16680,
+  "perf.sprites_200.callbacks": 3372,
+  "perf.sprites_200.frame": 16681,
   "perf.sprites_200.vdp1_commands": 200,
-  "perf.sprites_200.vdp1_draw": 12015
+  "perf.sprites_200.vdp1_draw": 11133
  },
  "rom:fuzz": {
-  "perf.cubes_40.3d_polygons": 12390,
-  "perf.cubes_40.3d_vertices": 7419,
-  "perf.cubes_40.callbacks": 26059,
-  "perf.cubes_40.frame": 26152,
+  "perf.cubes_40.3d_polygons": 12657,
+  "perf.cubes_40.3d_vertices": 7277,
+  "perf.cubes_40.callbacks": 26666,
+  "perf.cubes_40.frame": 26784,
   "perf.cubes_40.vdp1_commands": 240,
-  "perf.cubes_40.vdp1_draw": 14083,
+  "perf.cubes_40.vdp1_draw": 12796,
   "perf.empty.3d_polygons": 0,
   "perf.empty.3d_vertices": 0,
-  "perf.empty.callbacks": 6,
-  "perf.empty.frame": 16734,
+  "perf.empty.callbacks": 13,
+  "perf.empty.frame": 16733,
   "perf.empty.vdp1_commands": 0,
-  "perf.empty.vdp1_draw": 1440,
+  "perf.empty.vdp1_draw": 1446,
   "perf.nbg1_pattern.3d_polygons": 0,
   "perf.nbg1_pattern.3d_vertices": 0,
-  "perf.nbg1_pattern.callbacks": 8983,
-  "perf.nbg1_pattern.frame": 9067,
+  "perf.nbg1_pattern.callbacks": 5378,
+  "perf.nbg1_pattern.frame": 5488,
   "perf.nbg1_pattern.vdp1_commands": 0,
-  "perf.nbg1_pattern.vdp1_draw": 1441,
+  "perf.nbg1_pattern.vdp1_draw": 1448,
   "perf.printf_12.3d_polygons": 0,
   "perf.printf_12.3d_vertices": 0,
-  "perf.printf_12.callbacks": 660,
-  "perf.printf_12.frame": 16734,
+  "perf.printf_12.callbacks": 830,
+  "perf.printf_12.frame": 16741,
   "perf.printf_12.vdp1_commands": 0,
-  "perf.printf_12.vdp1_draw": 1439,
+  "perf.printf_12.vdp1_draw": 1445,
   "perf.sprites_200.3d_polygons": 0,
   "perf.sprites_200.3d_vertices": 0,
-  "perf.sprites_200.callbacks": 3992,
-  "perf.sprites_200.frame": 16734,
+  "perf.sprites_200.callbacks": 3624,
+  "perf.sprites_200.frame": 16733,
   "perf.sprites_200.vdp1_commands": 200,
-  "perf.sprites_200.vdp1_draw": 13459
+  "perf.sprites_200.vdp1_draw": 12533
  },
  "rom:fuzz_release": {
-  "perf.cubes_40.3d_polygons": 12114,
-  "perf.cubes_40.3d_vertices": 7288,
-  "perf.cubes_40.callbacks": 25645,
-  "perf.cubes_40.frame": 25743,
+  "perf.cubes_40.3d_polygons": 13022,
+  "perf.cubes_40.3d_vertices": 7284,
+  "perf.cubes_40.callbacks": 27083,
+  "perf.cubes_40.frame": 27196,
   "perf.cubes_40.vdp1_commands": 240,
-  "perf.cubes_40.vdp1_draw": 14085,
+  "perf.cubes_40.vdp1_draw": 13208,
   "perf.empty.3d_polygons": 0,
   "perf.empty.3d_vertices": 0,
-  "perf.empty.callbacks": 6,
-  "perf.empty.frame": 16733,
+  "perf.empty.callbacks": 10,
+  "perf.empty.frame": 16734,
   "perf.empty.vdp1_commands": 0,
-  "perf.empty.vdp1_draw": 1438,
+  "perf.empty.vdp1_draw": 1446,
   "perf.nbg1_pattern.3d_polygons": 0,
   "perf.nbg1_pattern.3d_vertices": 0,
-  "perf.nbg1_pattern.callbacks": 14816,
-  "perf.nbg1_pattern.frame": 14905,
+  "perf.nbg1_pattern.callbacks": 5324,
+  "perf.nbg1_pattern.frame": 5422,
   "perf.nbg1_pattern.vdp1_commands": 0,
-  "perf.nbg1_pattern.vdp1_draw": 1441,
+  "perf.nbg1_pattern.vdp1_draw": 1449,
   "perf.printf_12.3d_polygons": 0,
   "perf.printf_12.3d_vertices": 0,
-  "perf.printf_12.callbacks": 659,
-  "perf.printf_12.frame": 16733,
+  "perf.printf_12.callbacks": 826,
+  "perf.printf_12.frame": 16742,
   "perf.printf_12.vdp1_commands": 0,
-  "perf.printf_12.vdp1_draw": 1436,
+  "perf.printf_12.vdp1_draw": 1445,
   "perf.sprites_200.3d_polygons": 0,
   "perf.sprites_200.3d_vertices": 0,
-  "perf.sprites_200.callbacks": 3996,
+  "perf.sprites_200.callbacks": 3526,
   "perf.sprites_200.frame": 16733,
   "perf.sprites_200.vdp1_commands": 200,
-  "perf.sprites_200.vdp1_draw": 13455
+  "perf.sprites_200.vdp1_draw": 12533
  },
  "rom:release": {
-  "perf.cubes_40.3d_polygons": 12114,
-  "perf.cubes_40.3d_vertices": 7288,
-  "perf.cubes_40.callbacks": 25645,
-  "perf.cubes_40.frame": 25743,
+  "perf.cubes_40.3d_polygons": 13022,
+  "perf.cubes_40.3d_vertices": 7284,
+  "perf.cubes_40.callbacks": 27083,
+  "perf.cubes_40.frame": 27196,
   "perf.cubes_40.vdp1_commands": 240,
-  "perf.cubes_40.vdp1_draw": 14085,
+  "perf.cubes_40.vdp1_draw": 13208,
   "perf.empty.3d_polygons": 0,
   "perf.empty.3d_vertices": 0,
-  "perf.empty.callbacks": 6,
-  "perf.empty.frame": 16733,
+  "perf.empty.callbacks": 10,
+  "perf.empty.frame": 16734,
   "perf.empty.vdp1_commands": 0,
-  "perf.empty.vdp1_draw": 1438,
+  "perf.empty.vdp1_draw": 1446,
   "perf.nbg1_pattern.3d_polygons": 0,
   "perf.nbg1_pattern.3d_vertices": 0,
-  "perf.nbg1_pattern.callbacks": 14816,
-  "perf.nbg1_pattern.frame": 14905,
+  "perf.nbg1_pattern.callbacks": 5324,
+  "perf.nbg1_pattern.frame": 5422,
   "perf.nbg1_pattern.vdp1_commands": 0,
-  "perf.nbg1_pattern.vdp1_draw": 1441,
+  "perf.nbg1_pattern.vdp1_draw": 1449,
   "perf.printf_12.3d_polygons": 0,
   "perf.printf_12.3d_vertices": 0,
-  "perf.printf_12.callbacks": 659,
-  "perf.printf_12.frame": 16733,
+  "perf.printf_12.callbacks": 826,
+  "perf.printf_12.frame": 16742,
   "perf.printf_12.vdp1_commands": 0,
-  "perf.printf_12.vdp1_draw": 1436,
+  "perf.printf_12.vdp1_draw": 1445,
   "perf.sprites_200.3d_polygons": 0,
   "perf.sprites_200.3d_vertices": 0,
-  "perf.sprites_200.callbacks": 3996,
+  "perf.sprites_200.callbacks": 3526,
   "perf.sprites_200.frame": 16733,
   "perf.sprites_200.vdp1_commands": 200,
-  "perf.sprites_200.vdp1_draw": 13455
+  "perf.sprites_200.vdp1_draw": 12533
  },
  "sizes": {
   "demo - 2D storyboard [default]": {
-   "bin": 33580,
-   "bss": 409940,
-   "data": 44,
-   "rodata": 6611,
-   "text": 26792
+   "bin": 48582,
+   "bss": 412820,
+   "data": 38,
+   "rodata": 8156,
+   "text": 40180
   },
   "demo - 3D - programmatically [default]": {
-   "bin": 69156,
-   "bss": 419304,
-   "data": 148,
-   "rodata": 7496,
-   "text": 61400
+   "bin": 81400,
+   "bss": 416584,
+   "data": 168,
+   "rodata": 8972,
+   "text": 72060
   },
   "demo - 3D [default]": {
-   "bin": 71680,
-   "bss": 421076,
-   "data": 512,
-   "rodata": 7739,
-   "text": 63328
+   "bin": 88032,
+   "bss": 416840,
+   "data": 528,
+   "rodata": 9584,
+   "text": 77712
   },
   "demo - 3D camera [default]": {
-   "bin": 70892,
-   "bss": 419308,
-   "data": 156,
-   "rodata": 7495,
-   "text": 63132
+   "bin": 83088,
+   "bss": 416588,
+   "data": 176,
+   "rodata": 9016,
+   "text": 73680
+  },
+  "demo - 3D cel shading [default]": {
+   "bin": 118409,
+   "bss": 425352,
+   "data": 217,
+   "rodata": 10377,
+   "text": 107600
+  },
+  "demo - 3D fog [default]": {
+   "bin": 96376,
+   "bss": 423024,
+   "data": 264,
+   "rodata": 9956,
+   "text": 85932
   },
   "demo - 3D map [default]": {
-   "bin": 73320,
-   "bss": 420952,
-   "data": 168,
-   "rodata": 8059,
-   "text": 64992
+   "bin": 90732,
+   "bss": 416760,
+   "data": 188,
+   "rodata": 10084,
+   "text": 80248
   },
   "demo - 3D model [default]": {
-   "bin": 84884,
-   "bss": 427508,
-   "data": 148,
-   "rodata": 8190,
-   "text": 76440
+   "bin": 112232,
+   "bss": 425076,
+   "data": 184,
+   "rodata": 10253,
+   "text": 101572
+  },
+  "demo - 3D vertex animation [default]": {
+   "bin": 113566,
+   "bss": 425124,
+   "data": 190,
+   "rodata": 10333,
+   "text": 102824
+  },
+  "demo - 3D water [default]": {
+   "bin": 132920,
+   "bss": 478164,
+   "data": 600,
+   "rodata": 29623,
+   "text": 102472
   },
   "demo - 8bits tga [default]": {
-   "bin": 29224,
-   "bss": 409724,
-   "data": 72,
-   "rodata": 6523,
-   "text": 22512
+   "bin": 40762,
+   "bss": 412604,
+   "data": 90,
+   "rodata": 4028,
+   "text": 36440
   },
   "demo - advanced 3D [default]": {
-   "bin": 80882,
-   "bss": 419844,
-   "data": 7490,
-   "rodata": 7809,
-   "text": 65456
+   "bin": 94084,
+   "bss": 416620,
+   "data": 7508,
+   "rodata": 9452,
+   "text": 76920
   },
   "demo - analog - mission stick [default]": {
-   "bin": 30924,
-   "bss": 409880,
-   "data": 44,
-   "rodata": 6515,
-   "text": 24244
+   "bin": 40838,
+   "bss": 412756,
+   "data": 38,
+   "rodata": 3960,
+   "text": 36620
   },
   "demo - analog - wheel [default]": {
-   "bin": 30732,
-   "bss": 409864,
-   "data": 44,
-   "rodata": 6491,
-   "text": 24076
+   "bin": 45942,
+   "bss": 412736,
+   "data": 38,
+   "rodata": 8036,
+   "text": 37660
   },
   "demo - analog [default]": {
-   "bin": 31180,
-   "bss": 409884,
-   "data": 44,
-   "rodata": 6587,
-   "text": 24444
+   "bin": 41286,
+   "bss": 412760,
+   "data": 38,
+   "rodata": 4032,
+   "text": 36996
   },
   "demo - audio [default]": {
-   "bin": 25860,
-   "bss": 410496,
-   "data": 36,
-   "rodata": 2195,
-   "text": 23504
+   "bin": 40472,
+   "bss": 413160,
+   "data": 40,
+   "rodata": 3656,
+   "text": 36564
   },
   "demo - background [default]": {
-   "bin": 24908,
-   "bss": 409368,
-   "data": 28,
-   "rodata": 2183,
-   "text": 22564
+   "bin": 40272,
+   "bss": 411984,
+   "data": 32,
+   "rodata": 3684,
+   "text": 36348
   },
   "demo - backup [default]": {
-   "bin": 26012,
-   "bss": 409720,
-   "data": 28,
-   "rodata": 2558,
-   "text": 23328
+   "bin": 37792,
+   "bss": 412312,
+   "data": 32,
+   "rodata": 3964,
+   "text": 33576
   },
   "demo - benchmark [default]": {
-   "bin": 81000,
-   "bss": 493988,
-   "data": 152,
-   "rodata": 8171,
-   "text": 72548
+   "bin": 96044,
+   "bss": 491268,
+   "data": 172,
+   "rodata": 9944,
+   "text": 85720
   },
   "demo - bullet [default]": {
-   "bin": 29964,
-   "bss": 409724,
-   "data": 44,
-   "rodata": 6555,
-   "text": 23260
+   "bin": 47274,
+   "bss": 412596,
+   "data": 58,
+   "rodata": 8100,
+   "text": 38908
   },
   "demo - debug console [default]": {
-   "bin": 38972,
-   "bss": 409884,
-   "data": 44,
-   "rodata": 8079,
-   "text": 30728
+   "bin": 54218,
+   "bss": 412816,
+   "data": 58,
+   "rodata": 5645,
+   "text": 48316
   },
   "demo - display modes [default]": {
-   "bin": 80040,
-   "bss": 421432,
-   "data": 200,
-   "rodata": 8088,
-   "text": 71644
+   "bin": 93564,
+   "bss": 419788,
+   "data": 220,
+   "rodata": 9876,
+   "text": 83240
   },
   "demo - environment mapping [default]": {
-   "bin": 76784,
-   "bss": 421892,
-   "data": 176,
-   "rodata": 7672,
-   "text": 68820
+   "bin": 95312,
+   "bss": 419152,
+   "data": 192,
+   "rodata": 9455,
+   "text": 85472
   },
   "demo - everydaycute [default]": {
-   "bin": 33552,
-   "bss": 410072,
-   "data": 48,
-   "rodata": 6747,
-   "text": 26628
+   "bin": 51418,
+   "bss": 412948,
+   "data": 42,
+   "rodata": 8400,
+   "text": 42768
   },
   "demo - fighters [default]": {
-   "bin": 94072,
-   "bss": 601012,
-   "data": 264,
-   "rodata": 7747,
-   "text": 85940
+   "bin": 107672,
+   "bss": 598284,
+   "data": 296,
+   "rodata": 9584,
+   "text": 97588
   },
   "demo - filesystem [default]": {
-   "bin": 24044,
-   "bss": 409332,
-   "data": 28,
-   "rodata": 2223,
-   "text": 21672
+   "bin": 37856,
+   "bss": 411928,
+   "data": 32,
+   "rodata": 3640,
+   "text": 33956
   },
   "demo - first person shooter [default]": {
-   "bin": 228616,
-   "bss": 536180,
-   "data": 488,
-   "rodata": 11511,
-   "text": 216512
+   "bin": 261448,
+   "bss": 538288,
+   "data": 520,
+   "rodata": 14268,
+   "text": 246436
   },
   "demo - gamepad [default]": {
-   "bin": 30684,
-   "bss": 409864,
-   "data": 44,
-   "rodata": 6447,
-   "text": 24072
+   "bin": 40326,
+   "bss": 412736,
+   "data": 38,
+   "rodata": 3892,
+   "text": 36168
   },
   "demo - gouraud shading [default]": {
-   "bin": 31944,
-   "bss": 409872,
-   "data": 72,
-   "rodata": 6583,
-   "text": 25180
+   "bin": 42374,
+   "bss": 412756,
+   "data": 70,
+   "rodata": 4028,
+   "text": 38060
   },
   "demo - hardcoded image [default]": {
-   "bin": 29224,
-   "bss": 271376,
-   "data": 328,
-   "rodata": 10675,
-   "text": 18088
+   "bin": 36294,
+   "bss": 274252,
+   "data": 454,
+   "rodata": 8372,
+   "text": 27240
   },
   "demo - homing laser [default]": {
-   "bin": 30448,
-   "bss": 409788,
-   "data": 48,
-   "rodata": 6547,
-   "text": 23740
+   "bin": 42798,
+   "bss": 412660,
+   "data": 62,
+   "rodata": 4016,
+   "text": 38508
+  },
+  "demo - light gun [default]": {
+   "bin": 38614,
+   "bss": 414868,
+   "data": 54,
+   "rodata": 3864,
+   "text": 34480
   },
   "demo - line scroll [default]": {
-   "bin": 30464,
-   "bss": 409364,
-   "data": 32,
-   "rodata": 6463,
-   "text": 23852
+   "bin": 46292,
+   "bss": 411976,
+   "data": 36,
+   "rodata": 7974,
+   "text": 38072
   },
   "demo - map [default]": {
-   "bin": 36288,
-   "bss": 409996,
-   "data": 48,
-   "rodata": 7049,
-   "text": 29072
+   "bin": 52716,
+   "bss": 413508,
+   "data": 44,
+   "rodata": 4856,
+   "text": 47616
+  },
+  "demo - minimal [default]": {
+   "bin": 24682,
+   "bss": 404500,
+   "data": 74,
+   "rodata": 1174,
+   "text": 23228
   },
   "demo - mode7 [default]": {
-   "bin": 207068,
-   "bss": 409436,
-   "data": 28,
-   "rodata": 183511,
-   "text": 23400
+   "bin": 222240,
+   "bss": 412036,
+   "data": 32,
+   "rodata": 184956,
+   "text": 37036
   },
   "demo - mouse [default]": {
-   "bin": 31232,
-   "bss": 409900,
-   "data": 48,
-   "rodata": 6635,
-   "text": 24436
+   "bin": 41338,
+   "bss": 412772,
+   "data": 42,
+   "rodata": 4080,
+   "text": 37024
   },
   "demo - multitap [default]": {
-   "bin": 31068,
-   "bss": 409868,
-   "data": 44,
-   "rodata": 6503,
-   "text": 24396
+   "bin": 40854,
+   "bss": 412740,
+   "data": 38,
+   "rodata": 3948,
+   "text": 36644
   },
   "demo - nbg2 font [default]": {
-   "bin": 21644,
-   "bss": 409208,
-   "data": 28,
-   "rodata": 1059,
-   "text": 20440
+   "bin": 36180,
+   "bss": 411588,
+   "data": 52,
+   "rodata": 1690,
+   "text": 34228
   },
   "demo - paint [default]": {
-   "bin": 31892,
-   "bss": 409860,
-   "data": 52,
-   "rodata": 6559,
-   "text": 25184
+   "bin": 46526,
+   "bss": 412736,
+   "data": 46,
+   "rodata": 8104,
+   "text": 38168
   },
   "demo - printf [default]": {
-   "bin": 35476,
-   "bss": 409860,
-   "data": 68,
-   "rodata": 7088,
-   "text": 28204
+   "bin": 45058,
+   "bss": 412740,
+   "data": 66,
+   "rodata": 4312,
+   "text": 40480
   },
   "demo - render to image [default]": {
-   "bin": 73308,
-   "bss": 421264,
-   "data": 748,
-   "rodata": 7844,
-   "text": 64608
+   "bin": 92328,
+   "bss": 416712,
+   "data": 504,
+   "rodata": 10148,
+   "text": 81460
   },
   "demo - serial link [default]": {
-   "bin": 31772,
-   "bss": 409916,
-   "data": 44,
-   "rodata": 6723,
-   "text": 24884
+   "bin": 42230,
+   "bss": 412804,
+   "data": 38,
+   "rodata": 4168,
+   "text": 37816
   },
   "demo - shooter [default]": {
-   "bin": 300192,
-   "bss": 279120,
-   "data": 80,
-   "rodata": 269059,
-   "text": 30916
+   "bin": 315262,
+   "bss": 282012,
+   "data": 78,
+   "rodata": 270728,
+   "text": 44244
   },
   "demo - simple water effect [default]": {
-   "bin": 33076,
-   "bss": 409876,
-   "data": 68,
-   "rodata": 6635,
-   "text": 26248
+   "bin": 46082,
+   "bss": 412752,
+   "data": 66,
+   "rodata": 4116,
+   "text": 41696
   },
   "demo - software rendering [default]": {
-   "bin": 36796,
-   "bss": 409868,
-   "data": 44,
-   "rodata": 6599,
-   "text": 30044
+   "bin": 54938,
+   "bss": 412752,
+   "data": 58,
+   "rodata": 8184,
+   "text": 46488
   },
   "demo - sonic [default]": {
-   "bin": 42304,
-   "bss": 410256,
-   "data": 80,
-   "rodata": 7461,
-   "text": 34628
+   "bin": 61806,
+   "bss": 413752,
+   "data": 78,
+   "rodata": 8955,
+   "text": 52564
   },
   "demo - sprite animation [default]": {
-   "bin": 32944,
-   "bss": 410064,
-   "data": 48,
-   "rodata": 6707,
-   "text": 26064
+   "bin": 45914,
+   "bss": 412952,
+   "data": 42,
+   "rodata": 4260,
+   "text": 41392
+  },
+  "demo - sprite pack [default]": {
+   "bin": 47626,
+   "bss": 412728,
+   "data": 74,
+   "rodata": 8224,
+   "text": 39132
   },
   "demo - tileset [default]": {
-   "bin": 31764,
-   "bss": 409864,
-   "data": 84,
-   "rodata": 6551,
-   "text": 25020
+   "bin": 42254,
+   "bss": 412752,
+   "data": 78,
+   "rodata": 3996,
+   "text": 37976
+  },
+  "demo - transparency [default]": {
+   "bin": 152212,
+   "bss": 459764,
+   "data": 53556,
+   "rodata": 10428,
+   "text": 88024
   },
   "demo - vcd card [default]": {
-   "bin": 30748,
-   "bss": 409868,
-   "data": 44,
-   "rodata": 6511,
-   "text": 24068
+   "bin": 40646,
+   "bss": 412740,
+   "data": 38,
+   "rodata": 3956,
+   "text": 36428
   },
   "demo - vdp2 map [default]": {
-   "bin": 31164,
-   "bss": 409496,
-   "data": 28,
-   "rodata": 2737,
-   "text": 28276
+   "bin": 49330,
+   "bss": 412944,
+   "data": 34,
+   "rodata": 4336,
+   "text": 44748
   },
   "demo - vdp2 plane [default]": {
-   "bin": 74140,
-   "bss": 418696,
-   "data": 44,
-   "rodata": 7433,
-   "text": 66560
+   "bin": 88700,
+   "bss": 415460,
+   "data": 76,
+   "rodata": 9191,
+   "text": 79208
   },
   "demo - video [default]": {
-   "bin": 35884,
-   "bss": 507552,
-   "data": 44,
-   "rodata": 7127,
-   "text": 28584
+   "bin": 46574,
+   "bss": 414780,
+   "data": 46,
+   "rodata": 4672,
+   "text": 41656
   },
   "demo - visual novel [default]": {
-   "bin": 118832,
-   "bss": 421132,
-   "data": 48,
-   "rodata": 22995,
-   "text": 95668
+   "bin": 136540,
+   "bss": 417936,
+   "data": 60,
+   "rodata": 24724,
+   "text": 111536
   },
   "demo - voxel [default]": {
-   "bin": 33592,
-   "bss": 543080,
-   "data": 72,
-   "rodata": 6635,
-   "text": 26784
+   "bin": 51050,
+   "bss": 547520,
+   "data": 90,
+   "rodata": 8140,
+   "text": 42616
   },
   "demo1 [default]": {
-   "bin": 28220,
-   "bss": 409700,
-   "data": 44,
-   "rodata": 6511,
-   "text": 21560
+   "bin": 39962,
+   "bss": 412572,
+   "data": 58,
+   "rodata": 3956,
+   "text": 35740
   },
   "test rom [320x224]": {
-   "bin": 280612,
-   "bss": 568148,
-   "data": 1460,
-   "rodata": 43117,
-   "text": 235936
+   "bin": 416616,
+   "bss": 430200,
+   "data": 1608,
+   "rodata": 75776,
+   "text": 339020
   },
   "test rom [704x480]": {
-   "bin": 280644,
-   "bss": 568148,
-   "data": 1460,
-   "rodata": 43117,
-   "text": 235948
+   "bin": 416552,
+   "bss": 430200,
+   "data": 1608,
+   "rodata": 75776,
+   "text": 338968
   },
   "test rom [all_modules]": {
-   "bin": 288008,
-   "bss": 568368,
-   "data": 1464,
-   "rodata": 45709,
-   "text": 240724
+   "bin": 429012,
+   "bss": 430744,
+   "data": 1620,
+   "rodata": 80160,
+   "text": 316392
   },
   "test rom [all_modules_release]": {
-   "bin": 271144,
-   "bss": 568280,
-   "data": 1464,
-   "rodata": 41581,
-   "text": 227992
+   "bin": 368852,
+   "bss": 430376,
+   "data": 1616,
+   "rodata": 73696,
+   "text": 273264
   },
   "test rom [fuzz]": {
-   "bin": 280612,
-   "bss": 568148,
-   "data": 1460,
-   "rodata": 43117,
-   "text": 235936
+   "bin": 416616,
+   "bss": 430200,
+   "data": 1608,
+   "rodata": 75776,
+   "text": 339020
   },
   "test rom [fuzz_release]": {
-   "bin": 262996,
-   "bss": 568060,
-   "data": 1460,
-   "rodata": 39037,
-   "text": 222372
+   "bin": 358132,
+   "bss": 429832,
+   "data": 1604,
+   "rodata": 69392,
+   "text": 286920
   },
   "test rom [release]": {
-   "bin": 262996,
-   "bss": 568060,
-   "data": 1460,
-   "rodata": 39037,
-   "text": 222372
+   "bin": 358132,
+   "bss": 429832,
+   "data": 1604,
+   "rodata": 69392,
+   "text": 286920
   }
  }
 }

@@ -64,8 +64,6 @@ static void                     t_malloc_stress(void)
         for (j = 0; j < T_BLOCKS; ++j)
             if (j != k && blocks[j] != JO_NULL && blocks[j] < blocks[k] + sizes[k] && blocks[k] < blocks[j] + sizes[j])
                 ++overlaps;
-        if ((op & 255) == 0)
-            jo_reduce_memory_fragmentation();
     }
     for (k = 0; k < T_BLOCKS; ++k)
     {
@@ -80,7 +78,6 @@ static void                     t_malloc_stress(void)
         jo_free(blocks[k]);
         blocks[k] = JO_NULL;
     }
-    jo_reduce_memory_fragmentation();
     JT_EQ(corrupted, 0);
     JT_EQ(overlaps, 0);
     JT_EQ(unaligned, 0);

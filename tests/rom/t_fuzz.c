@@ -327,13 +327,12 @@ static unsigned int         t_mutate_jom(unsigned char * const data, unsigned in
     return (size);
 }
 
-/** @brief The top of the memory of jo_malloc() (after jo_reduce_memory_fragmentation(): the same address when every block
+/** @brief The top of the memory of jo_malloc() (jo_free() merges the free blocks: the same address when every block
  *  allocated since was freed) */
 static void                 *t_heap_top(void)
 {
     void                    *p;
 
-    jo_reduce_memory_fragmentation();
     p = jo_malloc(4);
     if (p != JO_NULL)
         jo_free(p);
@@ -1135,13 +1134,6 @@ static void                 t_api_sequences(void)
                         model[i] = model[i + 1];
                     --count;
                 }
-                else if (index < 0 && count > 0)
-                {
-                    // (jo_list_at(): the first node for a negative index)
-                    for (i = 0; (int)i < count - 1; ++i)
-                        model[i] = model[i + 1];
-                    --count;
-                }
             }
             if (list.count != count)
                 ++bad_list;
@@ -1152,8 +1144,6 @@ static void                 t_api_sequences(void)
                 ++bad_list;
             break;
         default:
-            if ((op & 7) == 0)
-                jo_reduce_memory_fragmentation();
             break;
         }
         // The contents of all the blocks
@@ -1175,7 +1165,6 @@ static void                 t_api_sequences(void)
         }
     jo_sprite_free_from(base);
     jo_list_clear(&list);
-    jo_reduce_memory_fragmentation();
     jt_expect_errors(false);
     JT_EQ(first_corrupted, -1);
     JT_EQ(corrupted, 0);
