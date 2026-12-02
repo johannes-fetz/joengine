@@ -50,7 +50,7 @@ PROJECT_NAME           = "Jo Engine"
 # de révision. Cela peut être utile pour archiver la documentation générée ou si
 # un système de contrôle de version est utilisé.
 
-PROJECT_NUMBER         = 2026.11.28
+PROJECT_NUMBER         = v2026.9
 
 # En utilisant la balise PROJECT_BRIEF, on peut fournir une description
 # optionnelle d'une ligne pour un projet qui apparaît en haut de chaque page et
@@ -70,7 +70,7 @@ PROJECT_LOGO           = ../Logos/logo-mark.png
 # les onglets lorsque le document HTML est affiché. Doxygen copiera le logo dans
 # le répertoire de sortie.
 
-PROJECT_ICON           =
+PROJECT_ICON           = theme/favicon.svg
 
 # La balise OUTPUT_DIRECTORY est utilisée pour spécifier le chemin (relatif ou
 # absolu) dans lequel la documentation générée sera écrite. Si un chemin relatif
@@ -1539,7 +1539,7 @@ HTML_FILE_EXTENSION    = .html
 # possibles, consultez la documentation.
 # Cette balise nécessite que la balise GENERATE_HTML soit définie sur YES.
 
-HTML_HEADER            =
+HTML_HEADER            = theme/jo-header.html
 
 # La balise HTML_FOOTER peut être utilisée pour spécifier un pied de page HTML
 # défini par l'utilisateur pour chaque page HTML générée. Si la balise est
@@ -1550,7 +1550,7 @@ HTML_HEADER            =
 # pied de page par défaut que Doxygen utilise normalement.
 # Cette balise nécessite que la balise GENERATE_HTML soit définie sur YES.
 
-HTML_FOOTER            =
+HTML_FOOTER            = theme/jo-footer.html
 
 # La balise HTML_STYLESHEET peut être utilisée pour spécifier une feuille de
 # style en cascade définie par l'utilisateur qui est utilisée par chaque page
@@ -1582,7 +1582,7 @@ HTML_STYLESHEET        =
 # ajoutée explicitement.Pour un exemple, consultez la documentation.
 # Cette balise nécessite que la balise GENERATE_HTML soit définie sur YES.
 
-HTML_EXTRA_STYLESHEET  =
+HTML_EXTRA_STYLESHEET  = theme/jo-theme.css
 
 # La balise HTML_EXTRA_FILES peut être utilisée pour spécifier un ou plusieurs
 # fichiers images supplémentaires ou autres fichiers sources qui doivent être
@@ -1594,7 +1594,13 @@ HTML_EXTRA_STYLESHEET  =
 # ou de marqueurs disponibles.
 # Cette balise nécessite que la balise GENERATE_HTML soit définie sur YES.
 
-HTML_EXTRA_FILES       =
+HTML_EXTRA_FILES       = theme/logo-compact.svg \
+                         theme/chakra-petch-latin-600-normal.woff2 \
+                         theme/chakra-petch-latin-700-normal.woff2 \
+                         theme/atkinson-hyperlegible-latin-400-normal.woff2 \
+                         theme/atkinson-hyperlegible-latin-700-normal.woff2 \
+                         theme/jetbrains-mono-latin-400-normal.woff2 \
+                         theme/jetbrains-mono-latin-600-normal.woff2
 
 # La balise HTML_COLORSTYLE peut être utilisée pour spécifier si la sortie HTML
 # générée doit être rendue avec un thème sombre ou clair.
@@ -1608,7 +1614,7 @@ HTML_EXTRA_FILES       =
 # La valeur par défaut est : AUTO_LIGHT.
 # Cette balise nécessite que la balise GENERATE_HTML soit définie sur YES.
 
-HTML_COLORSTYLE        = AUTO_LIGHT
+HTML_COLORSTYLE        = AUTO_DARK
 
 # La balise HTML_COLORSTYLE_HUE contrôle la couleur de la sortie HTML. Doxygen
 # ajustera les couleurs dans la feuille de style et les images d'arrière-plan en
@@ -1619,7 +1625,7 @@ HTML_COLORSTYLE        = AUTO_LIGHT
 # Valeur minimum : 0, valeur maximum : 359, valeur par défaut : 220.
 # Cette balise nécessite que la balise GENERATE_HTML soit définie sur YES.
 
-HTML_COLORSTYLE_HUE    = 220
+HTML_COLORSTYLE_HUE    = 245
 
 # La balise HTML_COLORSTYLE_SAT contrôle la pureté (ou saturation) des couleurs
 # dans la sortie HTML. Pour une valeur de 0, la sortie utilisera uniquement des
@@ -1627,7 +1633,7 @@ HTML_COLORSTYLE_HUE    = 220
 # Valeur minimum : 0, valeur maximum : 255, valeur par défaut : 100.
 # Cette balise nécessite que la balise GENERATE_HTML soit définie sur YES.
 
-HTML_COLORSTYLE_SAT    = 100
+HTML_COLORSTYLE_SAT    = 90
 
 # La balise HTML_COLORSTYLE_GAMMA contrôle la correction gamma appliquée à la
 # composante de luminance des couleurs dans la sortie HTML. Les valeurs

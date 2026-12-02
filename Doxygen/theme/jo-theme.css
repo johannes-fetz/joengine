@@ -1,0 +1,242 @@
+/* Jo Engine theme for Doxygen (tested with doxygen 1.18.0).
+   Same colors and fonts as https://www.jo-engine.org/ : Saturn boot-screen indigo,
+   gold ring accent, lilac text. Loaded after doxygen.css via HTML_EXTRA_STYLESHEET.
+   It only overrides doxygen's CSS variables and a few rules, so it survives most doxygen updates. */
+
+@font-face { font-family: "Chakra Petch"; font-weight: 600; font-display: swap; src: url("chakra-petch-latin-600-normal.woff2") format("woff2"); }
+@font-face { font-family: "Chakra Petch"; font-weight: 700; font-display: swap; src: url("chakra-petch-latin-700-normal.woff2") format("woff2"); }
+@font-face { font-family: "Atkinson Hyperlegible"; font-weight: 400; font-display: swap; src: url("atkinson-hyperlegible-latin-400-normal.woff2") format("woff2"); }
+@font-face { font-family: "Atkinson Hyperlegible"; font-weight: 700; font-display: swap; src: url("atkinson-hyperlegible-latin-700-normal.woff2") format("woff2"); }
+@font-face { font-family: "JetBrains Mono"; font-weight: 400; font-display: swap; src: url("jetbrains-mono-latin-400-normal.woff2") format("woff2"); }
+@font-face { font-family: "JetBrains Mono"; font-weight: 600; font-display: swap; src: url("jetbrains-mono-latin-600-normal.woff2") format("woff2"); }
+
+html, html.dark-mode, html.light-mode, html:not(.light-mode) {
+  /* site palette */
+  --jo-night: #1a1745;
+  --jo-deep: #120f33;
+  --jo-plane: #26226a;
+  --jo-line: #3b3690;
+  --jo-text: #ecebff;
+  --jo-muted: #a9a6d6;
+  --jo-gold: #f6b62f;
+  --jo-gold-soft: #ffe39a;
+  --jo-sky: #8cc4ff;
+
+  --page-background-color: var(--jo-night);
+  --page-foreground-color: #dcdaf7;
+  --page-link-color: var(--jo-sky);
+  --page-visited-link-color: var(--jo-sky);
+  --page-external-link-color: var(--jo-sky);
+
+  --index-odd-item-bg-color: #1f1b55;
+  --index-even-item-bg-color: var(--jo-night);
+  --index-header-color: var(--jo-gold-soft);
+  --index-separator-color: var(--jo-line);
+
+  --header-background-color: var(--jo-deep);
+  --header-separator-color: var(--jo-line);
+  --group-header-separator-color: var(--jo-line);
+  --group-header-color: var(--jo-gold-soft);
+  --footer-foreground-color: var(--jo-muted);
+  --citation-label-color: var(--jo-sky);
+  --glow-color: var(--jo-gold);
+  --title-background-color: var(--jo-deep);
+  --title-separator-color: var(--jo-line);
+
+  --blockquote-background-color: var(--jo-plane);
+  --blockquote-border-color: var(--jo-gold);
+  --scrollbar-thumb-color: var(--jo-line);
+  --scrollbar-background-color: var(--jo-deep);
+
+  --icon-background-color: var(--jo-plane);
+  --icon-foreground-color: var(--jo-gold-soft);
+  --icon-folder-open-fill-color: var(--jo-gold-soft);
+  --icon-folder-fill-color: var(--jo-gold);
+  --icon-folder-border-color: #b8722a;
+  --icon-doc-fill-color: #d6d4f2;
+  --icon-doc-border-color: var(--jo-muted);
+
+  --memdecl-background-color: #1f1b55;
+  --memdecl-foreground-color: #d6d4f2;
+  --memdecl-template-color: var(--jo-gold-soft);
+  --memdecl-border-color: var(--jo-line);
+
+  --memdef-border-color: var(--jo-line);
+  --memdef-title-background-color: var(--jo-plane);
+  --memdef-proto-background-color: var(--jo-deep);
+  --memdef-proto-text-color: var(--jo-text);
+  --memdef-param-name-color: #ffbe7a;
+  --memdef-template-color: var(--jo-gold-soft);
+
+  --table-cell-border-color: var(--jo-line);
+  --table-header-background-color: var(--jo-plane);
+  --table-header-foreground-color: var(--jo-gold-soft);
+
+  --label-background-color: var(--jo-plane);
+  --label-left-top-border-color: var(--jo-line);
+  --label-right-bottom-border-color: var(--jo-line);
+  --label-foreground-color: var(--jo-gold-soft);
+
+  --nav-background-color: var(--jo-deep);
+  --nav-foreground-color: var(--jo-text);
+  --nav-border-color: var(--jo-line);
+  --nav-breadcrumb-separator-color: var(--jo-line);
+  --nav-breadcrumb-active-bg: var(--jo-plane);
+  --nav-breadcrumb-color: var(--jo-muted);
+  --nav-splitbar-bg-color: var(--jo-plane);
+  --nav-splitbar-handle-color: var(--jo-line);
+  --nav-text-normal-color: #d6d4f2;
+  --nav-menu-button-color: var(--jo-text);
+  --nav-menu-background-color: var(--jo-deep);
+  --nav-menu-foreground-color: #d6d4f2;
+  --nav-menu-active-bg: var(--jo-plane);
+  --nav-menu-active-color: var(--jo-gold-soft);
+  --nav-arrow-color: var(--jo-muted);
+  --nav-arrow-selected-color: var(--jo-gold);
+
+  --toc-background-color: var(--jo-deep);
+  --toc-border-color: var(--jo-line);
+  --toc-header-color: var(--jo-gold-soft);
+
+  --search-background-color: var(--jo-deep);
+  --search-foreground-color: var(--jo-muted);
+  --search-active-color: var(--jo-text);
+  --search-filter-background-color: rgba(18, 15, 51, .92);
+  --search-filter-foreground-color: var(--jo-text);
+  --search-filter-border-color: var(--jo-line);
+  --search-filter-highlight-text-color: #2a1406;
+  --search-filter-highlight-bg-color: var(--jo-gold);
+  --search-results-foreground-color: var(--jo-sky);
+  --search-results-background-color: rgba(18, 15, 51, .95);
+  --search-results-border-color: var(--jo-line);
+  --search-box-border-color: var(--jo-line);
+  --search-close-icon-bg-color: var(--jo-muted);
+  --search-close-icon-fg-color: var(--jo-deep);
+
+  /* code: same colors as the hello-world card of the site */
+  --code-keyword-color: #ff9ec7;
+  --code-type-keyword-color: #9fd0ff;
+  --code-flow-keyword-color: #ff9ec7;
+  --code-comment-color: #8a87b8;
+  --code-preprocessor-color: #ff9ec7;
+  --code-string-literal-color: #ffe39a;
+  --code-char-literal-color: #ffe39a;
+  --code-xml-cdata-color: var(--jo-text);
+  --fragment-foreground-color: #dcdaf7;
+  --fragment-background-color: var(--jo-deep);
+  --fragment-border-color: var(--jo-line);
+  --fragment-lineno-border-color: var(--jo-line);
+  --fragment-lineno-background-color: #17143f;
+  --fragment-lineno-foreground-color: #6f6ba8;
+  --fragment-lineno-link-fg-color: var(--jo-muted);
+  --fragment-lineno-link-bg-color: #17143f;
+  --fragment-lineno-link-hover-fg-color: var(--jo-gold-soft);
+  --fragment-lineno-link-hover-bg-color: var(--jo-plane);
+  --fragment-copy-ok-color: #b8f0c8;
+  --fold-line-color: var(--jo-line);
+
+  --tooltip-foreground-color: var(--jo-text);
+  --tooltip-background-color: rgba(18, 15, 51, .96);
+  --tooltip-arrow-background-color: var(--jo-deep);
+  --tooltip-border-color: var(--jo-line);
+  --tooltip-doc-color: var(--jo-muted);
+  --tooltip-declaration-color: #b8f0c8;
+  --tooltip-link-color: var(--jo-sky);
+
+  --font-family-normal: "Atkinson Hyperlegible", system-ui, sans-serif;
+  --font-family-monospace: "JetBrains Mono", Consolas, monospace;
+  --font-family-nav: "Chakra Petch", "Atkinson Hyperlegible", system-ui, sans-serif;
+  --font-family-title: "Chakra Petch", system-ui, sans-serif;
+  --font-family-toc: "Atkinson Hyperlegible", system-ui, sans-serif;
+  --font-family-search: "Atkinson Hyperlegible", system-ui, sans-serif;
+  --font-family-tooltip: "Atkinson Hyperlegible", system-ui, sans-serif;
+
+  /* notes, warnings… on a dark background */
+  --warning-color-bg: #3a1530; --warning-color-hl: #ff7a8a; --warning-color-text: #ffd6dc;
+  --note-color-bg: #2f2814;   --note-color-hl: var(--jo-gold); --note-color-text: #ffeec4;
+  --todo-color-bg: #14284a;   --todo-color-hl: var(--jo-sky);  --todo-color-text: #d4e8ff;
+  --test-color-bg: #201d5a;   --test-color-hl: #a8a4ff;        --test-color-text: #e2e0ff;
+  --deprecated-color-bg: #24223f; --deprecated-color-hl: #8c89b0; --deprecated-color-text: #d0cee8;
+  --bug-color-bg: #2d1950;    --bug-color-hl: #c9a6ff;         --bug-color-text: #eadcff;
+  --invariant-color-bg: #12342a; --invariant-color-hl: #6fdc9b; --invariant-color-text: #d3f5e2;
+}
+
+body { background: var(--jo-night); line-height: 1.55; }
+
+/* ---- site bar (jo-header.html) ---- */
+.jo-bar { display: flex; align-items: center; gap: 18px; padding: 10px 24px; background: var(--jo-night); border-bottom: 1px solid var(--jo-line); flex-wrap: wrap; }
+.jo-bar__brand { display: flex; }
+.jo-bar__brand img { height: 34px; width: auto; display: block; }
+.jo-bar__version { font: 400 12.5px "JetBrains Mono", monospace; color: var(--jo-muted); margin-left: 4px; }
+.jo-bar__label { font: 600 14px "Chakra Petch", sans-serif; color: var(--jo-gold-soft); border: 1px solid rgba(246, 182, 47, .45); padding: 2px 10px; border-radius: 4px; }
+.jo-bar__links { margin-left: auto; display: flex; gap: 6px; flex-wrap: wrap; }
+.jo-bar__links a { font: 600 15px "Chakra Petch", sans-serif; color: var(--jo-muted); text-decoration: none; padding: 6px 10px; border-radius: 4px; }
+.jo-bar__links a:hover { color: var(--jo-text); background: var(--jo-plane); text-decoration: none; }
+
+/* doxygen's own title area is replaced by the site bar (jo-header.html); hide it if a default header is used */
+#titlearea { display: none; }
+
+/* menu bar */
+#main-menu, .sm-dox, .sm-dox ul { background: var(--jo-deep) !important; background-image: none !important; }
+.sm-dox a, .sm-dox a:focus, .sm-dox a:active, .sm-dox a.highlighted { color: var(--jo-text) !important; text-shadow: none !important; background-image: none !important; font-family: "Chakra Petch", sans-serif; font-weight: 600; }
+.sm-dox a:hover { color: var(--jo-gold-soft) !important; background: var(--jo-plane) !important; }
+.sm-dox ul a { color: #d6d4f2 !important; }
+.sm-dox ul { border-color: var(--jo-line) !important; box-shadow: 0 12px 30px -10px #000 !important; }
+.sm-dox a span.sub-arrow { border-top-color: var(--jo-muted) !important; }
+#main-nav { border-bottom: 1px solid var(--jo-line); }
+.navpath ul { background: var(--jo-deep) !important; background-image: none !important; border-color: var(--jo-line); color: var(--jo-muted); }
+.navpath li.navelem a { color: var(--jo-text); text-shadow: none; }
+.navpath li.navelem a:hover { color: var(--jo-gold-soft); }
+
+/* page header and headings */
+div.header { background: var(--jo-deep); background-image: none; border-bottom: 1px solid var(--jo-line); }
+div.headertitle { padding: 10px 24px; }
+div.title { font: 700 30px/1.2 "Chakra Petch", sans-serif; color: var(--jo-text); }
+h1, h2, h3, h4 { font-family: "Chakra Petch", sans-serif; color: var(--jo-text); }
+h2.groupheader { color: var(--jo-gold-soft); border-bottom-color: var(--jo-line); font-size: 20px; }
+div.contents { max-width: 1100px; padding: 0 24px; }
+a { text-decoration-thickness: 1px; text-underline-offset: .18em; }
+a.el { font-weight: 600; }
+
+/* member boxes */
+.memtitle { background: var(--jo-plane); background-image: none; border-color: var(--jo-line); color: var(--jo-text); font-family: "Chakra Petch", sans-serif; }
+.memproto, dl.reflist dt { background: var(--jo-deep); background-image: none; box-shadow: none; border-color: var(--jo-line); text-shadow: none; }
+.memdoc, dl.reflist dd { background: #1d1a50; background-image: none; box-shadow: none; border-color: var(--jo-line); }
+.memname { font-family: "JetBrains Mono", monospace; font-weight: 600; }
+.paramname, .paramname em { color: #ffbe7a; }
+table.memberdecls td.memSeparator { border-color: var(--jo-line); }
+.memItemLeft, .memItemRight, .memTemplItemLeft, .memTemplItemRight { background: var(--memdecl-background-color); }
+
+/* code */
+div.fragment, pre.fragment { border-radius: 8px; border-color: var(--jo-line); }
+div.line { line-height: 1.6; }
+span.lineno, span.lineno a { background: transparent; border-right: 1px solid var(--jo-line); }
+code { font-size: .92em; }
+
+/* tables (markdown pages, directory lists) */
+table.markdownTable td, table.markdownTable th, table.doxtable td, table.doxtable th { border-color: var(--jo-line); }
+table.markdownTable tr:nth-child(even) td { background: #1f1b55; }
+.directory tr.even { background: #1f1b55; }
+.directory td.entry a { color: var(--jo-sky); }
+
+/* search box */
+#MSearchBox { border-radius: 6px; }
+#MSearchField { color: var(--jo-text); background: transparent; }
+
+/* footer (jo-footer.html) */
+.jo-footer { margin-top: 48px; padding: 22px 24px 30px; border-top: 1px solid var(--jo-line); color: var(--jo-muted); font-size: 14px; }
+.jo-footer p { margin: 0 0 6px; }
+.jo-footer__small { font-size: 12.5px; opacity: .85; }
+
+@media (max-width: 640px) {
+  .jo-bar { padding: 10px 14px; gap: 10px; }
+  .jo-bar__links { margin-left: 0; width: 100%; }
+  div.contents { padding: 0 14px; }
+}
+
+/* search: doxygen draws its icons for light backgrounds */
+#MSearchBox { background: var(--jo-deep) !important; border: 1px solid var(--jo-line); box-shadow: none !important; }
+#MSearchBox .left, #MSearchBox .right { background: none !important; }
+#MSearchSelect, #MSearchCloseImg { filter: invert(.85) hue-rotate(180deg); }
+#MSearchResultsWindow { background: var(--jo-deep) !important; border-color: var(--jo-line) !important; }
+.SRResult a, .SRSymbol { color: var(--jo-sky) !important; }
