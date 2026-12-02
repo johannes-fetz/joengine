@@ -1619,6 +1619,65 @@ typedef struct
     const jo_pos3D_fixed                    *direction;     // Light direction in view space (see jo_3d_cpu_context)
 }                                           jo_3d_light_context;
 
+/** @brief Dot product of 2 vectors of 3 jo_fixed in Q32, summed on 64 bits by the MAC unit
+ *  @param a Vector
+ *  @param b Vector
+ *  @param high Output: high word of the sum
+ *  @param low Output: low word of the sum
+ */
+static  __jo_force_inline void              jo_3d_mac_dot(const jo_fixed * const a, const jo_fixed * const b, unsigned int * const high, unsigned int * const low)
+{
+    const jo_fixed                          *p;
+    const jo_fixed                          *q;
+
+    p = a;
+    q = b;
+    __asm__ ("clrmac\n\t"
+             "mac.l @%2+, @%3+\n\t"
+             "mac.l @%2+, @%3+\n\t"
+             "mac.l @%2+, @%3+\n\t"
+             "sts mach, %0\n\t"
+             "sts macl, %1"
+             : "=r" (*high), "=r" (*low), "+r" (p), "+r" (q)
+             :
+             : "mach", "macl", "memory");
+}
+
+/** @brief A dot product of rows in Q32 fits in a jo_fixed when its high word + 2^15 is under 2^16 (see jo_3d_row_product()) */
+# define JO_3D_ROW_PRODUCT_HALF_RANGE       (0x8000u)
+# define JO_3D_ROW_PRODUCT_RANGE_MASK       (0xFFFFu)
+/** @brief Squared scales within this distance of 1 (Q16.16): the root and its inverse without the divider (see
+ *  jo_3d_prepare_light()) */
+# define JO_3D_NEAR_UNIT_SCALE              (256u)
+
+/** @brief A dot product of 2 rows of a matrix in Q16.16 (64 bits by the MAC unit, >> 16, as the products of long long)
+ *  @param a Row
+ *  @param b Row
+ *  @param value Output: the dot product (the squared length if a and b are the same row)
+ *  @return false if it doesn't fit in a jo_fixed (then not a uniform scale, see jo_3d_prepare_light())
+ */
+static  __jo_force_inline bool              jo_3d_row_product(const jo_fixed * const a, const jo_fixed * const b, jo_fixed * const value)
+{
+    unsigned int                            high;
+    unsigned int                            low;
+
+    jo_3d_mac_dot(a, b, &high, &low);
+    // (in a jo_fixed: the high word between -2^15 and 2^15 - 1; a squared length over JO_FIXED_MAX: not a uniform scale)
+    if (high + JO_3D_ROW_PRODUCT_HALF_RANGE > JO_3D_ROW_PRODUCT_RANGE_MASK)
+        return (false);
+    *value = (jo_fixed)((high << 16) | (low >> 16));
+    return (true);
+}
+
+/** @brief |x| <= tolerance (unsigned: no overflow)
+ *  @param x Value (a signed value as unsigned)
+ *  @param tolerance Tolerance (under 2^31)
+ */
+static  __jo_force_inline bool              jo_3d_is_within(const unsigned int x, const unsigned int tolerance)
+{
+    return (x + tolerance <= JO_MULT_BY_2(tolerance));
+}
+
 /** @brief Prepare the lighting of an object
  *  @param context Output
  *  @remarks n' = M n, so n'.l = n.(M^T l): the light is transformed once in model space.
@@ -1627,35 +1686,36 @@ typedef struct
 static __attribute__((noinline)) void       jo_3d_prepare_light(jo_3d_light_context *context, jo_fixed (* const matrix)[3])
 {
     jo_fixed                                (*m)[3];
-    long long                               s0;
-    long long                               s1;
-    long long                               s2;
-    long long                               d01;
-    long long                               d02;
-    long long                               d12;
-    long long                               tolerance;
+    jo_fixed                                s[3];
+    jo_fixed                                d[3];
+    unsigned int                            tolerance;
     long long                               c[3][3];
     long long                               biggest;
     jo_fixed                                scale;
+    jo_fixed                                e;
     int                                     i;
     int                                     j;
 
     m = matrix;
     context->ready = true;
     jo_3d_get_columns(m, context->columns);
-    s0 = jo_3d_squared_length((const jo_pos3D_fixed *)m[0]);
-    s1 = jo_3d_squared_length((const jo_pos3D_fixed *)m[1]);
-    s2 = jo_3d_squared_length((const jo_pos3D_fixed *)m[2]);
-    d01 = ((long long)m[0][0] * m[1][0] + (long long)m[0][1] * m[1][1] + (long long)m[0][2] * m[1][2]) >> 16;
-    d02 = ((long long)m[0][0] * m[2][0] + (long long)m[0][1] * m[2][1] + (long long)m[0][2] * m[2][2]) >> 16;
-    d12 = ((long long)m[1][0] * m[2][0] + (long long)m[1][1] * m[2][1] + (long long)m[1][2] * m[2][2]) >> 16;
-    // (relative to the scale: 1/256 of |row 0|², the absolute tolerance of a scale of 1. A small flattened model (0.06,
-    // 0.03, 0.06) passed as uniform, its normals were lit as the ones of a sphere)
-    // (s0 >= 0: a logical shift, not ___ashiftrt_r4_8 of libgcc)
-    tolerance = JO_MAX((long long)((unsigned long long)s0 >> 8), 1);
-    context->uniform_scale = s0 > 0 && s0 <= JO_FIXED_MAX &&
-                             JO_ABS(s1 - s0) <= tolerance && JO_ABS(s2 - s0) <= tolerance &&
-                             JO_ABS(d01) <= tolerance && JO_ABS(d02) <= tolerance && JO_ABS(d12) <= tolerance;
+    // (the squared lengths and the dot products of the rows in Q32 by the MAC unit, >> 16: the uniform scale needs each of
+    // them in a jo_fixed, s0 > 0, |s1 - s0|, |s2 - s0| and |dij| within s0 / 256)
+    context->uniform_scale = jo_3d_row_product(m[0], m[0], &s[0]) && s[0] > 0 &&
+                             jo_3d_row_product(m[1], m[1], &s[1]) && jo_3d_row_product(m[2], m[2], &s[2]) &&
+                             jo_3d_row_product(m[0], m[1], &d[0]) && jo_3d_row_product(m[0], m[2], &d[1]) &&
+                             jo_3d_row_product(m[1], m[2], &d[2]);
+    if (context->uniform_scale)
+    {
+        // (relative to the scale: 1/256 of |row 0|², the absolute tolerance of a scale of 1. A small flattened model (0.06,
+        // 0.03, 0.06) passed as uniform, its normals were lit as the ones of a sphere)
+        tolerance = JO_MAX((unsigned int)s[0] >> 8, 1u);
+        context->uniform_scale = jo_3d_is_within((unsigned int)(s[1] - s[0]), tolerance) &&
+                                 jo_3d_is_within((unsigned int)(s[2] - s[0]), tolerance) &&
+                                 jo_3d_is_within((unsigned int)d[0], tolerance) &&
+                                 jo_3d_is_within((unsigned int)d[1], tolerance) &&
+                                 jo_3d_is_within((unsigned int)d[2], tolerance);
+    }
     if (!context->uniform_scale)
     {
         // A scale that is not uniform: a normal is transformed by the inverse of the transposed matrix, not by the matrix
@@ -1691,13 +1751,24 @@ static __attribute__((noinline)) void       jo_3d_prepare_light(jo_3d_light_cont
                 context->columns[j][i] = (jo_fixed)c[i][j];
         return;
     }
-    scale = jo_fixed_sqrt((jo_fixed)s0);
-    if (scale == 0)
+    e = s[0] - JO_FIXED_1;
+    if (jo_3d_is_within((unsigned int)e, JO_3D_NEAR_UNIT_SCALE))
     {
-        context->uniform_scale = false;
-        return;
+        // (a scale near 1, a rotation: the root of s0 and its inverse as jo_fixed_sqrt() and jo_fixed_div() give them,
+        // without them: the root is 1 + ceil(e / 2) - 1 if e != 0, its inverse 2 - the root; exact for e in [-509, 514])
+        scale = JO_FIXED_1 + ((e + 1) >> 1) - (e != 0);
+        context->inverse_scale = JO_MULT_BY_2(JO_FIXED_1) - scale;
     }
-    context->inverse_scale = jo_fixed_div(JO_FIXED_1, scale);
+    else
+    {
+        scale = jo_fixed_sqrt(s[0]);
+        if (scale == 0)
+        {
+            context->uniform_scale = false;
+            return;
+        }
+        context->inverse_scale = jo_fixed_div(JO_FIXED_1, scale);
+    }
     context->light.x = jo_fixed_dot(m[0], (const jo_fixed *)context->direction);
     context->light.y = jo_fixed_dot(m[1], (const jo_fixed *)context->direction);
     context->light.z = jo_fixed_dot(m[2], (const jo_fixed *)context->direction);
@@ -1742,22 +1813,10 @@ static __attribute__((noinline)) jo_fixed   jo_3d_light_intensity_generic(jo_3d_
  */
 static  __jo_force_inline bool              jo_3d_is_unit_normal(const jo_pos3D_fixed * const normal)
 {
-    const jo_fixed                          *a;
-    const jo_fixed                          *b;
     unsigned int                            high;
     unsigned int                            low;
 
-    a = (const jo_fixed *)normal;
-    b = a;
-    __asm__ ("clrmac\n\t"
-             "mac.l @%2+, @%3+\n\t"
-             "mac.l @%2+, @%3+\n\t"
-             "mac.l @%2+, @%3+\n\t"
-             "sts mach, %0\n\t"
-             "sts macl, %1"
-             : "=r" (high), "=r" (low), "+r" (a), "+r" (b)
-             :
-             : "mach", "macl", "memory");
+    jo_3d_mac_dot((const jo_fixed *)normal, (const jo_fixed *)normal, &high, &low);
     low += 0x01000000u;
     high += low < 0x01000000u;
     return (high == 1 && low <= 0x0201FFFFu);
