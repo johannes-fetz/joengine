@@ -300,6 +300,13 @@
    "rodata": 8100,
    "text": 38908
   },
+  "demo - cpp [default]": {
+   "bin": 35114,
+   "bss": 411944,
+   "data": 42,
+   "rodata": 3552,
+   "text": 31316
+  },
   "demo - debug console [default]": {
    "bin": 54218,
    "bss": 412816,
