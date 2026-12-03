@@ -157,8 +157,11 @@ extern "C" {
 # define JO_PRINTF_BUF_SIZE				    (64)
 /** @brief Max filename length (DOS) <=> GFS_FNAME_LEN + 1 */
 # define JO_MAX_FILENAME_LENGTH             (13)
-/** @brief Max file available in the entire file system (on the CD of course) */
-# define JO_FS_MAX_FILES					(256)
+/** @brief Max file available in the entire file system (on the CD of course): 20 bytes of the high work RAM each, set by
+ *  JO_FS_MAX_FILES in the makefile of the game (the files after it in a directory are not found) */
+# ifndef JO_FS_MAX_FILES
+#  define JO_FS_MAX_FILES					(256)
+# endif
 
 #if JO_FRAMERATE < 1
 # error "JO_FRAMERATE must be greater than zero"

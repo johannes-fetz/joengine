@@ -240,6 +240,12 @@ ifneq (${JO_VDP1_MAX_COMMANDS},)
 	CCFLAGS += -DJO_VDP1_MAX_COMMANDS=${JO_VDP1_MAX_COMMANDS}
 endif
 
+# Maximum files of a directory of the CD (256 by default, see jo/conf.h): 20 bytes of the high work RAM each; the files
+# after it are not found
+ifneq (${JO_FS_MAX_FILES},)
+	CCFLAGS += -DJO_FS_MAX_FILES=${JO_FS_MAX_FILES}
+endif
+
 # The 3D tables of the engine, in the high work RAM (smaller to save RAM, see Documentation/memory.md):
 #   JO_3D_MAX_VERTICES: the points of a mesh drawn by the master CPU (2048 by default, 16 bytes each: 32 KB)
 #   JO_3D_SLAVE_MAX_VERTICES: the same on the slave CPU (1024 by default: 16 KB)

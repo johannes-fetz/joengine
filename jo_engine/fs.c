@@ -859,7 +859,12 @@ static int                      jo_fs_load_directory(const unsigned int fad, con
         for (JO_ZERO(pos); (record = jo_fs_record_at(pos)) != JO_NULL; pos += record[JO_ISO9660_RECORD_LENGTH])
         {
             if (count >= JO_FS_MAX_FILES)
+            {
+#ifdef JO_DEBUG
+                jo_core_error("Please increase JO_FS_MAX_FILES");
+#endif
                 return (count);
+            }
             jo_fs_read_record(record, &__jo_fs_dir[count]);
             ++count;
         }
