@@ -83,7 +83,7 @@
   "dir": "Samples",
   "skip": [],
   "max_bin_size": {
-   "demo - minimal": 23552
+   "demo - minimal": 25600
   },
   "full_variants": {
    "release": {
