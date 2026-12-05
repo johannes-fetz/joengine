@@ -31,6 +31,7 @@ static void             t_fixed(void)
 
 static void             t_sqrt(void)
 {
+    jo_vector_fixed     vector;
     unsigned int        hash;
     unsigned int        v;
     int                 i;
@@ -59,6 +60,33 @@ static void             t_sqrt(void)
         hash = jt_hash(hash, &v, 4);
     }
     jt_value("math.sqrt.sweep", hash);
+
+    vector.x = JO_FIXED_3 / 8;
+    vector.y = -JO_FIXED_1_DIV_2;
+    vector.z = 0;
+    JT_EQ(jo_vector_fixed_length(&vector), JO_FIXED_1 * 5 / 8);
+    vector.x = jo_int2fixed(8);
+    vector.y = 0;
+    JT_EQ(jo_vector_fixed_length(&vector), jo_int2fixed(8));
+    vector.x = jo_int2fixed(128);
+    JT_EQ(jo_vector_fixed_length(&vector), jo_int2fixed(128));
+    vector.x = -jo_int2fixed(3000);
+    vector.y = jo_int2fixed(4000);
+    JT_EQ(jo_vector_fixed_length(&vector), jo_int2fixed(5000));
+
+    vector.x = 0;
+    vector.y = -JO_FIXED_1;
+    vector.z = 0;
+    jo_vector_fixed_normalize(&vector, &vector);
+    JT_EQ(vector.x, 0);
+    JT_EQ(vector.y, -JO_FIXED_1);
+    JT_EQ(vector.z, 0);
+    vector.x = jo_int2fixed(3);
+    vector.y = -jo_int2fixed(4);
+    jo_vector_fixed_normalize(&vector, &vector);
+    JT_EQ(vector.x, jo_fixed_div(jo_int2fixed(3), jo_int2fixed(5)));
+    JT_EQ(vector.y, jo_fixed_div(-jo_int2fixed(4), jo_int2fixed(5)));
+    JT_EQ(vector.z, 0);
 }
 
 static void             t_trig(void)
@@ -104,6 +132,13 @@ static void             t_trig(void)
     jt_value("math.atan2.sweep", hash);
     JT_NEAR(jo_atan2_degrees(JO_FIXED_1, 0), 90, 1);
     JT_NEAR(jo_atan2_degrees(0, JO_FIXED_1), 0, 1);
+    JT_EQ(jo_atan2_degrees(-JO_FIXED_1, 0), -90);
+    JT_EQ(jo_atan2_degrees(0, -JO_FIXED_1), 180);
+    JT_EQ(jo_atan2_fixed(0, 0), 0);
+    JT_EQ(jo_atan2_fixed(0, JO_FIXED_1), 0);
+    JT_EQ(jo_atan2_fixed(0, -JO_FIXED_1), -32768);
+    JT_EQ(jo_atan2_fixed(JO_FIXED_1, 0), 16384);
+    JT_EQ(jo_atan2_fixed(-JO_FIXED_1, 0), -16384);
     JT_NEAR(jo_atan2_degrees(jo_sin(45), jo_cos(45)), 45, 1);
     // tangent of a jo_angle: the same as jo_tan() on whole degrees, a fraction of degree, the infinite ones
     for (bad = 0, deg = -85; deg <= 85; deg += 5)

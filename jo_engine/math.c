@@ -277,7 +277,10 @@ int                 jo_gcd(int a, int b)
 static jo_fixed                 jo_atan_degrees_0_45(const jo_fixed t)
 {
     // atan(t) ~ 45 t - t (t - 1) (14.02 + 3.80 t)
-    return (45 * t - jo_fixed_mult(jo_fixed_mult(t, t - JO_FIXED_1), 918815 + jo_fixed_mult(249037, t)));
+    // t is in [0, 1] in Q16.16: t * (t - 1) is in [-2^30, 0].
+    const jo_fixed quadratic = (t * (t - JO_FIXED_1)) >> 16;
+
+    return (45 * t - jo_fixed_mult(quadratic, 918815 + jo_fixed_mult(249037, t)));
 }
 
 int                             jo_atan2_degrees(jo_fixed y, jo_fixed x)
@@ -292,24 +295,25 @@ int                             jo_atan2_degrees(jo_fixed y, jo_fixed x)
         x >>= 1;
         y >>= 1;
     }
+    if (y == 0)
+        return (x < 0 ? 180 : 0);
+    if (x == 0)
+        return (y < 0 ? -90 : 90);
     ax = JO_ABS(x);
     ay = JO_ABS(y);
-    if (ax == 0 && ay == 0)
-        return (0);
     // First octant: the slope is 0 to 1
     if (ax >= ay)
         a = jo_fixed2int(jo_atan_degrees_0_45(jo_fixed_div(ay, ax)));
     else
         a = 90 - jo_fixed2int(jo_atan_degrees_0_45(jo_fixed_div(ax, ay)));
-    // Quadrant (0 to 359), then -179 to 180
+    // Express the quadrant directly in -179 to 180.
     if (x < 0)
-        a = y < 0 ? 180 + a : 180 - a;
-    else if (y < 0)
-        a = 360 - a;
-    // a is -1 to 361: no modulo (a division by libgcc)
-    if (a >= 360)
-        a -= 360;
-    return (a > 180 ? a - 360 : a);
+    {
+        if (y >= 0 || a == 0)
+            return (180 - a);
+        return (a - 180);
+    }
+    return (y < 0 ? -a : a);
 }
 
 /** @brief Angle (jo_angle, 0 to 8192: 0 to 45 degrees) of a slope (0 to 1): polynomial approximation of atan(t)
@@ -350,10 +354,12 @@ jo_angle                        jo_atan2_fixed(jo_fixed y, jo_fixed x)
         x >>= 1;
         y >>= 1;
     }
+    if (y == 0)
+        return (x < 0 ? -32768 : 0);
+    if (x == 0)
+        return (y < 0 ? -16384 : 16384);
     ax = JO_ABS(x);
     ay = JO_ABS(y);
-    if (ax == 0 && ay == 0)
-        return (0);
     // First octant: the slope is 0 to 1 (a division of the hardware unit)
     if (ax >= ay)
         a = jo_atan_angle_0_45(jo_fixed_div(ay, ax));
@@ -667,13 +673,39 @@ void            jo_vector_fixed_compute_bezier_point(const jo_fixed t, jo_vector
 jo_fixed        jo_vector_fixed_length(const jo_vector_fixed * const a)
 {
     unsigned long long  square;
+    const jo_fixed      *axis;
+    const jo_fixed      *other;
+    unsigned int        high;
+    unsigned int        low;
     unsigned int        k;
 
-    // (the sum of the squares on 64 bits (Q32): its root is the length (Q16). Over 32 bits: shifted down by pairs of
-    // bits, the root shifted back by as many bits)
-    square = (unsigned long long)((long long)a->x * a->x) + (unsigned long long)((long long)a->y * a->y) +
-             (unsigned long long)((long long)a->z * a->z);
-    k = 0;
+    // Keep all 64 bits of the dot product: the root of the Q32 sum is the Q16 length.
+    axis = &a->x;
+    __asm__ ("mov %3, %2\n\t"
+             "clrmac\n\t"
+             "mac.l @%3+, @%2+\n\t"
+             "mac.l @%3+, @%2+\n\t"
+             "mac.l @%3+, @%2+\n\t"
+             "sts mach, %0\n\t"
+             "sts macl, %1"
+             : "=&r" (high), "=&r" (low), "=&r" (other), "+r" (axis)
+             : "m" (*a)
+             : "mach", "macl");
+    if (high == 0)
+        return ((jo_fixed)jo_sqrt(low));
+    square = ((unsigned long long)high << 32) | low;
+    JO_ZERO(k);
+    // At least eight pairs must be removed when bit 46 or higher is set.
+    if ((unsigned int)(square >> 32) >= 0x4000u)
+    {
+        square >>= 16;
+        k = 8;
+    }
+    if ((unsigned int)(square >> 32) >= 0x40u)
+    {
+        square >>= 8;
+        k += 4;
+    }
     while ((unsigned int)(square >> 32) != 0)
     {
         square >>= 2;
@@ -688,11 +720,17 @@ void            jo_vector_fixed_normalize(const jo_vector_fixed * const a, jo_ve
     jo_fixed    length;
 
     length = jo_vector_fixed_length(a);
-    if (length == 0)
+    // Zero and JO_FIXED_1 share a single check on the general path.
+    if ((length & ~JO_FIXED_1) == 0)
     {
-        result->x = 0;
-        result->y = 0;
-        result->z = 0;
+        if (length == JO_FIXED_1)
+            *result = *a;
+        else
+        {
+            result->x = 0;
+            result->y = 0;
+            result->z = 0;
+        }
         return;
     }
     // (each axis divided by the length: |axis| <= length, the quotient fits)
@@ -794,10 +832,12 @@ static  __jo_force_inline unsigned int  jo_sqrt_first_root(const unsigned int v)
 {
     const unsigned short                *t;
     unsigned int                        f;
+    unsigned int                        first;
 
     t = jo_sqrt_table + ((v >> 24) - 64);
     f = (v >> 16) & 0xFF;
-    return ((unsigned int)t[0] * (256 - f) + (unsigned int)t[1] * f);
+    first = t[0];
+    return ((first << 8) + ((unsigned int)t[1] - first) * f);
 }
 
 /** @brief Shift a root back (see jo_sqrt_normalize()): the integer part of the root of the value
@@ -806,15 +846,8 @@ static  __jo_force_inline unsigned int  jo_sqrt_first_root(const unsigned int v)
  */
 static  __jo_force_inline unsigned int  jo_sqrt_denormalize(unsigned int root, const unsigned int n)
 {
-    if (n & 8)
-        root >>= 8;
-    if (n & 4)
-        root >>= 4;
-    if (n & 2)
-        root >>= 2;
-    if (n & 1)
-        root >>= 1;
-    return (root);
+    // The high word of root * 2^(32 - n) is exactly root >> n.
+    return (n == 0 ? root : (unsigned int)(((unsigned long long)root * __jo_bits[32 - n]) >> 32));
 }
 
 jo_fixed                jo_fixed_sqrt(jo_fixed value)
