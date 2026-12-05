@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Make the walking character of the vertex animation demo: models/walker.obj (the model), models/frames/walk_NN.obj
-(the frames of the walk), models/walk.json (the vertex animation for jo_model.py --morph), models/ground.obj (the
-ground), their materials and their textures (PNG), and walker.h (the distance walked in a cycle, for main.c).
+(the frames of the walk), models/walk.json (the vertex animation for jo_model.py --morph), models/walker.glb (the same
+character as a glTF file: its skeleton, the weights of its points and the walk), models/ground.obj (the ground), their
+materials and their textures (PNG), and walker.h (the distance walked in a cycle, for main.c).
 
     python3 models/make_walker.py
     python3 ../../Compiler/COMMON/jo_model.py models/walker.obj -o cd/WALKER.JOM --scale 40 --embed-textures \
         --morph models/walk.json
+    python3 ../../Compiler/COMMON/jo_model.py models/walker.glb -o cd/WALKSKIN.JOM --scale 40 --embed-textures
     python3 ../../Compiler/COMMON/jo_model.py models/ground.obj -o cd/GROUND.JOM --scale 40 --embed-textures
 
 The character is made of tubes (rings of points around its bones, shaped: the nose, the chin, the cheekbones, the ears,
@@ -21,6 +23,7 @@ OBJ axes (Y up, the character faces +Z), meters. Needs numpy and Pillow.
 import json
 import math
 import os
+import struct
 import sys
 import tempfile
 
@@ -608,7 +611,7 @@ def walk(mesh):
         pts[:, 1] -= min(lows)
         f = feet[stance]
         contact = f[int(np.argmin(pts[f][:, 1]))]
-        steps.append((pts, contact))
+        steps.append((pts, contact, rot, sway - np.array([0.0, min(lows), 0.0])))
     # Forward motion: the point of the foot on the ground stays still (it moves back in the model: the model moves
     # forward; a foot that rolls on its heel or its toes touches the ground with another point at the next step)
     forward = [0.0]
@@ -621,12 +624,14 @@ def walk(mesh):
     offsets = [forward[k] - distance * k / FINE_STEPS for k in range(FINE_STEPS)]
     mean = sum(offsets) / FINE_STEPS
     frames = []
+    poses = []
     for i in range(FRAMES):
         k = i * FINE_STEPS // FRAMES
         pts = steps[k][0].copy()
         pts[:, 2] += offsets[k] - mean
         frames.append(pts)
-    return frames, distance
+        poses.append((steps[k][2], steps[k][3] + np.array([0.0, 0.0, offsets[k] - mean])))
+    return frames, poses, distance
 
 
 # ---------------------------------------------------------------- files
@@ -657,6 +662,116 @@ def write_obj(path, points, faces, mtl, colors=None):
                 current = mat
             f.write('f %s\n' % ' '.join('%d/%d' % (i + 1, n + k + 1) for k, i in enumerate(idx)))
             n += 4
+
+
+def quaternion(r):
+    """The quaternion (x, y, z, w) of a rotation matrix"""
+    w = math.sqrt(max(0.0, 1 + r[0, 0] + r[1, 1] + r[2, 2])) / 2
+    x = math.copysign(math.sqrt(max(0.0, 1 + r[0, 0] - r[1, 1] - r[2, 2])) / 2, r[2, 1] - r[1, 2])
+    y = math.copysign(math.sqrt(max(0.0, 1 - r[0, 0] + r[1, 1] - r[2, 2])) / 2, r[0, 2] - r[2, 0])
+    z = math.copysign(math.sqrt(max(0.0, 1 - r[0, 0] - r[1, 1] + r[2, 2])) / 2, r[1, 0] - r[0, 1])
+    return [x, y, z, w]
+
+
+def write_glb(path, mesh, textures, colors, poses):
+    """The character as a glTF 2.0 file (what Blender exports for a model skinned to an armature): the mesh (2 triangles
+    per quad, the points of each quad its own: their texture coordinates), its materials and their textures, the
+    skeleton (a node per bone), the weights of the points, and the walk (a key per frame, the last one is the first:
+    a loop). jo_model.py converts it to the skeleton, the skin and the animation of the engine"""
+    data = bytearray()
+    views = []
+    accessors = []
+
+    def add(raw, target=None):
+        while len(data) % 4:
+            data.append(0)
+        views.append(dict({'buffer': 0, 'byteOffset': len(data), 'byteLength': len(raw)},
+                          **({'target': target} if target else {})))
+        data.extend(raw)
+        return len(views) - 1
+
+    def accessor(values, kind, component, fmt, target=None, bounds=False):
+        flat = [v for row in values for v in (row if isinstance(row, (list, tuple)) else [row])]
+        view = add(np.array(flat, dtype=fmt).tobytes(), target)
+        a = {'bufferView': view, 'componentType': component, 'count': len(values), 'type': kind}
+        if bounds:
+            arr = np.array(values, dtype=float)
+            a['min'] = arr.min(axis=0).tolist()
+            a['max'] = arr.max(axis=0).tolist()
+        accessors.append(a)
+        return len(accessors) - 1
+
+    materials = sorted({f[1] for f in mesh.faces})
+    images = []
+    json_materials = []
+    for m in materials:
+        with open(os.path.join(HERE, textures[m]), 'rb') as f:
+            images.append({'name': m, 'mimeType': 'image/png', 'bufferView': add(f.read())})
+        json_materials.append({'name': m, 'pbrMetallicRoughness': {'baseColorTexture': {'index': len(images) - 1},
+                                                                   'metallicFactor': 0.0}})
+    primitives = []
+    for mi, m in enumerate(materials):
+        pos, col, uvs, joints, weights, idx = [], [], [], [], [], []
+        for corners, mat, uv in mesh.faces:
+            if mat != m:
+                continue
+            base = len(pos)
+            for i, (u, v) in zip(corners, uv):
+                pos.append([float(x) for x in mesh.points[i]])
+                col.append(list(colors[i]))
+                # (glTF: v from the top of the texture)
+                uvs.append([u, 1.0 - v])
+                ws = mesh.weights[i] + [(0, 0.0)] * (4 - len(mesh.weights[i]))
+                joints.append([b for b, _ in ws])
+                weights.append([x for _, x in ws])
+            idx += [base, base + 1, base + 2, base, base + 2, base + 3]
+        primitives.append({'attributes': {'POSITION': accessor(pos, 'VEC3', 5126, '<f4', 34962, True),
+                                          'COLOR_0': accessor(col, 'VEC3', 5126, '<f4', 34962),
+                                          'TEXCOORD_0': accessor(uvs, 'VEC2', 5126, '<f4', 34962),
+                                          'JOINTS_0': accessor(joints, 'VEC4', 5123, '<u2', 34962),
+                                          'WEIGHTS_0': accessor(weights, 'VEC4', 5126, '<f4', 34962)},
+                           'indices': accessor(idx, 'SCALAR', 5125, '<u4', 34963), 'material': mi})
+    nodes = []
+    for name, parent, joint in BONES:
+        local = np.array(joint) - (np.array(BONES[BONE_INDEX[parent]][2]) if parent else 0.0)
+        nodes.append({'name': name, 'translation': local.tolist()})
+    for k, (name, parent, joint) in enumerate(BONES):
+        if parent:
+            nodes[BONE_INDEX[parent]].setdefault('children', []).append(k)
+    inverse = [np.eye(4) for _ in BONES]
+    for k, (_, _, joint) in enumerate(BONES):
+        inverse[k][:3, 3] = -np.array(joint)
+    ibm = accessor([m.T.flatten().tolist() for m in inverse], 'MAT4', 5126, '<f4')
+    nodes.append({'name': 'walker', 'mesh': 0, 'skin': 0})
+    times = [k * FRAME_TICKS / TICKS_PER_SECOND for k in range(FRAMES + 1)]
+    time_accessor = accessor(times, 'SCALAR', 5126, '<f4', bounds=True)
+    samplers = []
+    channels = []
+    keys = poses + poses[:1]
+    for k, (name, parent, joint) in enumerate(BONES):
+        samplers.append({'input': time_accessor, 'output': accessor([quaternion(r[name]) for r, _ in keys], 'VEC4', 5126,
+                                                                   '<f4')})
+        channels.append({'sampler': len(samplers) - 1, 'target': {'node': k, 'path': 'rotation'}})
+    root = BONE_INDEX['pelvis']
+    samplers.append({'input': time_accessor, 'output': accessor([(np.array(BONES[root][2]) + o).tolist() for _, o in keys],
+                                                               'VEC3', 5126, '<f4')})
+    channels.append({'sampler': len(samplers) - 1, 'target': {'node': root, 'path': 'translation'}})
+    gltf = {'asset': {'version': '2.0', 'generator': 'make_walker.py'}, 'scene': 0,
+            'scenes': [{'nodes': [root, len(nodes) - 1]}], 'nodes': nodes,
+            'meshes': [{'name': 'walker', 'primitives': primitives}],
+            'skins': [{'joints': list(range(len(BONES))), 'inverseBindMatrices': ibm, 'skeleton': root}],
+            'materials': json_materials, 'textures': [{'source': k} for k in range(len(images))], 'images': images,
+            'animations': [{'name': 'walk', 'samplers': samplers, 'channels': channels}],
+            'buffers': [{'byteLength': 0}], 'bufferViews': views, 'accessors': accessors}
+    while len(data) % 4:
+        data.append(0)
+    gltf['buffers'][0]['byteLength'] = len(data)
+    text = json.dumps(gltf, separators=(',', ':')).encode('utf-8')
+    text += b' ' * (-len(text) % 4)
+    with open(path, 'wb') as f:
+        f.write(struct.pack('<III', 0x46546C67, 2, 12 + 8 + len(text) + 8 + len(data)))
+        f.write(struct.pack('<II', len(text), 0x4E4F534A) + text)
+        f.write(struct.pack('<II', len(data), 0x004E4942) + bytes(data))
 
 
 def ground():
@@ -705,7 +820,7 @@ def main():
     used = sorted({f[1] for f in mesh.faces})
     write_mtl(os.path.join(HERE, 'walker.mtl'), [(m, textures[m]) for m in used], flags=MATERIAL_FLAGS)
     colors = vertex_colors(mesh)
-    frames, distance = walk(mesh)
+    frames, poses, distance = walk(mesh)
     # The model: the first frame (standing on the ground)
     write_obj(os.path.join(HERE, 'walker.obj'), frames[0], mesh.faces, 'walker.mtl', colors)
     os.makedirs(os.path.join(HERE, 'frames'), exist_ok=True)
@@ -714,6 +829,7 @@ def main():
     json.dump({'animations': [{'name': 'walk', 'frames': 'frames/walk_%02d.obj', 'first': 0, 'last': FRAMES - 1,
                                'frame_time': FRAME_TICKS / TICKS_PER_SECOND, 'loop': True}]},
               open(os.path.join(HERE, 'walk.json'), 'w'), indent=1)
+    write_glb(os.path.join(HERE, 'walker.glb'), mesh, textures, colors, poses)
     ground()
     with open(os.path.join(SAMPLE, 'walker.h'), 'w', newline='\n') as f:
         f.write('/* Made by models/make_walker.py: the walk of cd/WALKER.JOM */\n\n#ifndef __WALKER_H__\n# define __WALKER_H__\n\n')

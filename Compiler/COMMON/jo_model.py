@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
-"""Jo Engine 3D model converter: Wavefront OBJ (+ MTL) -> JOM file (see jo_engine/jo/model.h for the file format).
+"""Jo Engine 3D model converter: Wavefront OBJ (+ MTL) or glTF 2.0 -> JOM file (see jo_engine/jo/model.h for the file
+format).
 
 Usage:
     python3 jo_model.py MODEL.OBJ -o cd/MODEL.JOM [options]
+    python3 jo_model.py MODEL.glb -o cd/MODEL.JOM [options]      (a model, its skeleton, its weights and its animations
+                                                                  exported by Blender: see jo_gltf.py)
 
 A model built by a program in Python (no OBJ file): jo_mesh.py, which writes the chunks with the functions of this module
 (chunk(), vectors_chunk(), quads_chunk()... see "The writing of the chunks").
@@ -21,6 +24,8 @@ Options:
                         jo_engine/jo/model.h): no texture files on the CD
     --skeleton FILE     rigid skeleton and animations (JSON, see below): "BONE" and "ANIM" chunks
     --morph FILE        vertex animations (JSON, see below): the points of each frame, "MRPH" chunk
+    --key-time T        glTF: seconds between 2 keys of an animation whose keys are not the same time apart (default
+                        1/30, see jo_gltf.py)
     --add-skin FILE.JOM add a skin to the skeleton of a JOM file (see "skin" below), rewritten in place
     --no-auto-sort      keep the sort of the materials (by default the converter chooses the sort of each polygon that
                         has no jo_sort in the MTL file, see "Sort" below; needs numpy)
@@ -1557,6 +1562,8 @@ def main(argv):
             opts['morph'] = args.pop(0)
         elif a == '--no-auto-sort':
             opts['sort'] = False
+        elif a == '--key-time':
+            opts['key_time'] = float(args.pop(0))
         elif a == '--add-skin':
             print('%d points of the skin' % add_skin(args.pop(0)))
             return 0
@@ -1576,7 +1583,12 @@ def main(argv):
         print(__doc__)
         return 1
     try:
-        convert(obj, **opts)
+        if os.path.splitext(obj)[1].lower() in ('.glb', '.gltf'):
+            import jo_gltf
+            jo_gltf.convert(obj, **opts)
+        else:
+            opts.pop('key_time', None)
+            convert(obj, **opts)
     except (ModelError, OSError, ValueError) as e:
         print('error: %s' % e, file=sys.stderr)
         return 1

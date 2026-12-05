@@ -133,6 +133,13 @@ static bool                                 jo_3d_model_count_fits(const unsigne
     return (chunk >= 4 && count <= (chunk - 4) / element);
 }
 
+/** @brief A key of the animations of a skeleton: the root (3 fixed), the angles of the bones (3 x s16 each), aligned on 4
+ *  bytes */
+static  __jo_force_inline unsigned int      jo_3d_model_key_size(const jo_3d_model * const model)
+{
+    return ((sizeof(jo_pos3D_fixed) + model->bone_count * 3 * sizeof(jo_angle) + 3) & ~3u);
+}
+
 /** @brief The keys of the animations of a model are in their chunk, at least 1 key and a time between 2 keys
  *  @param model Model (its bones and its animations loaded)
  *  @param size Size of the chunk of the animations (from its count)
@@ -144,7 +151,7 @@ static bool                                 jo_3d_model_animations_fit(const jo_
     unsigned int                            key_size;
     register unsigned int                   i;
 
-    key_size = (12 + model->bone_count * 6 + 3) & ~3;
+    key_size = jo_3d_model_key_size(model);
     for (JO_ZERO(i); i < model->animation_count; ++i)
     {
         a = &model->animations[i];
@@ -1252,8 +1259,7 @@ void                                        jo_3d_model_get_pose(const jo_3d_mod
         jo_memset(pose, 0, sizeof(*pose));
         return;
     }
-    // A key: the root (3 fixed), the angles of the bones (3 x s16 each), aligned on 4 bytes
-    key_size = (12 + model->bone_count * 6 + 3) & ~3;
+    key_size = jo_3d_model_key_size(model);
     if (time < 0)
         time = 0;
     if (a->flags & JO_3D_ANIMATION_LOOP)
@@ -1725,6 +1731,19 @@ int                                         jo_3d_model_find_morph(const jo_3d_m
         if (jo_3d_model_same_name(model->morphs[k].name, name))
             return ((int)k);
     return (-1);
+}
+
+unsigned int                                jo_3d_model_animation_size(const jo_3d_model * const model)
+{
+    unsigned int                            size;
+    register unsigned int                   k;
+
+    size = model->bone_count * sizeof(jo_3d_bone) + model->skin_count * sizeof(jo_3d_skin_point);
+    for (JO_ZERO(k); k < model->animation_count; ++k)
+        size += model->animations[k].key_count * jo_3d_model_key_size(model);
+    for (JO_ZERO(k); k < model->morph_count; ++k)
+        size += model->morphs[k].frame_count * model->morph_frame_size;
+    return (size);
 }
 
 int                                         jo_3d_model_morph_duration(const jo_3d_model * const model, const int morph)

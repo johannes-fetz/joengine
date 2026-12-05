@@ -17,6 +17,12 @@ a generated file by hand, never write a file format of the engine by hand: the t
     (`python3 Compiler/COMMON/jo_model.py --help`).
   - `--check-sort FILE.JOM`: the views all around the model drawn like the VDP1, the glitches and the holes.
   - The format: `Documentation/model_format.md`; the API: `model.h`.
+- **A character skinned in Blender** (an armature, the weights painted, its actions): export glTF 2.0 (`.glb`) and
+  convert it the same way: `python3 Compiler/COMMON/jo_model.py MODEL.glb -o cd/MODEL.JOM [--scale S] [--embed-textures]`.
+  The bones, the weights (the 2 heaviest per point), the animations (`--key-time T` when their keys are not regular) and
+  the quads (2 triangles of a quad) come back; the textures map whole on each quad, no atlas. Draw it with
+  `jo_3d_model_get_pose()` and `jo_3d_model_draw_pose()`; `jo_gltf.py` has the details, the converter prints the error
+  of the poses against the file. Sample: `Samples/demo - 3D vertex animation`.
 - **Built by a program in Python** (generated scenery, tracks, cars): `Compiler/COMMON/jo_mesh.py` (`Mesh`, `Material`,
   `Texture`, `write()`): it orders the corners, quantizes the textures in 16 colors, limits the gouraud, writes the JOM.
 - **Built in C at run time**: the mesh functions of `3d.h` (`jo_3d_create_mesh()`...).
