@@ -225,7 +225,7 @@ static bool                     jo_vdp2_free_in(jo_vdp2_memory_segment * const s
     return (false);
 }
 
-inline void                     jo_vdp2_free(const void * const p)
+void                            jo_vdp2_free(const void * const p)
 {
     if (p == JO_NULL)
         return;

@@ -687,7 +687,7 @@ void                            jo_reduce_memory_fragmentation(void)
     // back to the zone)
 }
 
-inline void                     jo_free(const void * const p)
+void                            jo_free(const void * const p)
 {
     jo_memory_block             *block;
 

@@ -56,6 +56,21 @@ char			            __jo_sprintf_buf[JO_PRINTF_BUF_SIZE];
  */
 static char                 *__jo_format_unsigned(unsigned int value, const unsigned int base, const char * const digits, char *end)
 {
+    // The tens and units are stored in the high and low nibbles.
+    static const unsigned char pairs[] =
+    {
+        0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09,
+        0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19,
+        0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x29,
+        0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39,
+        0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49,
+        0x50, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59,
+        0x60, 0x61, 0x62, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69,
+        0x70, 0x71, 0x72, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79,
+        0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89,
+        0x90, 0x91, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99,
+    };
+
     // (constant divisors: a multiplication, no call of the division of the C library)
     if (base == 16)
     {
@@ -66,11 +81,26 @@ static char                 *__jo_format_unsigned(unsigned int value, const unsi
         } while (value != 0);
         return (end);
     }
-    do
+    while (value >= 100u)
     {
-        *--end = digits[value % 10u];
-        value /= 10u;
-    } while (value != 0);
+        const unsigned int quotient = value / 100u;
+        const unsigned int pair = pairs[value - quotient * 100u];
+
+        end -= 2;
+        end[0] = (char)('0' + (pair >> 4));
+        end[1] = (char)('0' + (pair & 15));
+        value = quotient;
+    }
+    if (value >= 10u)
+    {
+        const unsigned int pair = pairs[value];
+
+        end -= 2;
+        end[0] = (char)('0' + (pair >> 4));
+        end[1] = (char)('0' + (pair & 15));
+    }
+    else
+        *--end = (char)('0' + value);
     return (end);
 }
 
@@ -445,7 +475,7 @@ jo_language     jo_get_current_language(void)
 /*
 ** This is a fast unsafe(doesn't check JO_NULL param, etc.) implementation of atoi
 */
-inline int				jo_tools_atoi(const char * restrict str)
+int				jo_tools_atoi(const char * restrict str)
 {
     int					val;
     bool		        is_negative;
@@ -471,7 +501,7 @@ inline int				jo_tools_atoi(const char * restrict str)
     return (val);
 }
 
-inline int				jo_strlen(const char * restrict str)
+int				jo_strlen(const char * restrict str)
 {
     char                *begin;
 
@@ -487,7 +517,7 @@ inline int				jo_strlen(const char * restrict str)
     return (str - begin);
 }
 
-inline bool             jo_endwith(const char * restrict str, const char * restrict end)
+bool                    jo_endwith(const char * restrict str, const char * restrict end)
 {
     int                 str_len;
     int                 end_len;
@@ -603,20 +633,21 @@ int                                 jo_memcmp(const void * const p1, const void 
 
 int                                 jo_strcmp(const char * restrict p1, const char * restrict p2)
 {
-    register const unsigned char    *s1 = (const unsigned char *)p1;
-    register const unsigned char    *s2 = (const unsigned char *)p2;
-    unsigned char                   c1;
-    unsigned char                   c2;
+    // MOV.B sign-extends each byte on the SH-2. Convert to unsigned only for the result.
+    const signed char               *s1 = (const signed char *)p1;
+    const signed char               *s2 = (const signed char *)p2;
+    int                             c1;
+    int                             c2;
 
     do
     {
-        c1 = (unsigned char)*s1++;
-        c2 = (unsigned char)*s2++;
+        c1 = *s1++;
+        c2 = *s2++;
         if (!c1)
-            return (c1 - c2);
+            break;
     }
     while (c1 == c2);
-    return (c1 - c2);
+    return ((unsigned char)c1 - (unsigned char)c2);
 }
 
 void                        jo_memset(const void * const restrict ptr, const int value, unsigned int num)
@@ -723,14 +754,26 @@ void                            jo_memcpy(void * const restrict dst, const void 
     {
         d32 = (__jo_uint32_alias *)d8;
         s32 = (const __jo_uint32_alias *)s8;
-        for (; size >= 16; size -= 16)
+        if (size >= 16)
         {
-            d32[0] = s32[0];
-            d32[1] = s32[1];
-            d32[2] = s32[2];
-            d32[3] = s32[3];
-            d32 += 4;
-            s32 += 4;
+            unsigned int blocks = size >> 4;
+            unsigned int word;
+
+            __asm__ volatile ("1:\n\t"
+                              "mov.l @%1+, %3\n\t"
+                              "mov.l %3, @%0\n\t"
+                              "mov.l @%1+, %3\n\t"
+                              "mov.l %3, @(4,%0)\n\t"
+                              "mov.l @%1+, %3\n\t"
+                              "mov.l %3, @(8,%0)\n\t"
+                              "mov.l @%1+, %3\n\t"
+                              "mov.l %3, @(12,%0)\n\t"
+                              "dt %2\n\t"
+                              "bf/s 1b\n\t"
+                              "add #16, %0"
+                              : "+&r" (d32), "+&r" (s32), "+&r" (blocks), "=&r" (word)
+                              : : "t", "memory");
+            size &= 15;
         }
         for (; size >= 4; size -= 4)
             *d32++ = *s32++;
