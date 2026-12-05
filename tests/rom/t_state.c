@@ -366,10 +366,13 @@ static const jo_vdp1_command    *t_shape_next(unsigned short ** const keys)
 
 static void                     t_sprite_shapes(void)
 {
+    static const jo_pos2D_fixed rect[4] = {{JO_MULT_BY_65536(10), JO_MULT_BY_65536(160)}, {JO_MULT_BY_65536(39), JO_MULT_BY_65536(160)},
+                                           {JO_MULT_BY_65536(39), JO_MULT_BY_65536(164)}, {JO_MULT_BY_65536(10), JO_MULT_BY_65536(164)}};
     // (low on the screen: the barcode of the reports is at its top; drawn during the frame of the checks only)
     static const jo_pos2D_fixed quad[4] = {{JO_MULT_BY_65536(40), JO_MULT_BY_65536(150)}, {JO_MULT_BY_65536(70), JO_MULT_BY_65536(152)},
                                            {JO_MULT_BY_65536(66), JO_MULT_BY_65536(180)}, {JO_MULT_BY_65536(44), JO_MULT_BY_65536(178)}};
     const jo_vdp1_command       *cmd;
+    const jo_vdp1_command       *reference;
     unsigned short              *keys;
     jo_pos2D_fixed              centered[4];
     int                         before;
@@ -402,6 +405,10 @@ static void                     t_sprite_shapes(void)
     JT_EQ(cmd->yc, 164);
     JT_EQ(cmd->xd, 10);
     JT_EQ(cmd->yd, 164);
+    JT_EQ(keys[0], 500);
+    reference = t_shape_next(&keys);
+    jo_sprite_draw_color_4p_fixed(rect, JO_COLOR_RGB(255, 0, 0), jo_int2fixed(500), false);
+    JT_EQ(jo_memcmp(cmd, reference, sizeof(*cmd)), 0);
     JT_EQ(keys[0], 500);
     // One pixel; nothing for an empty size
     cmd = t_shape_next(&keys);

@@ -164,6 +164,8 @@ bool                        __jo_vdp1_draw_sprite_hv(const jo_vdp1_sprite_positi
  *  @return false if the sprite is not visible or if the command table is full
  */
 bool                        __jo_vdp1_draw_sprite_4p(const jo_pos2D_fixed * const points, const jo_fixed z, const jo_vdp1_sprite_attribute * const attr);
+void                        __jo_vdp1_draw_color_rectangle(int left, int top, int right, int bottom, const jo_fixed z,
+                                                           const jo_vdp1_sprite_attribute * const attr);
 
 /** @brief Write the command of a sprite using 4 points in a command table of the caller (internal usage: the slave CPU, see
  *  jo_3d_slave_draw_standing_sprite())

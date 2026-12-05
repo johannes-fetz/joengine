@@ -49,27 +49,28 @@ static int			    __jo_sprite_anim_callback_event_id = 0;
 
 static void			__jo_internal_frame_animator(void)
 {
-    register int	i;
+    jo_sprite_anim          *anim;
+    int                     remaining;
 
-    for (JO_ZERO(i); i <= __jo_sprite_anim_id; ++i)
+    for (anim = __jo_sprite_anim_tab, remaining = __jo_sprite_anim_id + 1; remaining > 0; --remaining, ++anim)
     {
-        if (__jo_sprite_anim_tab[i].action == JO_SPRITE_ANIM_STOP)
+        if (anim->action == JO_SPRITE_ANIM_STOP)
             continue;
-        if (__jo_sprite_anim_tab[i].frame_skip >= __jo_sprite_anim_tab[i].frame_rate)
+        if (anim->frame_skip >= anim->frame_rate)
         {
-            JO_ZERO(__jo_sprite_anim_tab[i].frame_skip);
-            if ((__jo_sprite_anim_tab[i].cur_frame + 1) >= __jo_sprite_anim_tab[i].frame_count)
+            JO_ZERO(anim->frame_skip);
+            if (anim->cur_frame + 1 >= anim->frame_count)
             {
-                if (__jo_sprite_anim_tab[i].action == JO_SPRITE_ANIM_STOP_AT_LAST_FRAME)
-                    __jo_sprite_anim_tab[i].action = JO_SPRITE_ANIM_STOP;
+                if (anim->action == JO_SPRITE_ANIM_STOP_AT_LAST_FRAME)
+                    anim->action = JO_SPRITE_ANIM_STOP;
                 else
-                    JO_ZERO(__jo_sprite_anim_tab[i].cur_frame);
+                    JO_ZERO(anim->cur_frame);
             }
             else
-                ++__jo_sprite_anim_tab[i].cur_frame;
+                ++anim->cur_frame;
         }
         else
-            ++__jo_sprite_anim_tab[i].frame_skip;
+            ++anim->frame_skip;
     }
 }
 
@@ -86,8 +87,9 @@ static void			__jo_internal_frame_animator(void)
 
 int			jo_replace_sprite_anim(const int at, const unsigned short sprite_id, const unsigned short frame_count, const unsigned char frame_rate)
 {
-    // (the last animation created is __jo_sprite_anim_id; checked in all the builds: an index out of the table)
-    if (at < 0 || at > __jo_sprite_anim_id)
+    // (the last animation created is __jo_sprite_anim_id; checked in all the builds: an index out of the table. The size
+    // of the table too: the compiler doesn't know that __jo_sprite_anim_id is in it)
+    if (at < 0 || at > __jo_sprite_anim_id || at >= JO_MAX_SPRITE_ANIM)
     {
 #ifdef JO_DEBUG
         jo_core_error("at (%d) is out of range (max=%d)", (int)at, (int)__jo_sprite_anim_id);

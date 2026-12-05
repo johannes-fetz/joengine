@@ -196,13 +196,18 @@ void            jo_font_print(const jo_font * const font, int x, int y, float sc
     fixed_scale = jo_float2fixed(scale);
     jo_sprite_change_sprite_scale_fixed(fixed_scale);
     spacing = jo_fixed2int(font->spacing * fixed_scale);
-    while (*str)
+    const int first = font->start_ascii;
+    const unsigned int count = JO_MAX(0, font->end_ascii - first + 1);
+    const short * const lookup = font->lookup_table;
+    const int z = font->z_index;
+    char ch;
+    while ((ch = *str++) != 0)
     {
-        if (*str == '\t')
+        const unsigned int index = (unsigned int)(ch - first);
+        if (ch == '\t')
             x += JO_MULT_BY_4(spacing);
-        else if (*str != ' ' && *str >= font->start_ascii && *str <= font->end_ascii)
-            jo_sprite_draw3D2(font->lookup_table[*str - font->start_ascii], x, y, font->z_index);
-        ++str;
+        else if (ch != ' ' && index < count)
+            jo_sprite_draw3D2(lookup[index], x, y, z);
         x += spacing;
     }
     jo_sprite_restore_sprite_scale();
@@ -233,13 +238,18 @@ void            jo_font_print_centered(const jo_font * const font, int x, int y,
     jo_sprite_change_sprite_scale_fixed(fixed_scale);
     spacing = jo_fixed2int(font->spacing * fixed_scale);
     x -= JO_DIV_BY_2(jo_fixed2int((len - 1) * font->spacing * fixed_scale));
-    while (*str)
+    const int first = font->start_ascii;
+    const unsigned int count = JO_MAX(0, font->end_ascii - first + 1);
+    const short * const lookup = font->lookup_table;
+    const int z = font->z_index;
+    char ch;
+    while ((ch = *str++) != 0)
     {
-        if (*str == '\t')
+        const unsigned int index = (unsigned int)(ch - first);
+        if (ch == '\t')
             x += JO_MULT_BY_4(spacing);
-        else if (*str != ' ' && *str >= font->start_ascii && *str <= font->end_ascii)
-            jo_sprite_draw3D(font->lookup_table[*str - font->start_ascii], x, y, font->z_index);
-        ++str;
+        else if (ch != ' ' && index < count)
+            jo_sprite_draw3D(lookup[index], x, y, z);
         x += spacing;
     }
     jo_sprite_restore_sprite_scale();
