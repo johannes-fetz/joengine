@@ -525,9 +525,9 @@ static void                                 jo_core_init_system(void)
 
 void                                        __jo_core_synch(void)
 {
-    unsigned int                            target;
     unsigned int                            vblank;
     unsigned int                            frame_fields;
+    unsigned int                            fields_per_frame;
 #if defined(JO_CORE_EXCEPTION_SCREEN) && defined(JO_CORE_WATCHDOG)
     unsigned int                            previous[4];
     const void                              *corrupt;
@@ -546,8 +546,8 @@ void                                        __jo_core_synch(void)
 #endif
     // Real frame rate = (60 / jo_core_get_framerate())
     jo_profile_begin(JO_PROFILE_VSYNC);
-    target = __jo_core_last_synch_vblank + __jo_core_framerate;
-    while ((int)(__jo_core_vblank_count - target) < 0 || __jo_core_vblank_count == __jo_core_last_synch_vblank)
+    fields_per_frame = JO_MAX(__jo_core_framerate, 1u);
+    while ((vblank = __jo_core_vblank_count) - __jo_core_last_synch_vblank < fields_per_frame)
     {
 #ifdef JO_CORE_SYNCH_SLEEP
         // (JO_CORE_SYNCH_SLEEP, not by default) The CPU sleeps until the next interrupt (the VBLANK, the SMPC just after
@@ -559,8 +559,15 @@ void                                        __jo_core_synch(void)
 #endif
     }
     jo_profile_end(JO_PROFILE_VSYNC);
-    vblank = __jo_core_vblank_count;
     frame_fields = vblank - __jo_core_last_synch_vblank;
+    // A counter that moved backward produces a large unsigned delta. Rebase instead of waiting for the old target.
+    // The usual 32-bit wrap still produces the small forward delta.
+    if ((int)frame_fields < 0)
+    {
+        JO_ZERO(frame_fields);
+        JO_ZERO(__jo_core_fps_vblank);
+        JO_ZERO(__jo_core_fps_frames);
+    }
     jo_profile_count(JO_PROFILE_VBLANKS, 100 * frame_fields);
     // The frames really shown (see jo_core_get_fps()): a frame is late when it took more VBLANK than jo_core_get_framerate() (not
     // the first one: the time of the loading before it)

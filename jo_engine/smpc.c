@@ -73,6 +73,8 @@
 # define JO_SMPC_INTBACK_CONTINUE       (0x80)
 /** @brief IREG0: stop the peripheral data transfer */
 # define JO_SMPC_INTBACK_BREAK          (0x40)
+/** @brief Fields allowed for an INTBACK before requesting a break after a stalled transfer. */
+# define JO_SMPC_INTBACK_TIMEOUT        (4)
 /** @brief IREG1: get the peripheral data (15 bytes mode for both ports, OREG return) */
 # define JO_SMPC_INTBACK_PERIPHERALS    (0x08)
 /** @brief IREG1: no peripheral data */
@@ -153,7 +155,7 @@ static volatile bool                    __jo_smpc_intback_busy;
 /** @brief IREG0 written at the last request of the current INTBACK (bit 7: the continue bit, inverted for the next batch) */
 static unsigned char                    __jo_smpc_intback_ireg0;
 /** @brief VBLANK-IN reached since the start of the current INTBACK */
-static unsigned char                    __jo_smpc_intback_frames;
+static volatile unsigned char           __jo_smpc_intback_frames;
 static unsigned short                   __jo_smpc_previous_pressed[JO_SMPC_MAX_PERIPHERAL];
 /** @brief End of the peripherals of each port filled by the last parse (the next ones are cleared already: the 2 x 15 entries
  *  were cleared at each VBLANK; the whole port the first time) */
@@ -389,6 +391,12 @@ static void __attribute__((interrupt_handler)) jo_smpc_handler(void)
     register unsigned int               i;
     unsigned char                       sr;
 
+    if (__jo_smpc_intback_frames == JO_SMPC_INTBACK_TIMEOUT)
+    {
+        // A late interrupt from the aborted request must not publish partial data or request another batch.
+        __jo_core_restore_scu_mask();
+        return;
+    }
     sr = jo_smpc_read_byte(StatusRegister);
     if (!(sr & JO_SMPC_STATUS_PERIPHERAL_DATA))
         jo_smpc_read_status();
@@ -432,8 +440,18 @@ void                                    __jo_smpc_vblank_in(void)
     // without an interrupt; the peripherals were never read again (the pads frozen, measured in Mednafen NTSC)
     if (__jo_smpc_intback_busy)
     {
-        if (++__jo_smpc_intback_frames < 2 || (jo_smpc_read_byte(StatusFlag) & JO_SMPC_STATUS_FLAG_BUSY))
+        const unsigned int frames = __jo_smpc_intback_frames;
+
+        if (frames < JO_SMPC_INTBACK_TIMEOUT)
+            __jo_smpc_intback_frames = frames + 1;
+        if (frames == 0)
             return;
+        if (jo_smpc_read_byte(StatusFlag) & JO_SMPC_STATUS_FLAG_BUSY)
+        {
+            if (frames == JO_SMPC_INTBACK_TIMEOUT - 1)
+                jo_smpc_write_byte(InputRegister0, JO_SMPC_INTBACK_BREAK);
+            return;
+        }
         __jo_smpc_intback_busy = false;
     }
     else if (jo_smpc_read_byte(StatusFlag) & JO_SMPC_STATUS_FLAG_BUSY)
