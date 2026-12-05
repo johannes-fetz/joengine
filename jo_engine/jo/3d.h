@@ -1999,6 +1999,8 @@ bool                                jo_3d_draw_standing_sprite(const int sprite_
 
 /** @brief Levels of the fade (the color calculation ratios 1 to 3 of the sprites, see jo_vdp2_set_sprite_blend_ratios()) */
 # define JO_3D_FADE_LEVELS                  (3)
+/** @brief Levels of the fine fade (the ratios 1 to 7: bits 13 to 11, see jo_3d_set_fade_levels()) */
+# define JO_3D_FADE_FINE_LEVELS             (7)
 /** @brief Bit of the level in the color code of a sprite (sprite type 3: its color calculation bits 12 and 11) */
 # define JO_3D_FADE_LEVEL_SHIFT             (11)
 
@@ -2022,6 +2024,16 @@ bool                                jo_3d_set_sprite_fade(const int sprite_id, c
  *  @remarks The slave CPU takes them at jo_3d_slave_begin() (see jo_3d_slave_set_fade_distances())
  */
 void                                jo_3d_set_fade_distances(const jo_fixed start, const jo_fixed end);
+
+/** @brief The levels of the fade of the sprites: JO_3D_FADE_LEVELS (default) or JO_3D_FADE_FINE_LEVELS (smoother steps: the
+ *  VDP2 in its fine blend, jo_vdp2_set_sprite_fine_blend(true), and the ratios 1 to 7 set with jo_vdp2_set_sprite_blend_ratio())
+ *  @param levels JO_3D_FADE_LEVELS or JO_3D_FADE_FINE_LEVELS
+ *  @remarks Before jo_3d_set_fade_distances()
+ */
+void                                jo_3d_set_fade_levels(const int levels);
+
+/** @brief The levels of the fade (see jo_3d_set_fade_levels()) */
+int                                 jo_3d_get_fade_levels(void);
 
 /** @brief Create an empty mesh made of shared points and polygons (indexes of the points)
  *  @param point_count Point count

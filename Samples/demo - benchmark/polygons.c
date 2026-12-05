@@ -59,6 +59,8 @@ static jo_3d_mesh               *mesh_texture;
 static jo_3d_mesh               *mesh_mipmap;
 static jo_3d_mesh               *mesh_small;
 static jo_3d_mesh               *mesh_points;
+static jo_pos3D_fixed           texture_center;
+static jo_pos3D_fixed           texture_half_size;
 
 /** @brief A grid of quads facing the camera */
 static jo_3d_mesh               *make_grid(const int size)
@@ -133,6 +135,7 @@ void                            polygon_benchmarks_init(void)
     jo_3d_set_mesh_color(mesh_color, JO_COLOR_Green);
     mesh_texture = make_grid(GRID_SIZE);
     jo_3d_set_mesh_texture(mesh_texture, texture);
+    jo_3d_mesh_get_bounding_box(mesh_texture, &texture_center, &texture_half_size);
     mesh_mipmap = make_grid(GRID_SIZE);
     jo_3d_set_mesh_texture(mesh_mipmap, texture_mipmap);
     mesh_small = make_grid(SMALL_GRID_SIZE);
@@ -171,6 +174,21 @@ static void                     draw_small_meshes(const char * const name, const
     jo_3d_pop_matrix();
 }
 
+/** @brief Measure the same textured mesh with its bounds tested before projection. */
+static void                     draw_bounded_mesh(const char * const name, const int x, const unsigned int expected)
+{
+    const unsigned int           before = jo_3d_get_displayed_polygon_count();
+
+    jo_3d_push_matrix();
+    jo_3d_translate_matrix(x, 0, DEPTH);
+    BENCHMARK_MEASURE(name, GRID_SIZE * GRID_SIZE,
+                      if (jo_3d_is_bounding_box_seen(&texture_center, &texture_half_size))
+                          jo_3d_mesh_draw(mesh_texture));
+    jo_3d_pop_matrix();
+    if (jo_3d_get_displayed_polygon_count() - before != expected)
+        jo_core_error("Unexpected polygon count: %s", name);
+}
+
 bool                            polygon_benchmark_step(const int step)
 {
     const unsigned int          grid_polygons = GRID_SIZE * GRID_SIZE;
@@ -183,15 +201,17 @@ bool                            polygon_benchmark_step(const int step)
         case 2: draw_mesh(mesh_mipmap, "poly mipmap", 0, DEPTH, 0, grid_polygons); break;
         case 3: draw_mesh(mesh_texture, "poly back", 0, DEPTH, BACK_ANGLE, grid_polygons); break;
         case 4: draw_mesh(mesh_texture, "poly offscr", OFFSCREEN_X, DEPTH, 0, grid_polygons); break;
-        case 5: draw_mesh(mesh_texture, "poly near", 0, NEAR_DEPTH, 0, grid_polygons); break;
-        case 6: draw_small_meshes("small x16", 0); break;
-        case 7: draw_small_meshes("small offs", OFFSCREEN_X); break;
-        case 8: draw_mesh(mesh_points, "vert cpu", 0, DEPTH, 0, POINT_COUNT); break;
+        case 5: draw_bounded_mesh("box offscr", OFFSCREEN_X, 0); break;
+        case 6: draw_bounded_mesh("box visible", 0, grid_polygons); break;
+        case 7: draw_mesh(mesh_texture, "poly near", 0, NEAR_DEPTH, 0, grid_polygons); break;
+        case 8: draw_small_meshes("small x16", 0); break;
+        case 9: draw_small_meshes("small offs", OFFSCREEN_X); break;
+        case 10: draw_mesh(mesh_points, "vert cpu", 0, DEPTH, 0, POINT_COUNT); break;
         // The SCU DSP transforms the vertices
-        case 9: jo_3d_enable_dsp(false); draw_mesh(mesh_points, "vert dsp", 0, DEPTH, 0, POINT_COUNT); break;
-        case 10: draw_mesh(mesh_color, "dsp color", 0, DEPTH, 0, grid_polygons); break;
-        case 11: draw_mesh(mesh_texture, "dsp offscr", OFFSCREEN_X, DEPTH, 0, grid_polygons); break;
-        case 12: draw_mesh(mesh_texture, "dsp back", 0, DEPTH, BACK_ANGLE, grid_polygons); jo_3d_disable_dsp(); break;
+        case 11: jo_3d_enable_dsp(false); draw_mesh(mesh_points, "vert dsp", 0, DEPTH, 0, POINT_COUNT); break;
+        case 12: draw_mesh(mesh_color, "dsp color", 0, DEPTH, 0, grid_polygons); break;
+        case 13: draw_mesh(mesh_texture, "dsp offscr", OFFSCREEN_X, DEPTH, 0, grid_polygons); break;
+        case 14: draw_mesh(mesh_texture, "dsp back", 0, DEPTH, BACK_ANGLE, grid_polygons); jo_3d_disable_dsp(); break;
         default: return (false);
     }
     return (true);

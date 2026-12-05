@@ -1000,6 +1000,23 @@ void    jo_vdp2_set_sprite_priorities(const unsigned char p0, const unsigned cha
  */
 void    jo_vdp2_set_sprite_blend_ratios(const unsigned char r0, const unsigned char r1, const unsigned char r2, const unsigned char r3);
 
+/** @brief The blend ratios of the sprites in the fine mode (see jo_vdp2_set_sprite_fine_blend()) */
+# define JO_VDP2_SPRITE_FINE_RATIOS     (8)
+
+/** @brief 8 blend ratios of the sprites instead of 4 (the sprite type 2 of the VDP2: the bits 13-11 of a palette color choose
+ *  its ratio, the bit 14 its priority register: 2 registers instead of 4): a smoother fade of the far scenery (see
+ *  jo_3d_set_fade_levels())
+ *  @param fine true: 8 ratios (jo_vdp2_set_sprite_blend_ratio()), false: 4 (the default)
+ *  @remarks Not with jo_vdp2_blend_sprites_of_priority() on the priorities 2 and 3. The 320 and 352 pixels modes only
+ */
+void    jo_vdp2_set_sprite_fine_blend(const bool fine);
+
+/** @brief One blend ratio of the sprites (see jo_vdp2_set_sprite_blend_ratios(), jo_vdp2_set_sprite_fine_blend())
+ *  @param index 0 to 3, 0 to JO_VDP2_SPRITE_FINE_RATIOS - 1 in the fine mode
+ *  @param ratio 0 (opaque) to JO_VDP2_BLEND_RATIO_MAX
+ */
+void    jo_vdp2_set_sprite_blend_ratio(const int index, const unsigned char ratio);
+
 /*
 ** Special colors: some colors of a palette screen have their own priority or their own transparency
 */
