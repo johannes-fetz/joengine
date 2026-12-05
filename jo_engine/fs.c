@@ -830,9 +830,16 @@ static bool                     jo_fs_name_is(const char * const name, const cha
 {
     register int                j;
 
-    for (JO_ZERO(j); j < JO_FS_FILENAME_LENGTH && name[j] == filename[j] && name[j]; ++j)
-        ;
-    return (j == JO_FS_FILENAME_LENGTH ? filename[j] == '\0' : name[j] == filename[j]);
+    for (JO_ZERO(j); j < JO_FS_FILENAME_LENGTH; ++j)
+    {
+        const char c = name[j];
+
+        if (c != filename[j])
+            return (false);
+        if (c == '\0')
+            return (true);
+    }
+    return (filename[j] == '\0');
 }
 
 /** @brief Load a directory in the current directory table

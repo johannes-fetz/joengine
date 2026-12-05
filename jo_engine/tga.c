@@ -109,6 +109,11 @@ void                                        jo_set_tga_palette_handling(jo_tga_p
     __jo_tga_palette_handling = callback;
 }
 
+static __jo_force_inline jo_color           jo_tga_rgb555(const unsigned char * const src)
+{
+    return ((jo_color)(0x8000 | ((src[0] & 0xF8) << 7) | ((src[1] & 0xF8) << 2) | (src[2] >> 3)));
+}
+
 /** @brief Read pixels of a row of a TGA image (the transparent color replaced)
  *  @param dest Output (jo_color, unsigned char for 8 bits)
  *  @param src First pixel in the file
@@ -130,12 +135,16 @@ static void                                 jo_tga_read_row(void * const dest, c
     if (bits == JO_TGA_8_BITS)
     {
         d8 = (unsigned char *)dest;
-        for (JO_ZERO(x); x < count; ++x)
-        {
-            d8[x] = (unsigned char)(src[x] + 1);
-            if (transparent_color != JO_COLOR_Transparent && d8[x] == (unsigned char)transparent_color)
-                JO_ZERO(d8[x]);
-        }
+        if (transparent_color == JO_COLOR_Transparent)
+            for (JO_ZERO(x); x < count; ++x)
+                d8[x] = (unsigned char)(src[x] + 1);
+        else
+            for (JO_ZERO(x); x < count; ++x)
+            {
+                const unsigned char index = (unsigned char)(src[x] + 1);
+
+                d8[x] = index == (unsigned char)transparent_color ? 0 : index;
+            }
         return;
     }
     d = (jo_color *)dest;
@@ -146,20 +155,22 @@ static void                                 jo_tga_read_row(void * const dest, c
         {
             // (an alpha under 8 is transparent)
             c = src[3] < 8 ? JO_COLOR_Transparent :
-                (jo_color)(0x8000 | ((src[0] & 0xF8) << 7) | ((src[1] & 0xF8) << 2) | (src[2] >> 3));
+                jo_tga_rgb555(src);
             if (c == transparent_color)
                 c = JO_COLOR_Transparent;
             d[x] = c;
         }
         return;
     }
-    for (JO_ZERO(x); x < count; ++x, src += 3)
-    {
-        c = (jo_color)(0x8000 | ((src[0] & 0xF8) << 7) | ((src[1] & 0xF8) << 2) | (src[2] >> 3));
-        if (c == transparent_color)
-            c = JO_COLOR_Transparent;
-        d[x] = c;
-    }
+    if (transparent_color == JO_COLOR_Transparent)
+        for (JO_ZERO(x); x < count; ++x, src += 3)
+            d[x] = jo_tga_rgb555(src);
+    else
+        for (JO_ZERO(x); x < count; ++x, src += 3)
+        {
+            c = jo_tga_rgb555(src);
+            d[x] = c == transparent_color ? JO_COLOR_Transparent : c;
+        }
 }
 
 /** @brief Unpack the next pixels of a compressed (RLE) TGA image, as in a raw image
