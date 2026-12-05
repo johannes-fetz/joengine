@@ -108,18 +108,27 @@ static void                         *__jo_entities_memory = JO_NULL;
 static int                          __jo_entity_count = 0;
 /** @brief The entities with the flag JO_ENTITY_FLAG_SOLID, in their order (see __jo_entities_list_solids()): the collisions
  *  read them, not all the entities (most entities are not solid: each one cost a line of the cache) */
+/* Keep word offsets in 16 bits, without multiplying by the entity size in every query. */
+_Static_assert(sizeof(jo_entity) % sizeof(unsigned int) == 0 &&
+               (JO_ENTITY_MAX - 1) * (sizeof(jo_entity) / sizeof(unsigned int)) <= 0xffffu,
+               "Solid entity offsets must fit in 16 bits");
 static unsigned short               __jo_entity_solids[JO_ENTITY_MAX];
 static int                          __jo_entity_solid_count = 0;
 
 /** @brief List the solid entities (after the loading, at each jo_entities_update(), see jo_entity_set_solid()) */
 static void                         __jo_entities_list_solids(void)
 {
+    const jo_entity                 *e;
+    unsigned int                    offset = 0;
     int                             k;
     int                             n;
 
-    for (k = 0, n = 0; k < __jo_entity_count; ++k)
-        if (__jo_entities[k].flags & JO_ENTITY_FLAG_SOLID)
-            __jo_entity_solids[n++] = (unsigned short)k;
+    for (e = __jo_entities, k = 0, n = 0; k < __jo_entity_count; ++k, ++e)
+    {
+        if (e->flags & JO_ENTITY_FLAG_SOLID)
+            __jo_entity_solids[n++] = (unsigned short)offset;
+        offset += sizeof(jo_entity) / sizeof(unsigned int);
+    }
     __jo_entity_solid_count = n;
 }
 static jo_level_prop_record         *__jo_entity_props = JO_NULL;
@@ -637,8 +646,6 @@ void                                jo_entities_set_wake(const int distance, con
 void                                jo_entities_update(const jo_pos3D_fixed * const player, const int elapsed)
 {
     int                             k;
-    int                             dx;
-    int                             dz;
     __jo_entity_pending             *p;
     jo_entity                       *e;
 
@@ -673,11 +680,12 @@ void                                jo_entities_update(const jo_pos3D_fixed * co
             continue;
         // (from the edge of its cylinder: a trigger zone wider than a short wake distance missed the player who went in it
         // near its edge, and his exit)
-        dx = JO_ABS(jo_fixed2int(e->position.x - player->x)) - e->radius;
-        dz = JO_ABS(jo_fixed2int(e->position.z - player->z)) - e->radius;
         // (seen: drawn in the last frame, see jo_entities_prepare_draw())
-        if (e->timer > 0 || (__jo_entity_wake_distance > 0 && dx < __jo_entity_wake_distance && dz < __jo_entity_wake_distance) ||
-                (__jo_entity_wake_when_seen && e->view_distance >= 0))
+        if (e->timer > 0 ||
+            (__jo_entity_wake_distance > 0 &&
+             JO_ABS(jo_fixed2int(e->position.x - player->x)) - e->radius < __jo_entity_wake_distance &&
+             JO_ABS(jo_fixed2int(e->position.z - player->z)) - e->radius < __jo_entity_wake_distance) ||
+            (__jo_entity_wake_when_seen && e->view_distance >= 0))
             e->cls->update(e, elapsed);
     }
 }
@@ -1301,7 +1309,7 @@ jo_entity                           *jo_entities_ray_hit(const jo_pos3D_fixed * 
     found = JO_NULL;
     for (k = 0; k < __jo_entity_solid_count; ++k)
     {
-        e = &__jo_entities[__jo_entity_solids[k]];
+        e = (jo_entity *)((unsigned char *)__jo_entities + __jo_entity_solids[k] * sizeof(unsigned int));
         if (!(e->flags & JO_ENTITY_FLAG_SOLID) || (e->flags & JO_ENTITY_FLAG_DISABLED))
             continue;
         px = jo_fixed2int(e->position.x - origin->x);
@@ -1384,13 +1392,16 @@ static bool                         __jo_entity_blocks(const jo_entity * const e
         return (false);
     if (e->box_z > 0)
     {
+        jo_fixed                    sin_yaw;
+        jo_fixed                    cos_yaw;
+
         // A box turned with the entity (a vehicle: longer than wide): in its space (it looks toward (sin yaw, cos yaw))
-        lx = jo_fixed2int(dx * jo_cos(e->yaw) - dz * jo_sin(e->yaw));
-        lz = jo_fixed2int(dx * jo_sin(e->yaw) + dz * jo_cos(e->yaw));
+        jo_sincos(e->yaw, &sin_yaw, &cos_yaw);
+        lx = jo_fixed2int(dx * cos_yaw - dz * sin_yaw);
+        lz = jo_fixed2int(dx * sin_yaw + dz * cos_yaw);
         return (JO_ABS(lx) < e->box_x + radius && JO_ABS(lz) < e->box_z + radius);
     }
-    r = e->radius + radius;
-    return (JO_ABS(dx) < r && JO_ABS(dz) < r && dx * dx + dz * dz < r * r);
+    return (dx * dx + dz * dz < r * r);
 }
 
 void                                jo_entity_set_solid(jo_entity * const entity, const bool solid)
@@ -1410,7 +1421,7 @@ jo_entity                           *jo_entities_get_blocking(const jo_fixed x, 
 
     for (k = 0; k < __jo_entity_solid_count; ++k)
     {
-        e = &__jo_entities[__jo_entity_solids[k]];
+        e = (jo_entity *)((unsigned char *)__jo_entities + __jo_entity_solids[k] * sizeof(unsigned int));
         if (e == except || !(e->flags & JO_ENTITY_FLAG_SOLID) || (e->flags & JO_ENTITY_FLAG_DISABLED))
             continue;
         if (__jo_entity_blocks(e, x, z, radius))
@@ -1436,7 +1447,7 @@ bool                                jo_entities_is_blocked_at(const jo_fixed x, 
     top = y - jo_int2fixed(height);
     for (k = 0; k < __jo_entity_solid_count; ++k)
     {
-        e = &__jo_entities[__jo_entity_solids[k]];
+        e = (jo_entity *)((unsigned char *)__jo_entities + __jo_entity_solids[k] * sizeof(unsigned int));
         if (e == except || !(e->flags & JO_ENTITY_FLAG_SOLID) || (e->flags & JO_ENTITY_FLAG_DISABLED))
             continue;
         if (top >= e->position.y || y <= e->position.y - jo_int2fixed(e->height))

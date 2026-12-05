@@ -407,71 +407,72 @@ static int                              jo_map_first_tile(const unsigned int lay
     return (-1);
 }
 
-/** @brief A pixel of a tile is free (transparent): the color 0 of a texture of 16 or 256 colors, JO_COLOR_Transparent of
- *  an RGB texture (a texture of 16 colors was read as RGB pixels: wrong pixels, past its end)
- *  @param pic The picture of the tile
- *  @param x Pixel in the tile
- *  @param y Pixel in the tile
- *  @param width Width of the tile
- */
-static bool                             jo_map_pixel_is_free(const jo_picture_definition * const pic, const int x, const int y,
-                                                             const int width)
+/** @brief Whether a pixel at a linear offset is transparent in its color mode */
+static __jo_force_inline bool           jo_map_pixel_is_free(const void * const pixels, const unsigned int k, const int color_mode)
 {
-    unsigned int                        k;
     unsigned char                       pair;
 
-    k = (unsigned int)(x + y * width);
-    if (pic->color_mode == JO_VDP1_TEXTURE_SIZE_SHIFT_256_COLORS)
-        return (((const unsigned char *)pic->data)[k] == 0);
-    if (pic->color_mode == JO_VDP1_TEXTURE_SIZE_SHIFT_16_COLORS)
+    if (color_mode == JO_VDP1_TEXTURE_SIZE_SHIFT_256_COLORS)
+        return (((const unsigned char *)pixels)[k] == 0);
+    if (color_mode == JO_VDP1_TEXTURE_SIZE_SHIFT_16_COLORS)
     {
         // (2 pixels per byte, the first one in the high bits)
-        pair = ((const unsigned char *)pic->data)[k >> 1];
+        pair = ((const unsigned char *)pixels)[k >> 1];
         return (((k & 1) ? (pair & 15) : (pair >> 4)) == 0);
     }
-    return (((const jo_color *)pic->data)[k] == JO_COLOR_Transparent);
+    return (((const jo_color *)pixels)[k] == JO_COLOR_Transparent);
+}
+
+static __jo_force_inline int            jo_map_pixel_column_collision(const void * const pixels, unsigned int k,
+                                                                      const unsigned int width, int y, const int height,
+                                                                      const int color_mode)
+{
+    int                                 distance;
+
+    if (jo_map_pixel_is_free(pixels, k, color_mode))
+    {
+        for (distance = 1, k += width; y + distance < height; ++distance, k += width)
+            if (!jo_map_pixel_is_free(pixels, k, color_mode))
+                return (distance);
+        return (JO_MAP_NO_COLLISION);
+    }
+    // Inside: find the first solid pixel of the column, up to the top row of the tile.
+    distance = y;
+    while (y > 0 && !jo_map_pixel_is_free(pixels, k - width, color_mode))
+    {
+        --y;
+        k -= width;
+    }
+    return (y - distance);
 }
 
 int                                     jo_map_per_pixel_vertical_collision(const unsigned int layer, int x, int y, unsigned char * restrict attribute)
 {
-    register jo_map_tile                *current_tile;
-    register int                        i;
-    register int                        distance;
-    jo_picture_definition               *current_pic;
+    const jo_map_tile                   *tile;
+    const jo_picture_definition         *pic;
+    unsigned int                        k;
+    unsigned int                        width;
+    int                                 i;
 
 #ifdef JO_DEBUG
     if (__JO_INDEX_IS_WRONG(layer, JO_MAP_MAX_LAYER, "layer"))
         return (JO_MAP_NO_COLLISION);
 #endif
-    for (i = jo_map_first_tile(layer, x, y, 1, 1); i >= 0 && i < gl_map_tile_count[layer]; ++i)
-    {
-        current_tile = &gl_map[layer][i];
-        if (jo_square_intersect(current_tile->real_x, current_tile->real_y, current_tile->width, current_tile->height, x, y, 1, 1))
-        {
-            if (attribute != JO_NULL)
-                *attribute = current_tile->attribute;
-            current_pic = &__jo_sprite_pic[current_tile->is_animated ? jo_get_anim_sprite(current_tile->sprite_or_anim_id) : current_tile->sprite_or_anim_id];
-            x -= current_tile->real_x;
-            y -= current_tile->real_y;
-            if (jo_map_pixel_is_free(current_pic, x, y, current_tile->width))
-            {
-                for (distance = 1; y + distance < current_tile->height; ++distance)
-                {
-                    if (!jo_map_pixel_is_free(current_pic, x, y + distance, current_tile->width))
-                        return distance;
-                }
-                return (JO_MAP_NO_COLLISION);
-            }
-            // Inside: up to the first solid pixel of the column (the pixel above is free; the top row of the tile when
-            // the column is solid up to it: the result was one pixel short there, and a solid top row read the row
-            // before the tile)
-            distance = y;
-            while (y > 0 && !jo_map_pixel_is_free(current_pic, x, y - 1, current_tile->width))
-                --y;
-            return (y - distance);
-        }
-    }
-    return (JO_MAP_NO_COLLISION);
+    i = jo_map_first_tile(layer, x, y, 1, 1);
+    if (i < 0)
+        return (JO_MAP_NO_COLLISION);
+    tile = &gl_map[layer][i];
+    if (attribute != JO_NULL)
+        *attribute = tile->attribute;
+    pic = &__jo_sprite_pic[tile->is_animated ? jo_get_anim_sprite(tile->sprite_or_anim_id) : tile->sprite_or_anim_id];
+    y -= tile->real_y;
+    width = tile->width;
+    k = (unsigned int)(x - tile->real_x) + (unsigned int)y * width;
+    if (pic->color_mode == JO_VDP1_TEXTURE_SIZE_SHIFT_256_COLORS)
+        return (jo_map_pixel_column_collision(pic->data, k, width, y, tile->height, JO_VDP1_TEXTURE_SIZE_SHIFT_256_COLORS));
+    if (pic->color_mode == JO_VDP1_TEXTURE_SIZE_SHIFT_16_COLORS)
+        return (jo_map_pixel_column_collision(pic->data, k, width, y, tile->height, JO_VDP1_TEXTURE_SIZE_SHIFT_16_COLORS));
+    return (jo_map_pixel_column_collision(pic->data, k, width, y, tile->height, 0));
 }
 
 int                                     jo_map_hitbox_detection_custom_boundaries(const unsigned int layer, const int x, const int y, const int w, const int h)

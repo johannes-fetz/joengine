@@ -106,18 +106,15 @@ void                                jo_vehicle_to_world(const jo_entity * const 
     y = local->y;
     z = local->z;
     // The same order as the drawing: the roll (Z), the pitch (X), then the heading (Y)
-    c = jo_cos(v->roll >> 4);
-    s = jo_sin(v->roll >> 4);
+    jo_sincos(v->roll >> 4, &s, &c);
     t = jo_fixed_mult(x, c) - jo_fixed_mult(y, s);
     y = jo_fixed_mult(x, s) + jo_fixed_mult(y, c);
     x = t;
-    c = jo_cos(v->pitch >> 4);
-    s = jo_sin(v->pitch >> 4);
+    jo_sincos(v->pitch >> 4, &s, &c);
     t = jo_fixed_mult(y, c) - jo_fixed_mult(z, s);
     z = jo_fixed_mult(y, s) + jo_fixed_mult(z, c);
     y = t;
-    c = jo_cos(entity->yaw);
-    s = jo_sin(entity->yaw);
+    jo_sincos(entity->yaw, &s, &c);
     world->x = entity->position.x + jo_fixed_mult(x, c) + jo_fixed_mult(z, s);
     world->y = entity->position.y + y;
     world->z = entity->position.z - jo_fixed_mult(x, s) + jo_fixed_mult(z, c);
@@ -142,8 +139,7 @@ static bool                         __jo_vehicle_wheels(const jo_entity * const 
     int                             current;
     int                             current_body;
 
-    c = jo_cos(yaw);
-    s = jo_sin(yaw);
+    jo_sincos(yaw, &s, &c);
     current = jo_fixed2int(-entity->position.y);
     for (k = 0; k < 4; ++k)
     {
@@ -178,6 +174,8 @@ void                                jo_vehicle_drive(jo_entity * const entity, c
     jo_fixed                        nx;
     jo_fixed                        nz;
     jo_fixed                        mean;
+    jo_fixed                        sin_yaw;
+    jo_fixed                        cos_yaw;
     int                             heights[4];
     int                             d;
     int                             yaw;
@@ -206,14 +204,14 @@ void                                jo_vehicle_drive(jo_entity * const entity, c
         // (step x throttle overflowed from a frame of 457 ms (acceleration 280): the vehicle went backward. A long frame
         // went past the top speed, then the speed swung around it, wider and wider: the top speed at most)
         target = v->speed;
-        v->speed += jo_fixed_mult(jo_fixed_mult(step, throttle << 8), JO_FIXED_1 - v->speed / v->max_speed);
+        v->speed += jo_fixed_mult(jo_fixed_mult(step, throttle << 8), JO_FIXED_1 - jo_int_div(v->speed, v->max_speed));
         if (target <= jo_int2fixed(v->max_speed) && v->speed > jo_int2fixed(v->max_speed))
             v->speed = jo_int2fixed(v->max_speed);
     }
     else if (throttle < 0)
     {
         target = v->speed;
-        v->speed += jo_fixed_mult(jo_fixed_mult(step, throttle << 8), JO_FIXED_1 + v->speed / (v->max_speed / 3));
+        v->speed += jo_fixed_mult(jo_fixed_mult(step, throttle << 8), JO_FIXED_1 + jo_int_div(v->speed, v->max_speed / 3));
         if (target >= -jo_int2fixed(v->max_speed / 3) && v->speed < -jo_int2fixed(v->max_speed / 3))
             v->speed = -jo_int2fixed(v->max_speed / 3);
     }
@@ -229,25 +227,30 @@ void                                jo_vehicle_drive(jo_entity * const entity, c
     if (v->steer != 0 && distance != 0)
     {
         // (radians to degrees: 57.3; the fraction of a degree is kept in entity->state)
-        target = jo_fixed_div(jo_fixed_mult(distance, jo_fixed_div(jo_sin(v->steer), jo_cos(v->steer))), jo_int2fixed(v->wheelbase)) * 573 / 10;
+        jo_fixed                    sin_steer;
+        jo_fixed                    cos_steer;
+
+        jo_sincos(v->steer, &sin_steer, &cos_steer);
+        target = jo_fixed_div(jo_fixed_mult(distance, jo_fixed_div(sin_steer, cos_steer)), jo_int2fixed(v->wheelbase)) * 573 / 10;
         d = (int)((entity->state + target) >> 16);
         entity->state = (entity->state + target) - jo_int2fixed(d);
         yaw = (yaw + d + 360) % 360;
     }
-    nx = entity->position.x + jo_fixed_mult(jo_sin(yaw), distance);
-    nz = entity->position.z + jo_fixed_mult(jo_cos(yaw), distance);
+    jo_sincos(yaw, &sin_yaw, &cos_yaw);
+    nx = entity->position.x + jo_fixed_mult(sin_yaw, distance);
+    nz = entity->position.z + jo_fixed_mult(cos_yaw, distance);
     // The solid entities in front (or behind): it stops, a hit at speed damages them
     other = JO_NULL;
     if (distance != 0)
     {
         step = jo_int2fixed(distance > 0 ? v->wheelbase / 2 + 34 : -v->wheelbase / 2 - 34);
-        other = jo_entities_get_blocking(nx + jo_fixed_mult(jo_sin(yaw), step), nz + jo_fixed_mult(jo_cos(yaw), step), v->track / 2, entity);
+        other = jo_entities_get_blocking(nx + jo_fixed_mult(sin_yaw, step), nz + jo_fixed_mult(cos_yaw, step), v->track / 2, entity);
     }
     if (other != JO_NULL || !__jo_vehicle_wheels(entity, v, nx, nz, yaw, heights))
     {
         if (other != JO_NULL && JO_ABS(v->speed) > jo_int2fixed(v->max_speed / 6))
         {
-            damage = v->impact * JO_ABS(jo_fixed2int(v->speed)) / v->max_speed;
+            damage = jo_int_div(v->impact * JO_ABS(jo_fixed2int(v->speed)), v->max_speed);
             jo_entity_damage(other, damage, entity);
         }
         // A bounce
@@ -279,7 +282,7 @@ void                                jo_vehicle_drive(jo_entity * const entity, c
     entity->position.y = -mean;
     // The wheels turn: the distance / the radius (radians to degrees: 57.3 in fixed point, distance * 573 overflowed
     // above 57 world units per update)
-    v->wheel_angle = (v->wheel_angle + (jo_fixed2int(jo_fixed_mult(distance, 3755213)) / v->wheel_radius) % 360 + 360) % 360;
+    v->wheel_angle = (v->wheel_angle + (jo_int_div(jo_fixed2int(jo_fixed_mult(distance, 3755213)), v->wheel_radius)) % 360 + 360) % 360;
     entity->center_dy = -jo_int2fixed(30);
     entity->center.x = entity->position.x;
     entity->center.z = entity->position.z;

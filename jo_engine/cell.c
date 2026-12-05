@@ -669,19 +669,19 @@ static void                         __jo_cell_local(const jo_cell * const cell, 
     *z = cz + (int)(((long long)dx * cell->sin + (long long)dz * cell->cos) >> 16);
 }
 
-int                                 jo_cell_floor(const jo_cell * const cell, const int wx, const int wz)
+static __jo_force_inline int        jo_cell_floor_local(const jo_cell * const cell, const int x, const int z)
 {
-    int                             x;
-    int                             z;
-
-    x = wx;
-    z = wz;
-    __jo_cell_local(cell, &x, &z);
     if (cell->slope == JO_LEVEL_CELL_SLOPE_X && cell->x1 > cell->x0)
         return (cell->floor0 + (cell->floor1 - cell->floor0) * (JO_MIN(JO_MAX(x, cell->x0), cell->x1) - cell->x0) / (cell->x1 - cell->x0));
     if (cell->slope == JO_LEVEL_CELL_SLOPE_Z && cell->z1 > cell->z0)
         return (cell->floor0 + (cell->floor1 - cell->floor0) * (JO_MIN(JO_MAX(z, cell->z0), cell->z1) - cell->z0) / (cell->z1 - cell->z0));
     return (cell->floor0);
+}
+
+int                                 jo_cell_floor(const jo_cell * const cell, int x, int z)
+{
+    __jo_cell_local(cell, &x, &z);
+    return (jo_cell_floor_local(cell, x, z));
 }
 
 /** @brief Build the grid of the cells (see __jo_cell_grid_first), after their walk boxes and the box around them */
@@ -809,7 +809,7 @@ static int                          __jo_cells_find(const jo_fixed x, const jo_f
         if (lx - radius < c->x0 || lx + radius > c->x1 || lz - radius < c->z0 || lz + radius > c->z1)
             continue;
         // Saturn Y: the floor is under the feet when it is bigger (or a step over them)
-        f = jo_cell_floor(c, ix, iz);
+        f = jo_cell_floor_local(c, lx, lz);
         if (f < iy - step || f >= best_floor)
             continue;
         best = k;
@@ -860,7 +860,7 @@ static int                          __jo_cells_find_any(const jo_fixed x, const 
         __jo_cell_local(c, &lx, &lz);
         if (lx < c->x0 || lx > c->x1 || lz < c->z0 || lz > c->z1)
             continue;
-        f = jo_cell_floor(c, ix, iz);
+        f = jo_cell_floor_local(c, lx, lz);
         if (f >= iy - 0x7fff && f < any_floor)
         {
             any = k;
@@ -992,7 +992,7 @@ static int                          __jo_cells_find_object_uncached(const jo_fix
         lx = ix;
         lz = iz;
         __jo_cell_local(c, &lx, &lz);
-        if (lx < c->x0 || lx > c->x1 || lz < c->z0 || lz > c->z1 || jo_cell_floor(c, ix, iz) != floor)
+        if (lx < c->x0 || lx > c->x1 || lz < c->z0 || lz > c->z1 || jo_cell_floor_local(c, lx, lz) != floor)
             continue;
         if (!__jo_cell_sphere_contains(c, ix, iy, iz))
             continue;
@@ -2033,7 +2033,6 @@ int                                 jo_cells_draw(const jo_pos3D_fixed * const c
 /** @brief The backs of the mirrors in the walls of the cells drawn, but the mirror reflected (see __jo_cell_mirror_backs) */
 static void                         __jo_cells_draw_mirror_backs(void)
 {
-    const jo_cell_portal            *p;
     int                             bias;
     int                             k;
     int                             j;
@@ -2045,7 +2044,7 @@ static void                         __jo_cells_draw_mirror_backs(void)
     {
         if (!__jo_cell_drawn[k] || k == __jo_cell_mirror[0] || k == __jo_cell_mirror[1])
             continue;
-        for (j = 0, p = &__jo_cell_portals[__jo_cells[k].first_portal]; j < __jo_cells[k].portal_count; ++j, ++p)
+        for (j = 0; j < __jo_cells[k].portal_count; ++j)
             if (__jo_cell_mirror_backs[__jo_cells[k].first_portal + j] != JO_NULL)
                 jo_3d_mesh_draw(__jo_cell_mirror_backs[__jo_cells[k].first_portal + j]);
     }
