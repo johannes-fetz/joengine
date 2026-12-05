@@ -37,6 +37,7 @@
 #include "jo/smpc.h"
 #include "jo/time.h"
 #include "jo/core.h"
+#include "jo/tate.h"
 #include "jo/tools.h"
 #include "jo/math.h"
 #include "jo/colors.h"
@@ -413,7 +414,8 @@ void                    jo_clear_screen(void)
 {
     register int        y;
 
-    for (JO_ZERO(y); y < JO_DIV_BY_8(__jo_screen.background_height); ++y)
+    // (the lines of the screen as the player sees it, see jo_tate_set())
+    for (JO_ZERO(y); y < JO_DIV_BY_8(jo_tate_get() != JO_TATE_OFF ? __jo_screen.background_width : __jo_screen.background_height); ++y)
         jo_clear_screen_line(y);
 }
 

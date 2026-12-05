@@ -225,6 +225,12 @@ endif
 
 SRCS += $(JO_ENGINE_SRC_DIR)/mode7.c
 
+# The vertical screen (the TV on its side, see jo/tate.h): jo_tate_set(). Off: no code of it in the program, nothing tested
+# while the sprites, the text and the maps of tiles are drawn
+ifeq (1,${JO_COMPILE_WITH_TATE_MODULE})
+	CCFLAGS += -DJO_COMPILE_WITH_TATE_SUPPORT
+endif
+
 ifeq (1,${JO_COMPILE_WITH_PROFILER_MODULE})
 	CCFLAGS += -DJO_COMPILE_WITH_PROFILER_SUPPORT
 	SRCS += $(JO_ENGINE_SRC_DIR)/profile.c

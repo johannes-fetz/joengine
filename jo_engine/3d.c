@@ -35,6 +35,7 @@
 #include "jo/sega_saturn.h"
 #include "jo/smpc.h"
 #include "jo/core.h"
+#include "jo/tate.h"
 #include "jo/tools.h"
 #include "jo/malloc.h"
 #include "jo/colors.h"
@@ -1543,8 +1544,10 @@ static void                                 jo_3d_multiply_current_matrix(jo_3d_
     c[3][2] += translation[2];
 }
 
-void                                        __jo_3d_look_at(const jo_fixed * const camera, const jo_fixed * const target, const jo_angle angle)
+void                                        __jo_3d_look_at(const jo_fixed * const camera, const jo_fixed * const target, const jo_angle z_angle)
 {
+    // (the vertical screen: the view turned by a quarter of a turn, see jo_tate_set())
+    const jo_angle                          angle = __jo_tate_angle(z_angle);
     jo_pos3D_fixed                          f;
     jo_pos3D_fixed                          r;
     jo_pos3D_fixed                          u;

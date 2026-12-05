@@ -35,6 +35,7 @@
 #include "jo/sega_saturn.h"
 #include "jo/smpc.h"
 #include "jo/core.h"
+#include "jo/tate.h"
 #include "jo/tools.h"
 #include "jo/math.h"
 #include "jo/malloc.h"
@@ -226,11 +227,77 @@ static  __jo_force_inline unsigned int  jo_tilemap_tile_at(const jo_tilemap_laye
  *  @param tx Column of the tile in the map
  *  @param ty Row of the tile in the map
  */
+#ifdef JO_COMPILE_WITH_TATE_SUPPORT
+
+/** @brief Bytes of a cell of 8 x 8 pixels of 256 colors */
+# define JO_TILEMAP_CELL_BYTES              (JO_TILEMAP_CELL * JO_TILEMAP_CELL)
+
+/** @brief Copy the tiles of a map to the VRAM, each cell turned for the vertical screen (see jo_tate_set())
+ *  @param src The cells of the tiles (64 bytes each)
+ *  @param dst VRAM
+ *  @param bytes Size
+ */
+static void                     jo_tilemap_tate_copy(const unsigned char *src, unsigned char *dst, const unsigned int bytes)
+{
+    unsigned char               turned[JO_TILEMAP_CELL_BYTES] __attribute__((aligned(4)));
+    const unsigned char         *end;
+    register int                x;
+    register int                y;
+
+    for (end = src + bytes; src < end; src += JO_TILEMAP_CELL_BYTES, dst += JO_TILEMAP_CELL_BYTES)
+    {
+        // (turned to the left: the pixel (x, y) shows the pixel (y, 7 - x) of the cell; to the right: (7 - y, x))
+        for (JO_ZERO(y); y < JO_TILEMAP_CELL; ++y)
+            for (JO_ZERO(x); x < JO_TILEMAP_CELL; ++x)
+                turned[y * JO_TILEMAP_CELL + x] = __jo_tate == JO_TATE_LEFT ?
+                    src[(JO_TILEMAP_CELL - 1 - x) * JO_TILEMAP_CELL + y] : src[x * JO_TILEMAP_CELL + JO_TILEMAP_CELL - 1 - y];
+        jo_memcpy(dst, turned, JO_TILEMAP_CELL_BYTES);
+    }
+}
+
+/** @brief Write a cell of the screen as the player sees it in the map of the screen of the TV (see jo_tate_set())
+ *  @param view The layer shown
+ *  @param cx Column of the cell
+ *  @param cy Row of the cell
+ *  @param name Pattern name
+ */
+static  __jo_force_inline void  jo_tilemap_tate_write_cell(const jo_tilemap_layer * const view, const int cx, const int cy,
+                                                           const unsigned int name)
+{
+    int                         x;
+    int                         y;
+
+    // (turned to the left: the cell (x, y) of the screen of the game is the cell (-1 - y, x) of the TV; to the right
+    // (y, -1 - x))
+    x = __jo_tate == JO_TATE_LEFT ? -1 - cy : cy;
+    y = __jo_tate == JO_TATE_LEFT ? cx : -1 - cx;
+    view->vram_map[JO_MOD_POW2(y, JO_TILEMAP_WINDOW_CELLS) * JO_TILEMAP_WINDOW_CELLS + JO_MOD_POW2(x, JO_TILEMAP_WINDOW_CELLS)] =
+        (unsigned short)name;
+}
+
+#endif
+
 static void                     jo_tilemap_write_tile(const jo_tilemap_layer * const view, const int tx, const int ty)
 {
     unsigned short              *cell;
     unsigned int                name;
 
+#ifdef JO_COMPILE_WITH_TATE_SUPPORT
+    if (__jo_tate != JO_TATE_OFF)
+    {
+        if (view->map->tile_size == JO_TILEMAP_SMALL_TILE)
+        {
+            jo_tilemap_tate_write_cell(view, tx, ty, view->first_cell + jo_tilemap_tile_at(view, tx, ty) * JO_TILEMAP_CHARACTERS_PER_CELL);
+            return;
+        }
+        name = view->first_cell + jo_tilemap_tile_at(view, tx, ty) * JO_TILEMAP_BIG_TILE_CELLS * JO_TILEMAP_CHARACTERS_PER_CELL;
+        jo_tilemap_tate_write_cell(view, JO_MULT_BY_2(tx), JO_MULT_BY_2(ty), name);
+        jo_tilemap_tate_write_cell(view, JO_MULT_BY_2(tx) + 1, JO_MULT_BY_2(ty), name + JO_TILEMAP_CHARACTERS_PER_CELL);
+        jo_tilemap_tate_write_cell(view, JO_MULT_BY_2(tx), JO_MULT_BY_2(ty) + 1, name + 2 * JO_TILEMAP_CHARACTERS_PER_CELL);
+        jo_tilemap_tate_write_cell(view, JO_MULT_BY_2(tx) + 1, JO_MULT_BY_2(ty) + 1, name + 3 * JO_TILEMAP_CHARACTERS_PER_CELL);
+        return;
+    }
+#endif
     if (view->map->tile_size == JO_TILEMAP_SMALL_TILE)
     {
         cell = view->vram_map + JO_MOD_POW2(ty, JO_TILEMAP_WINDOW_CELLS) * JO_TILEMAP_WINDOW_CELLS +
@@ -266,19 +333,37 @@ static void                     jo_tilemap_write_row(const jo_tilemap_layer * co
 
 static void                     jo_tilemap_scroll_screen(const jo_tilemap_layer * const view)
 {
+    int                         x;
+    int                         y;
+
+    x = view->x;
+    y = view->y;
+#ifdef JO_COMPILE_WITH_TATE_SUPPORT
+    // (the screen of the TV that shows the screen of the game, see jo_tilemap_tate_write_cell())
+    if (__jo_tate == JO_TATE_LEFT)
+    {
+        x = -__jo_screen.background_width - view->y;
+        y = view->x;
+    }
+    else if (__jo_tate == JO_TATE_RIGHT)
+    {
+        x = view->y;
+        y = -__jo_screen.background_height - view->x;
+    }
+#endif
     switch (view->screen)
     {
         case JO_NBG0_SCREEN:
-            jo_vdp2_move_nbg0(view->x, view->y);
+            jo_vdp2_move_nbg0(x, y);
             break;
         case JO_NBG1_SCREEN:
-            jo_vdp2_move_nbg1(view->x, view->y);
+            jo_vdp2_move_nbg1(x, y);
             break;
         case JO_NBG2_SCREEN:
-            jo_vdp2_move_nbg2(view->x, view->y);
+            jo_vdp2_move_nbg2(x, y);
             break;
         case JO_NBG3_SCREEN:
-            jo_vdp2_move_nbg3(view->x, view->y);
+            jo_vdp2_move_nbg3(x, y);
             break;
         default:
             break;
@@ -316,6 +401,11 @@ bool                            jo_tilemap_show_layer(const jo_tilemap * const m
 #endif
         return (false);
     }
+#ifdef JO_COMPILE_WITH_TATE_SUPPORT
+    if (__jo_tate != JO_TATE_OFF)
+        jo_tilemap_tate_copy(map->data + jo_tilemap_u32(map->data + JO_TILEMAP_TILES_AT), cell, bytes);
+    else
+#endif
     jo_dma_copy(map->data + jo_tilemap_u32(map->data + JO_TILEMAP_TILES_AT), cell, bytes);
     rec = jo_tilemap_layer_record(map, layer);
     view->map = map;
@@ -329,8 +419,11 @@ bool                            jo_tilemap_show_layer(const jo_tilemap * const m
     // show any part of it, see jo_vdp2_next_nbg1_line_scroll_xy())
     view->fixed_columns = repeat && JO_MOD_POW2(window, map->width) == 0 && (map->width & (map->width - 1)) == 0;
     view->fixed_rows = repeat && JO_MOD_POW2(window, map->height) == 0 && (map->height & (map->height - 1)) == 0;
-    view->columns = (unsigned short)(view->fixed_columns ? window : JO_MIN(window, (JO_TV_WIDTH >> map->tile_shift) + JO_TILEMAP_MARGIN));
-    view->rows = (unsigned short)(view->fixed_rows ? window : JO_MIN(window, (JO_TV_HEIGHT >> map->tile_shift) + JO_TILEMAP_MARGIN));
+    // (the screen of the game: the TV turned on the vertical screen, see jo_tate_set())
+    view->columns = (unsigned short)(view->fixed_columns ? window : JO_MIN(window,
+                                     ((jo_tate_get() == JO_TATE_OFF ? JO_TV_WIDTH : JO_TV_HEIGHT) >> map->tile_shift) + JO_TILEMAP_MARGIN));
+    view->rows = (unsigned short)(view->fixed_rows ? window : JO_MIN(window,
+                                  ((jo_tate_get() == JO_TATE_OFF ? JO_TV_HEIGHT : JO_TV_WIDTH) >> map->tile_shift) + JO_TILEMAP_MARGIN));
     jo_tilemap_move_layer(view, 0, 0);
     return (true);
 }

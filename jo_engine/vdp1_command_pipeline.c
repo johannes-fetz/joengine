@@ -36,6 +36,7 @@
 #include "jo/smpc.h"
 #include "jo/time.h"
 #include "jo/core.h"
+#include "jo/tate.h"
 #include "jo/math.h"
 #include "jo/tools.h"
 #include "jo/malloc.h"
@@ -2172,6 +2173,7 @@ static  __jo_force_inline void          jo_vdp1_draw_sprite3D(const int sprite_i
     jo_fixed                            sx;
     jo_fixed                            sy;
     jo_fixed                            ps;
+    jo_angle                            a;
 
     // (see jo_sprite_draw_rotate(): no sprite (for instance jo_get_video_sprite() when the movie is stopped))
     if (sprite_id < 0)
@@ -2185,9 +2187,11 @@ static  __jo_force_inline void          jo_vdp1_draw_sprite3D(const int sprite_i
         return;
     if (!centered)
     {
-        x = x - __jo_screen.width_2 + JO_DIV_BY_2(__jo_sprite_def[sprite_id].width);
-        y = y - __jo_screen.height_2 + JO_DIV_BY_2(__jo_sprite_def[sprite_id].height);
+        x = x - __jo_tate_width_2() + JO_DIV_BY_2(__jo_sprite_def[sprite_id].width);
+        y = y - __jo_tate_height_2() + JO_DIV_BY_2(__jo_sprite_def[sprite_id].height);
     }
+    a = angle;
+    __jo_tate_turn_sprite(&x, &y, &a);
     __jo_sprite_attributes_of_state(&attr, sprite_id, &__jo_sprite_attributes);
     // (see __jo_vdp1_draw_sprite_hv(): the perspective scale, one division for both)
     sx = __jo_sprite_attributes.fixed_scale_x;
@@ -2200,7 +2204,7 @@ static  __jo_force_inline void          jo_vdp1_draw_sprite3D(const int sprite_i
         if (sy < 0)
             sy = jo_fixed_mult(-sy, ps);
     }
-    jo_vdp1_draw_sprite(jo_vdp1_window_center_x() + jo_int2fixed(x), jo_vdp1_window_center_y() + jo_int2fixed(y), fz, sx, sy, angle, &attr);
+    jo_vdp1_draw_sprite(jo_vdp1_window_center_x() + jo_int2fixed(x), jo_vdp1_window_center_y() + jo_int2fixed(y), fz, sx, sy, a, &attr);
 }
 
 void __attribute__((noinline))          __jo_vdp1_draw_sprite3D(const int sprite_id, const int x, const int y, const int z)
@@ -2228,13 +2232,20 @@ void __attribute__((noinline))          __jo_vdp1_draw_sprite3D2_rotated(const i
 bool                                    __jo_vdp1_draw_sprite(const jo_vdp1_sprite_position * const pos, const jo_vdp1_sprite_attribute * const attr, const jo_angle angle)
 {
     jo_fixed                            scale;
+    jo_fixed                            x;
+    jo_fixed                            y;
+    jo_angle                            a;
 
     if (!jo_vdp1_is_sprite_visible(pos->z))
         return (false);
     scale = pos->scale_x;
     if (scale < 0)
         scale = jo_fixed_mult(-scale, jo_vdp1_perspective_scale(pos->z));
-    return (jo_vdp1_draw_sprite(jo_vdp1_window_center_x() + pos->x, jo_vdp1_window_center_y() + pos->y, pos->z, scale, scale, angle, attr));
+    x = pos->x;
+    y = pos->y;
+    a = angle;
+    __jo_tate_turn_sprite(&x, &y, &a);
+    return (jo_vdp1_draw_sprite(jo_vdp1_window_center_x() + x, jo_vdp1_window_center_y() + y, pos->z, scale, scale, a, attr));
 }
 
 bool                                    __jo_vdp1_draw_sprite_hv(const jo_vdp1_sprite_position * const pos, const jo_vdp1_sprite_attribute * const attr, const jo_angle angle)
@@ -2242,6 +2253,9 @@ bool                                    __jo_vdp1_draw_sprite_hv(const jo_vdp1_s
     jo_fixed                            sx;
     jo_fixed                            sy;
     jo_fixed                            ps;
+    jo_fixed                            x;
+    jo_fixed                            y;
+    jo_angle                            a;
 
     if (!jo_vdp1_is_sprite_visible(pos->z))
         return (false);
@@ -2256,7 +2270,11 @@ bool                                    __jo_vdp1_draw_sprite_hv(const jo_vdp1_s
         if (sy < 0)
             sy = jo_fixed_mult(-sy, ps);
     }
-    return (jo_vdp1_draw_sprite(jo_vdp1_window_center_x() + pos->x, jo_vdp1_window_center_y() + pos->y, pos->z, sx, sy, angle, attr));
+    x = pos->x;
+    y = pos->y;
+    a = angle;
+    __jo_tate_turn_sprite(&x, &y, &a);
+    return (jo_vdp1_draw_sprite(jo_vdp1_window_center_x() + x, jo_vdp1_window_center_y() + y, pos->z, sx, sy, a, attr));
 }
 
 static __jo_force_inline void           jo_vdp1_write_packed_4p(jo_vdp1_command * const cmd, const jo_vdp1_sprite_attribute * const attr,
@@ -2378,7 +2396,7 @@ bool                                    __jo_vdp1_draw_sprite_3d(const jo_vdp1_s
     scale = jo_fixed_mult(scale, ps);
     return (jo_vdp1_draw_sprite(jo_vdp1_window_center_x() + jo_fixed_mult(view.x, ps),
                                 jo_vdp1_window_center_y() + jo_fixed_mult(view.y, ps),
-                                view.z, scale, scale, angle, attr));
+                                view.z, scale, scale, __jo_tate_angle(angle), attr));
 }
 
 void                                    jo_sprite_set_system_clipping_area(const unsigned int width, const unsigned int height)

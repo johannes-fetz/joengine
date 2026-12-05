@@ -128,7 +128,7 @@ static void                     clear_window_rect(const int left, const int top,
     corners[1].x = jo_int2fixed(right); corners[1].y = corners[0].y;
     corners[2].x = corners[1].x; corners[2].y = jo_int2fixed(bottom);
     corners[3].x = corners[0].x; corners[3].y = corners[2].y;
-    jo_sprite_draw_color_4p_fixed(corners, JO_COLOR_Transparent, jo_int2fixed(CLEAR_DEPTH), true);
+    __jo_sprite_draw_color_4p_screen(corners, JO_COLOR_Transparent, jo_int2fixed(CLEAR_DEPTH));
 }
 
 /*

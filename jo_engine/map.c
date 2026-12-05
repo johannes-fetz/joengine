@@ -35,6 +35,7 @@
 #include "jo/sega_saturn.h"
 #include "jo/smpc.h"
 #include "jo/core.h"
+#include "jo/tate.h"
 #include "jo/colors.h"
 #include "jo/math.h"
 #include "jo/vdp1_command_pipeline.h"
@@ -546,8 +547,8 @@ static void             __internal_jo_map_add_tile(const unsigned int layer, con
         sprite_id = jo_get_anim_sprite(sprite_or_anim_id);
     else
         sprite_id = sprite_or_anim_id;
-    new_tile->x = x - __jo_screen.width_2 + JO_DIV_BY_2(__jo_sprite_def[sprite_id].width);
-    new_tile->y = y - __jo_screen.height_2 + JO_DIV_BY_2(__jo_sprite_def[sprite_id].height);
+    new_tile->x = x - __jo_tate_width_2() + JO_DIV_BY_2(__jo_sprite_def[sprite_id].width);
+    new_tile->y = y - __jo_tate_height_2() + JO_DIV_BY_2(__jo_sprite_def[sprite_id].height);
     new_tile->width = __jo_sprite_def[sprite_id].width;
     new_tile->height = __jo_sprite_def[sprite_id].height;
     new_tile->is_animated = is_animated;
@@ -735,7 +736,7 @@ void						jo_map_draw(const unsigned int layer, const short screen_x, const shor
     indexed = jo_map_get_index(layer);
     if (indexed)
     {
-        jo_map_mark_tiles(layer, screen_x, screen_y, __jo_screen.width, __jo_screen.height, &first, &last);
+        jo_map_mark_tiles(layer, screen_x, screen_y, jo_tate_get_screen_width(), jo_tate_get_screen_height(), &first, &last);
         i = jo_map_next_marked(layer, first, last);
     }
     else
@@ -743,7 +744,7 @@ void						jo_map_draw(const unsigned int layer, const short screen_x, const shor
     for (; indexed ? i >= 0 : i < gl_map_tile_count[layer]; i = indexed ? jo_map_next_marked(layer, i + 1, last) : i + 1)
     {
         current_tile = &gl_map[layer][i];
-        if (jo_square_intersect(current_tile->real_x, current_tile->real_y, current_tile->width, current_tile->height, screen_x, screen_y, __jo_screen.width, __jo_screen.height))
+        if (jo_square_intersect(current_tile->real_x, current_tile->real_y, current_tile->width, current_tile->height, screen_x, screen_y, jo_tate_get_screen_width(), jo_tate_get_screen_height()))
         {
             jo_sprite_draw3D(current_tile->is_animated ? jo_get_anim_sprite(current_tile->sprite_or_anim_id) :
                              current_tile->sprite_or_anim_id, current_tile->x - screen_x, current_tile->y - screen_y,

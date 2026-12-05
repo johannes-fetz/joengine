@@ -35,6 +35,7 @@
 #include "jo/sega_saturn.h"
 #include "jo/smpc.h"
 #include "jo/core.h"
+#include "jo/tate.h"
 #include "jo/tools.h"
 #include "jo/vdp1_command_pipeline.h"
 #include "jo/colors.h"
@@ -821,8 +822,8 @@ void                    jo_sprite_draw_anchored(const int sprite_id, const int x
     top = y - jo_sprite_get_anchor_y(sprite_id);
     if (centered_style_coordinates)
     {
-        left += __jo_screen.width_2;
-        top += __jo_screen.height_2;
+        left += __jo_tate_width_2();
+        top += __jo_tate_height_2();
     }
     direction = __jo_sprite_attributes.direction;
     if (flip)
@@ -873,7 +874,12 @@ void                    __jo_sprite_attributes_of(jo_vdp1_sprite_attribute *attr
     __jo_sprite_attributes_of_state(attr, sprite_id, state);
 }
 
-void                    jo_sprite_draw_4p_fixed(const int sprite_id, const jo_pos2D_fixed * const four_points, const jo_fixed z, const bool centered_style_coordinates)
+/** @brief Draw a sprite on 4 points (see jo_sprite_draw_4p_fixed())
+ *  @param turn The points of the screen of the game (turned on the vertical screen, see jo_tate_set()), not of the screen
+ *  of the TV (the 3D projected)
+ */
+static  __jo_force_inline void jo_sprite_draw_4p(const int sprite_id, const jo_pos2D_fixed * const four_points, const jo_fixed z,
+                                                 const bool centered_style_coordinates, const bool turn)
 {
     jo_pos2D_fixed      points[4];
     jo_pos2D_fixed      delta;
@@ -888,22 +894,37 @@ void                    jo_sprite_draw_4p_fixed(const int sprite_id, const jo_po
 #endif
     __jo_set_sprite_attributes(&attr, sprite_id);
     // (centered: the points as they are, no copy; the standing sprites of the 3D, hundreds a frame)
-    if (centered_style_coordinates)
+    if (centered_style_coordinates && (!turn || jo_tate_get() == JO_TATE_OFF))
     {
         __jo_vdp1_draw_sprite_4p(four_points, z, &attr);
         return;
     }
     // The 4 corners from the top left of the screen: only the center of the screen moves them (not the size of the
     // sprite, the corners are given)
-    delta.x = jo_int2fixed(__jo_screen.width_2);
-    delta.y = jo_int2fixed(__jo_screen.height_2);
+    delta.x = centered_style_coordinates ? 0 : jo_int2fixed(__jo_tate_width_2());
+    delta.y = centered_style_coordinates ? 0 : jo_int2fixed(__jo_tate_height_2());
     for (JO_ZERO(i); i < 4; ++i)
     {
         points[i].x = four_points[i].x - delta.x;
         points[i].y = four_points[i].y - delta.y;
+        __jo_tate_turn(&points[i].x, &points[i].y);
     }
     __jo_vdp1_draw_sprite_4p(points, z, &attr);
 }
+
+void                    jo_sprite_draw_4p_fixed(const int sprite_id, const jo_pos2D_fixed * const four_points, const jo_fixed z, const bool centered_style_coordinates)
+{
+    jo_sprite_draw_4p(sprite_id, four_points, z, centered_style_coordinates, true);
+}
+
+#ifdef JO_COMPILE_WITH_TATE_SUPPORT
+
+void                    __jo_sprite_draw_4p_screen(const int sprite_id, const jo_pos2D_fixed * const four_points, const jo_fixed z)
+{
+    jo_sprite_draw_4p(sprite_id, four_points, z, true, false);
+}
+
+#endif
 
 /** @brief Prepare a flat polygon with the current sprite effects and clipping.
  *  @param attr Output VDP1 attributes
@@ -940,15 +961,44 @@ void                    jo_sprite_draw_rectangle(const int x, const int y, const
     jo_vdp1_sprite_attribute attr;
     int                 left;
     int                 top;
+#ifdef JO_COMPILE_WITH_TATE_SUPPORT
+    int                 right;
+    int                 bottom;
+#endif
 
     if (width <= 0 || height <= 0)
         return;
     // From the top left of the screen to the center (like jo_sprite_draw3D2()); the corners are drawn: the last pixel
-    left = x - __jo_screen.width_2;
-    top = y - __jo_screen.height_2;
+    left = x - __jo_tate_width_2();
+    top = y - __jo_tate_height_2();
     jo_sprite_color_polygon_attributes(&attr, color);
+#ifdef JO_COMPILE_WITH_TATE_SUPPORT
+    // (the vertical screen: the 2 corners turned, the rectangle between them, see jo_tate_set())
+    if (__jo_tate != JO_TATE_OFF)
+    {
+        right = left + width - 1;
+        bottom = top + height - 1;
+        __jo_tate_turn(&left, &top);
+        __jo_tate_turn(&right, &bottom);
+        if (left > right)
+            JO_SWAP(left, right);
+        if (top > bottom)
+            JO_SWAP(top, bottom);
+        __jo_vdp1_draw_color_rectangle(left, top, right, bottom, jo_int2fixed(z), &attr);
+        return;
+    }
+#endif
     __jo_vdp1_draw_color_rectangle(left, top, left + width - 1, top + height - 1, jo_int2fixed(z), &attr);
 }
+
+#ifdef JO_COMPILE_WITH_TATE_SUPPORT
+
+void                    __jo_sprite_draw_color_4p_screen(const jo_pos2D_fixed * const four_points, const jo_color color, const jo_fixed z)
+{
+    jo_sprite_draw_color_polygon(four_points, color, z);
+}
+
+#endif
 
 void                    jo_sprite_draw_color_4p_fixed(const jo_pos2D_fixed * const four_points, const jo_color color, const jo_fixed z,
                                                       const bool centered_style_coordinates)
@@ -956,15 +1006,16 @@ void                    jo_sprite_draw_color_4p_fixed(const jo_pos2D_fixed * con
     jo_pos2D_fixed      points[4];
     register int        i;
 
-    if (centered_style_coordinates)
+    if (centered_style_coordinates && jo_tate_get() == JO_TATE_OFF)
     {
         jo_sprite_draw_color_polygon(four_points, color, z);
         return;
     }
     for (JO_ZERO(i); i < 4; ++i)
     {
-        points[i].x = four_points[i].x - jo_int2fixed(__jo_screen.width_2);
-        points[i].y = four_points[i].y - jo_int2fixed(__jo_screen.height_2);
+        points[i].x = four_points[i].x - (centered_style_coordinates ? 0 : jo_int2fixed(__jo_tate_width_2()));
+        points[i].y = four_points[i].y - (centered_style_coordinates ? 0 : jo_int2fixed(__jo_tate_height_2()));
+        __jo_tate_turn(&points[i].x, &points[i].y);
     }
     jo_sprite_draw_color_polygon(points, color, z);
 }
@@ -987,8 +1038,8 @@ static void             jo_sprite_compute_position(const int sprite_id, const jo
     }
     else
     {
-        output->x = jo_int2fixed(pos->x - __jo_screen.width_2 + JO_DIV_BY_2(__jo_sprite_def[sprite_id].width));
-        output->y = jo_int2fixed(pos->y - __jo_screen.height_2 + JO_DIV_BY_2(__jo_sprite_def[sprite_id].height));
+        output->x = jo_int2fixed(pos->x - __jo_tate_width_2() + JO_DIV_BY_2(__jo_sprite_def[sprite_id].width));
+        output->y = jo_int2fixed(pos->y - __jo_tate_height_2() + JO_DIV_BY_2(__jo_sprite_def[sprite_id].height));
     }
 }
 
@@ -1033,6 +1084,23 @@ void                    jo_sprite_set_clipping_area(const unsigned int x, const 
     // Inclusive coordinates
     cmd->xc = x + width - 1;
     cmd->yc = y + height - 1;
+#ifdef JO_COMPILE_WITH_TATE_SUPPORT
+    // (the area of the screen of the game on the screen of the TV, see jo_tate_set())
+    if (__jo_tate == JO_TATE_LEFT)
+    {
+        cmd->xa = __jo_screen.width - y - height;
+        cmd->ya = x;
+        cmd->xc = __jo_screen.width - 1 - y;
+        cmd->yc = x + width - 1;
+    }
+    else if (__jo_tate == JO_TATE_RIGHT)
+    {
+        cmd->xa = y;
+        cmd->ya = __jo_screen.height - x - width;
+        cmd->xc = y + height - 1;
+        cmd->yc = __jo_screen.height - 1 - x;
+    }
+#endif
 }
 
 /*

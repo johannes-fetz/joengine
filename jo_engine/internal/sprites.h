@@ -137,6 +137,31 @@ int     __jo_sprite_replace(const jo_img * const img, const int sprite_id, const
 void    __jo_video_sprites_freed(const int sprite_id);
 #endif
 
+#ifdef JO_COMPILE_WITH_TATE_SUPPORT
+
+/** @brief Draw a sprite on 4 points of the screen of the TV, from its center (Internal usage: the 3D projected, not turned
+ *  on the vertical screen, see jo_sprite_draw_4p_fixed() and jo_tate_set())
+ *  @param sprite_id Sprite Id
+ *  @param four_points The corners
+ *  @param z Depth
+ */
+void    __jo_sprite_draw_4p_screen(const int sprite_id, const jo_pos2D_fixed * const four_points, const jo_fixed z);
+
+/** @brief Draw a polygon of a color on 4 points of the screen of the TV, from its center (Internal usage: a window, not
+ *  turned on the vertical screen, see jo_sprite_draw_color_4p_fixed())
+ *  @param four_points The corners
+ *  @param color Color
+ *  @param z Depth
+ */
+void    __jo_sprite_draw_color_4p_screen(const jo_pos2D_fixed * const four_points, const jo_color color, const jo_fixed z);
+
+#else
+
+# define __jo_sprite_draw_4p_screen(SPRITE_ID, FOUR_POINTS, Z)        jo_sprite_draw_4p_fixed(SPRITE_ID, FOUR_POINTS, Z, true)
+# define __jo_sprite_draw_color_4p_screen(FOUR_POINTS, COLOR, Z)      jo_sprite_draw_color_4p_fixed(FOUR_POINTS, COLOR, Z, true)
+
+#endif
+
 #endif /* !__JO_INTERNAL_SPRITES_H__ */
 
 /*

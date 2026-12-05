@@ -45,6 +45,7 @@
 #include "time.h"
 #include "smpc.h"
 #include "core.h"
+#include "tate.h"
 #include "math.h"
 #include "tools.h"
 #include "vdp1_command_pipeline.h"

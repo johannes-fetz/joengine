@@ -52,6 +52,7 @@
 #include "jo/sega_saturn.h"
 #include "jo/smpc.h"
 #include "jo/core.h"
+#include "jo/tate.h"
 #include "jo/tools.h"
 #include "jo/malloc.h"
 #include "jo/colors.h"
@@ -1432,7 +1433,7 @@ static void                         jo_glow_layer_draw(const short * const sx, c
             texture = __jo_glow_layer_textures[glow->shape][size];
             saved_lut = __jo_sprite_lut[texture];
             __jo_sprite_lut[texture] = (unsigned short)(((unsigned int)lut - JO_VDP1_VRAM) >> 3);
-            jo_sprite_draw_4p_fixed(texture, corners, depth[i], true);
+            __jo_sprite_draw_4p_screen(texture, corners, depth[i]);
             __jo_sprite_lut[texture] = saved_lut;
             lut += 16;
         }

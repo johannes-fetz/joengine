@@ -48,6 +48,7 @@
 #include "jo/vdp2_malloc.h"
 #include "jo/list.h"
 #include "jo/3d.h"
+#include "jo/tate.h"
 #include "internal/core.h"
 #include "internal/tools.h"
 #include "internal/vdp1_command_pipeline.h"
@@ -2363,6 +2364,61 @@ static unsigned int                 jo_vdp2_printf_row(const unsigned int c, con
     return (jo_vdp2_printf_spread(bits) * JO_VDP2_PRINTF_GLYPH_COLOR + jo_vdp2_printf_spread(around) * JO_VDP2_PRINTF_OUTLINE_COLOR);
 }
 
+/** @brief The text drawn with the outline (see jo_set_printf_outline()): the font written again by jo_tate_set() */
+static bool                         __jo_vdp2_printf_outline = false;
+
+#ifdef JO_COMPILE_WITH_TATE_SUPPORT
+
+/** @brief Pixels of a side of a character of the text */
+# define JO_VDP2_PRINTF_GLYPH_SIZE      (8)
+/** @brief Bits of a pixel of the text (16 colors) */
+# define JO_VDP2_PRINTF_PIXEL_BITS      (4)
+# define JO_VDP2_PRINTF_PIXEL_MASK      (0xF)
+
+/** @brief A pixel of a row of a character (see jo_vdp2_printf_row()) */
+static  __jo_force_inline unsigned int jo_vdp2_printf_pixel(const unsigned int row, const int x)
+{
+    return ((row >> ((JO_VDP2_PRINTF_GLYPH_SIZE - 1 - x) * JO_VDP2_PRINTF_PIXEL_BITS)) & JO_VDP2_PRINTF_PIXEL_MASK);
+}
+
+/** @brief A row of a character turned for the vertical screen (see jo_tate_set())
+ *  @param rows The rows of the character (see jo_vdp2_printf_row())
+ *  @param y Row of the character turned
+ */
+static unsigned int                 jo_vdp2_tate_glyph_row(const unsigned int * const rows, const int y)
+{
+    unsigned int                    out;
+    register int                    x;
+
+    JO_ZERO(out);
+    for (JO_ZERO(x); x < JO_VDP2_PRINTF_GLYPH_SIZE; ++x)
+    {
+        out <<= JO_VDP2_PRINTF_PIXEL_BITS;
+        // (turned to the left: the pixel (x, y) shows the pixel (y, 7 - x) of the character; to the right: (7 - y, x))
+        if (__jo_tate == JO_TATE_LEFT)
+            out |= jo_vdp2_printf_pixel(rows[JO_VDP2_PRINTF_GLYPH_SIZE - 1 - x], y);
+        else
+            out |= jo_vdp2_printf_pixel(rows[x], JO_VDP2_PRINTF_GLYPH_SIZE - 1 - y);
+    }
+    return (out);
+}
+
+/** @brief The cell of the map of the text for a column and a line of the text as the player sees it (see jo_tate_set())
+ *  @param x Column (the text continues on the next line after the 64 columns of the map)
+ *  @param y Line
+ */
+static unsigned int                 jo_vdp2_tate_text_offset(const int x, const int y)
+{
+    const int                       column = x & 63;
+    const int                       line = (y + (x >> 6)) & 63;
+
+    if (__jo_tate == JO_TATE_LEFT)
+        return (JO_MULT_BY_64(column) + ((JO_DIV_BY_8(__jo_screen.background_width) - 1 - line) & 63));
+    return (JO_MULT_BY_64((JO_DIV_BY_8(__jo_screen.background_height) - 1 - column) & 63) + line);
+}
+
+#endif
+
 /** @brief Write the characters of the printf font in VRAM
  *  @param outline With the outline (see jo_set_printf_outline())
  *  @remarks A row of a character per write (2.4 ms at the start of each program, 4.8 ms with the outline)
@@ -2372,12 +2428,28 @@ static void                         jo_vdp2_write_printf_font(const bool outline
     volatile unsigned int           *cell;
     register unsigned int           c;
     register int                    y;
+#ifdef JO_COMPILE_WITH_TATE_SUPPORT
+    unsigned int                    rows[JO_VDP2_PRINTF_GLYPH_SIZE];
+#endif
 
+    __jo_vdp2_printf_outline = outline;
     // Characters: 256 cells of 8x8 pixels at 4 bits per pixel (2 pixels per byte, left pixel in the high nibble)
     cell = (volatile unsigned int *)(JO_VDP2_VRAM + JO_VDP2_PRINTF_CELL_OFFSET);
     for (JO_ZERO(c); c < 256; ++c)
+    {
+#ifdef JO_COMPILE_WITH_TATE_SUPPORT
+        if (__jo_tate != JO_TATE_OFF)
+        {
+            for (JO_ZERO(y); y < JO_VDP2_PRINTF_GLYPH_SIZE; ++y)
+                rows[y] = jo_vdp2_printf_row(c, y, outline);
+            for (JO_ZERO(y); y < JO_VDP2_PRINTF_GLYPH_SIZE; ++y)
+                *cell++ = jo_vdp2_tate_glyph_row(rows, y);
+            continue;
+        }
+#endif
         for (JO_ZERO(y); y < 8; ++y)
             *cell++ = jo_vdp2_printf_row(c, y, outline);
+    }
 }
 
 void                                jo_set_printf_outline(const bool enabled, const jo_color color)
@@ -2459,6 +2531,24 @@ static  __jo_force_inline void      jo_vdp2_text_ring(void)
         __jo_vdp2_frame_cells = (jo_vdp2_frame_cell *)jo_malloc(JO_VDP2_FRAME_CELLS * sizeof(*__jo_vdp2_frame_cells));
 }
 
+/** @brief The cell of the map of a character of a text
+ *  @param x Column of the text
+ *  @param y Line of the text
+ *  @param offset Cell of the text (its first character)
+ *  @param i Character
+ */
+static  __jo_force_inline unsigned int jo_vdp2_text_cell(const int x, const int y, const unsigned int offset, const unsigned int i)
+{
+#ifdef JO_COMPILE_WITH_TATE_SUPPORT
+    if (__jo_tate != JO_TATE_OFF)
+        return (jo_vdp2_tate_text_offset(x + (int)i, y));
+#else
+    JO_UNUSED_ARG(x);
+    JO_UNUSED_ARG(y);
+#endif
+    return (offset + i);
+}
+
 /** @brief Print a string on NBG0 (Internal usage)
  *  @param x Horizontal position (cells)
  *  @param y Vertical position (cells)
@@ -2485,14 +2575,15 @@ void                                __jo_vdp2_print(const int x, const int y, co
     if (!jo_vdp2_text_room(length, sr))
     {
         for (JO_ZERO(i); i < length; ++i)
-            JO_VDP2_PRINTF_MAP[offset + i] = __jo_vdp2_printf_palette | (JO_VDP2_PRINTF_CHARACTER_BASE + (unsigned char)str[i]);
+            JO_VDP2_PRINTF_MAP[jo_vdp2_text_cell(x, y, offset, i)] =
+                __jo_vdp2_printf_palette | (JO_VDP2_PRINTF_CHARACTER_BASE + (unsigned char)str[i]);
         __jo_core_restore_interrupts(sr);
         return;
     }
     for (JO_ZERO(i); i < length; ++i)
     {
         cell = &__jo_vdp2_frame_cells[(__jo_vdp2_cells_head + i) & (JO_VDP2_FRAME_CELLS - 1)];
-        cell->packed = ((offset + i) << 16) |
+        cell->packed = (jo_vdp2_text_cell(x, y, offset, i) << 16) |
             (__jo_vdp2_printf_palette | (JO_VDP2_PRINTF_CHARACTER_BASE + (unsigned char)str[i]));
     }
     __jo_vdp2_cells_head += length;
@@ -2521,6 +2612,28 @@ void                                __jo_vdp2_clear_text(const int x, const int 
     offset = JO_MULT_BY_64(y & 63) + (x & 63);
     length = (unsigned int)JO_CLAMP(count, 0, (int)(JO_VDP2_PRINTF_MAP_CELLS - offset));
     value = __jo_vdp2_printf_palette | (JO_VDP2_PRINTF_CHARACTER_BASE + ' ');
+#ifdef JO_COMPILE_WITH_TATE_SUPPORT
+    // (the cells of a line of the vertical screen are a column of the map: one by one, as many as the screen shows)
+    if (__jo_tate != JO_TATE_OFF)
+    {
+        length = (unsigned int)JO_CLAMP(count, 0, JO_DIV_BY_8(__jo_screen.background_height) - x);
+        jo_vdp2_text_ring();
+        sr = __jo_core_disable_interrupts();
+        if (!jo_vdp2_text_room(length, sr))
+        {
+            for (JO_ZERO(i); i < length; ++i)
+                JO_VDP2_PRINTF_MAP[jo_vdp2_tate_text_offset(x + (int)i, y)] = value;
+            __jo_core_restore_interrupts(sr);
+            return;
+        }
+        for (JO_ZERO(i); i < length; ++i)
+            __jo_vdp2_frame_cells[__jo_vdp2_cells_head++ & (JO_VDP2_FRAME_CELLS - 1)].packed =
+                (jo_vdp2_tate_text_offset(x + (int)i, y) << 16) | value;
+        __jo_vdp2_frame_text = true;
+        __jo_core_restore_interrupts(sr);
+        return;
+    }
+#endif
     jo_vdp2_text_ring();
     sr = __jo_core_disable_interrupts();
     if (!jo_vdp2_text_room(2, sr))
@@ -2539,6 +2652,36 @@ void                                __jo_vdp2_clear_text(const int x, const int 
 }
 
 #endif // JO_COMPILE_WITH_PRINTF_SUPPORT
+
+#ifdef JO_COMPILE_WITH_TATE_SUPPORT
+
+jo_tate_mode                        __jo_tate = JO_TATE_OFF;
+
+void                                jo_tate_set(const jo_tate_mode mode)
+{
+#ifdef JO_COMPILE_WITH_PRINTF_SUPPORT
+    unsigned int                    sr;
+    register unsigned int           c;
+#endif
+
+    if (mode == __jo_tate)
+        return;
+    __jo_tate = mode;
+#ifdef JO_COMPILE_WITH_PRINTF_SUPPORT
+    if (__jo_vdp2_framebuffer_on)
+        return;
+    jo_vdp2_write_printf_font(__jo_vdp2_printf_outline);
+    // (the text waiting for its image written first: then the whole map cleared)
+    sr = __jo_core_disable_interrupts();
+    if (__jo_vdp2_frame_cells != JO_NULL)
+        jo_vdp2_apply_text(__jo_vdp2_cells_head);
+    for (JO_ZERO(c); c < JO_VDP2_PRINTF_MAP_CELLS; ++c)
+        JO_VDP2_PRINTF_MAP[c] = __jo_vdp2_printf_palette | (JO_VDP2_PRINTF_CHARACTER_BASE + ' ');
+    __jo_core_restore_interrupts(sr);
+#endif
+}
+
+#endif
 
 
 void                                jo_set_default_background_color(const jo_color background_color)
