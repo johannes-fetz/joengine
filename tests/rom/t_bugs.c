@@ -781,7 +781,10 @@ static void                     t_round6_e_light(void)
     jo_color                    colors[8];
     jo_3d_mesh                  *mesh;
     jo_pos3D_fixed              p;
+    jo_pos3D_fixed              sample;
     unsigned short              base;
+    int                         positive[3];
+    int                         negative[3];
     int                         light;
     int                         k;
 
@@ -814,6 +817,17 @@ static void                     t_round6_e_light(void)
     jo_3d_point_lights_update();
     jo_dma_wait();
     JT_TRUE((((volatile jo_color *)(JO_VDP1_VRAM + JO_MULT_BY_8(base)))[0] & 31) > 8);
+    sample.x = p.x + jo_int2fixed(20);
+    sample.y = p.y + jo_int2fixed(7);
+    sample.z = p.z + jo_int2fixed(3);
+    jo_3d_point_lights_sample(&sample, &positive[0], &positive[1], &positive[2]);
+    sample.x = p.x - jo_int2fixed(20);
+    sample.y = p.y - jo_int2fixed(7);
+    sample.z = p.z - jo_int2fixed(3);
+    jo_3d_point_lights_sample(&sample, &negative[0], &negative[1], &negative[2]);
+    JT_TRUE(positive[0] > 0);
+    for (k = 0; k < 3; ++k)
+        JT_EQ(positive[k], negative[k]);
     jo_3d_point_lights_clear();
     jo_3d_free_mesh(mesh);
     jo_3d_free_gouraud_tables(base, 1);

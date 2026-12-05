@@ -683,8 +683,9 @@ static int                          jo_point_light_gain(const jo_point_light * c
     // (radius^2 x 4096 overflows from a radius of 1024: the 2 terms shifted together, the same ratio)
     rr = (unsigned int)(l->radius * l->radius);
     dd = (unsigned int)(dist * dist);
+    // Keep the divisor in the positive range of the SH-2 division unit.
     shift = rr > 0xFFFFF || dd > 0x7FFFFFFF - rr ? 10 : 0;
-    q = (int)(((rr >> shift) << 12) / JO_MAX(1u, (rr >> shift) + (dd >> shift)));
+    q = (int)jo_uint_div((rr >> shift) << 12, JO_MAX(1u, (rr >> shift) + (dd >> shift)));
     // (a positive strength: logical shifts, the same result; an arithmetic shift by more than 2 bits is a call of the library
     // of the compiler, 3 calls for each corner)
     if (l->strength >= 0)
@@ -943,11 +944,11 @@ void                                jo_3d_point_lights_sample(const jo_pos3D_fix
             length = (int)jo_sqrt((unsigned int)(dx * dx + dy * dy + dz * dz));
             if (length <= 0)
                 length = 1;
-            n[0] = dx * 256 / length;
-            n[1] = dy * 256 / length;
-            n[2] = dz * 256 / length;
+            n[0] = jo_int_div(dx * 256, length);
+            n[1] = jo_int_div(dy * 256, length);
+            n[2] = jo_int_div(dz * 256, length);
             __jo_point_light_rays = 1;
-            gain = (jo_point_light_gain(l, position, n, JO_NULL) * 180) >> 8;
+            gain = jo_shift_right8(jo_point_light_gain(l, position, n, JO_NULL) * 180);
             __jo_point_light_rays = JO_POINT_LIGHT_SOFT_RAYS;
             // (in the entry not used last)
             e[0].recent = (unsigned char)(1 - e[0].recent);

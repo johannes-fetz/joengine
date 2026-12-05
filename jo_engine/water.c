@@ -2331,6 +2331,33 @@ static jo_color             vertex_color(const jo_water * const w, const int x, 
     return ((jo_color)(0x8000 | (b << 10) | (g << 5) | r));
 }
 
+/** @brief Light of the vertex (i, j) of a level: its foam, its depth, its color
+ *  @param foam Its foam (see foam_of(), 0: none)
+ *  @param depth Its depth (255: deep)
+ *  @param inv_2cells 1 / (2 cells) (computed once per level by level_light(): a division by a variable is a call on the SH-2)
+ */
+static  __jo_force_inline void  light_vertex(const jo_water * const w, level_data * const g, const int k, const int i, const int j,
+                                             const int foam, const int depth, const jo_fixed inv_2cells)
+{
+    int                     vertices;
+    int                     n;
+    jo_fixed                sx;
+    jo_fixed                sz;
+
+    vertices = g->cells + 1;
+    n = j * vertices + i;
+    // (the surf: the foam of the vertex, see vertex_color(); the texture only for the foam of a boat)
+    g->foam[n] = (unsigned char)foam;
+    g->depth[n] = (unsigned char)depth;
+    // Slopes: height differences over 2 cells (1 on the edge), by a product (a division is a call on the SH-2)
+    sx = g->heights[j * vertices + JO_MIN(i + 1, g->cells)] - g->heights[j * vertices + JO_MAX(i - 1, 0)];
+    sz = g->heights[JO_MIN(j + 1, g->cells) * vertices + i] - g->heights[JO_MAX(j - 1, 0) * vertices + i];
+    g->colors[n] = vertex_color(w, g->origin_x + i * g->cell, g->heights[n], g->origin_z + j * g->cell,
+                                jo_fixed_mult(sx, inv_2cells), jo_fixed_mult(sz, inv_2cells),
+                                w->config.caustics > 0 ? g->caustics_x[i] + g->caustics_z[j] + g->caustics_xz[i + j] : 0, foam,
+                                depth, k < REFLECTION_LEVELS);
+}
+
 /** @brief Light of the vertices of rows of a level (on either CPU: it only writes the colors of these rows)
  *  @param k The level (its caustics prepared)
  *  @param first First row
@@ -2343,16 +2370,13 @@ static void                 level_light(const int k, const int first, const int 
     int                     vertices;
     int                     i;
     int                     j;
-    int                     n;
     int                     inside;
-    bool                    caustics;
     bool                    hole_row;
     bool                    foamy;
     foam_cell               *grid;
     bool                    shallow;
+    bool                    skipped;
     jo_fixed                inv_2cells;
-    jo_fixed                sx;
-    jo_fixed                sz;
     int                     x;
     int                     z;
     int                     foam;
@@ -2362,61 +2386,55 @@ static void                 level_light(const int k, const int first, const int 
     g = (level_data *)&w->levels[k];
     vertices = g->cells + 1;
     inv_2cells = JO_FIXED_1 / (2 * g->cell);
-    caustics = w->config.caustics > 0;
     foamy = w->foam_live && k < FOAM_LEVELS;
     grid = w->foam_grid;
     JO_ZERO(foam);
-    depth = 255;
     // (the vertices deep in the hole: not used)
     inside = HOLE_MARGIN - 1;
     for (j = first; j < last; ++j)
     {
+        hole_row = g->hole_i >= 0 && j > g->hole_j + inside && j < g->hole_j + g->hole_cells - inside;
+        z = g->origin_z + j * g->cell;
         // (the levels updated at each frame: half of their rows, the other half at the next frame; the light changes
         // slowly, the heights move at each frame. The foam of the other rows at each frame: a quad that takes the foam
-        // texture from its vertices blinked, the foam of one of its rows a frame old)
-        if (g->period == 1 && w->updates > 1 && ((j ^ w->updates) & 1))
+        // texture from its vertices blinked, the foam of one of its rows a frame old. The vertices of the band blended
+        // with the next level (BLEND_ROWS from the edge, see blend_edge()) at each frame: blend_edge() mixes the color of
+        // the vertex with the color of the next level in place, a vertex not lit again was mixed twice: its color went
+        // back and forth from a frame to the next one, patches of light blinked on the sea, even in a pause)
+        skipped = g->period == 1 && w->updates > 1 && ((j ^ w->updates) & 1) && j >= BLEND_ROWS && j <= g->cells - BLEND_ROWS;
+        // (the depth only in the rows with shallow water)
+        shallow = w->depth_map != JO_NULL && g->span_first[j] < g->span_end[j] &&
+                  shallow_row(w, z, g->origin_x + g->span_first[j] * g->cell, g->origin_x + (g->span_end[j] - 1) * g->cell);
+        if (skipped)
         {
-            if (foamy)
+            for (i = g->span_first[j]; i < g->span_end[j]; ++i)
             {
-                hole_row = g->hole_i >= 0 && j > g->hole_j + inside && j < g->hole_j + g->hole_cells - inside;
-                z = g->origin_z + j * g->cell;
-                for (i = g->span_first[j]; i < g->span_end[j]; ++i)
-                {
-                    if (hole_row && i > g->hole_i + inside && i < g->hole_i + g->hole_cells - inside)
-                        continue;
-                    x = g->origin_x + i * g->cell;
-                    g->foam[j * vertices + i] = (unsigned char)foam_of(foam_cell_at(grid, x, z), w->frame, foam_region(x, z));
-                }
+                if (hole_row && i > g->hole_i + inside && i < g->hole_i + g->hole_cells - inside)
+                    continue;
+                x = g->origin_x + i * g->cell;
+                if (foamy)
+                    foam = foam_of(foam_cell_at(grid, x, z), w->frame, foam_region(x, z));
+                if (i < BLEND_ROWS || i > g->cells - BLEND_ROWS)
+                    light_vertex(w, g, k, i, j, foam, shallow ? depth_at(w, x, z) : 255, inv_2cells);
+                else if (foamy)
+                    g->foam[j * vertices + i] = (unsigned char)foam;
+                else
+                    i = JO_MAX(i, g->cells - BLEND_ROWS);
             }
             continue;
         }
-        // (the depth only in the rows with shallow water)
-        shallow = w->depth_map != JO_NULL && g->span_first[j] < g->span_end[j] &&
-                  shallow_row(w, g->origin_z + j * g->cell, g->origin_x + g->span_first[j] * g->cell,
-                              g->origin_x + (g->span_end[j] - 1) * g->cell);
         depth = 255;
-        hole_row = g->hole_i >= 0 && j > g->hole_j + inside && j < g->hole_j + g->hole_cells - inside;
         // (only the vertices in the field of view)
         for (i = g->span_first[j]; i < g->span_end[j]; ++i)
         {
             if (hole_row && i > g->hole_i + inside && i < g->hole_i + g->hole_cells - inside)
                 continue;
-            n = j * vertices + i;
             x = g->origin_x + i * g->cell;
-            z = g->origin_z + j * g->cell;
             if (foamy)
                 foam = foam_of(foam_cell_at(grid, x, z), w->frame, foam_region(x, z));
             if (shallow)
                 depth = depth_at(w, x, z);
-            // (the surf: the foam of the vertex, see vertex_color(); the texture only for the foam of a boat)
-            g->foam[n] = (unsigned char)foam;
-            g->depth[n] = (unsigned char)depth;
-            // Slopes: height differences over 2 cells (1 on the edge), by a product (a division is a call on the SH-2)
-            sx = g->heights[j * vertices + JO_MIN(i + 1, g->cells)] - g->heights[j * vertices + JO_MAX(i - 1, 0)];
-            sz = g->heights[JO_MIN(j + 1, g->cells) * vertices + i] - g->heights[JO_MAX(j - 1, 0) * vertices + i];
-            g->colors[n] = vertex_color(w, x, g->heights[n], z, jo_fixed_mult(sx, inv_2cells), jo_fixed_mult(sz, inv_2cells),
-                                        caustics ? g->caustics_x[i] + g->caustics_z[j] + g->caustics_xz[i + j] : 0, foam, depth,
-                                        k < REFLECTION_LEVELS);
+            light_vertex(w, g, k, i, j, foam, depth, inv_2cells);
         }
     }
 }
@@ -2550,7 +2568,10 @@ static void                 level_tables(jo_water * const w, const int k)
             a->color = w->bottom_luts[d];
             a->gouraud_table = (unsigned short)(g->gouraud[g->set] + q);
         }
-        else if (a->texture_id != w->plain.texture_id)
+        // (a quad with a texture before: its texture, its color lookup table back to the plain quad. The sprite of a tile
+        // can have the id of the plain quad (0): its color too, a quad over the bottom kept its texture in a set of
+        // attributes and not in the other one, it blinked on the sea every other frame, even in a pause)
+        else if (a->texture_id != w->plain.texture_id || a->color != w->plain.color)
         {
             *a = w->plain;
             a->gouraud_table = (unsigned short)(g->gouraud[g->set] + q);

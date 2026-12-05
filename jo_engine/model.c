@@ -52,6 +52,7 @@
 #include "jo/model.h"
 #include "internal/3d.h"
 #include "internal/model.h"
+#include "internal/tools.h"
 
 /** @brief Size of the header of a JOM file */
 # define JO_3D_MODEL_HEADER_SIZE                (24)
@@ -1260,15 +1261,25 @@ void                                        jo_3d_model_get_pose(const jo_3d_mod
         // (the divisions by the division unit of the CPU, see jo_int_div(): several poses per character and per frame. The
         // duration unsigned: 65535 keys of 65535 ticks overflow an int; from 2^31, any time is under it)
         total = (unsigned int)a->key_count * a->key_ticks;
-        if (total <= 0x7FFFFFFFu)
+        if ((unsigned int)time >= total)
             time -= jo_int_div(time, (int)total) * (int)total;
         key = jo_3d_model_key_of(time, a->key_ticks, &frac);
         next = key + 1 < a->key_count ? key + 1 : 0;
     }
     else if ((unsigned int)time >= (unsigned int)(a->key_count - 1) * a->key_ticks)
     {
-        key = next = a->key_count - 1;
-        frac = 0;
+        k0 = model->animation_data + a->offset + (a->key_count - 1) * key_size;
+        pose->root.x = ((const jo_fixed *)k0)[0];
+        pose->root.y = ((const jo_fixed *)k0)[1];
+        pose->root.z = ((const jo_fixed *)k0)[2];
+        a0 = (const jo_angle *)(k0 + 12);
+        for (JO_ZERO(b); b < model->bone_count; ++b, a0 += 3)
+        {
+            pose->angles[b][0] = a0[0];
+            pose->angles[b][1] = a0[1];
+            pose->angles[b][2] = a0[2];
+        }
+        return;
     }
     else
     {
@@ -1284,9 +1295,12 @@ void                                        jo_3d_model_get_pose(const jo_3d_mod
     a0 = (const jo_angle *)(k0 + 12);
     a1 = (const jo_angle *)(k1 + 12);
     for (JO_ZERO(b); b < model->bone_count; ++b, a0 += 3, a1 += 3)
+    {
+#pragma GCC unroll 3
         for (JO_ZERO(j); j < 3; ++j)
             // The shortest way (the difference of 2 angles is an angle; x frac (0 to 255): under 2^23)
             pose->angles[b][j] = (jo_angle)(a0[j] + jo_shift_right8_small(((jo_angle)(a1[j] - a0[j])) * frac));
+    }
 }
 
 void                                        jo_3d_pose_blend(const jo_3d_model * const model, jo_3d_pose * const pose,
@@ -1300,8 +1314,11 @@ void                                        jo_3d_pose_blend(const jo_3d_model *
     pose->root.y += jo_shift_right8(other->root.y - pose->root.y) * weight;
     pose->root.z += jo_shift_right8(other->root.z - pose->root.z) * weight;
     for (JO_ZERO(b); b < model->bone_count; ++b)
+    {
+#pragma GCC unroll 3
         for (JO_ZERO(j); j < 3; ++j)
             pose->angles[b][j] = (jo_angle)(pose->angles[b][j] + jo_shift_right8(((jo_angle)(other->angles[b][j] - pose->angles[b][j])) * weight));
+    }
 }
 
 /** @brief A matrix: 4 rows of 3 (see jo_3d_get_matrix()) */
@@ -1720,6 +1737,26 @@ int                                         jo_3d_model_morph_duration(const jo_
     return ((m->flags & JO_3D_MORPH_LOOP ? m->frame_count : m->frame_count - 1) * m->frame_ticks);
 }
 
+/* A weighted sum in Q8, using two 16-bit products. */
+static __jo_force_inline int                jo_3d_morph_lerp(const short **first, const short **second, const short weights[2])
+{
+    const short                             *p = *first;
+    const short                             *q = *second;
+    const short                             *coefficients = weights;
+    int                                     value;
+
+    __asm__ ("clrmac\n\t"
+             "mac.w @%1+, @%3+\n\t"
+             "mac.w @%2+, @%3+\n\t"
+             "sts macl, %0"
+             : "=r" (value), "+&r" (p), "+&r" (q), "+&r" (coefficients)
+             : "m" (*(const short (*)[2])weights)
+             : "mach", "macl", "memory");
+    *first = p;
+    *second = q;
+    return (value);
+}
+
 /** @brief The points (and the normals) of a time of a vertex animation in polygon data of the model
  *  @param model Model
  *  @param morph Index of the vertex animation
@@ -1752,7 +1789,7 @@ static bool                                 jo_3d_model_morph_frame(const jo_3d_
     if (m->flags & JO_3D_MORPH_LOOP)
     {
         total = (unsigned int)m->frame_count * m->frame_ticks;
-        if (total <= 0x7FFFFFFFu)
+        if ((unsigned int)time >= total)
             time -= jo_int_div(time, (int)total) * (int)total;
         frame = jo_3d_model_key_of(time, m->frame_ticks, &frac);
         next = frame + 1 < m->frame_count ? frame + 1 : 0;
@@ -1772,11 +1809,23 @@ static bool                                 jo_3d_model_morph_frame(const jo_3d_
     out = (jo_fixed *)d->points;
     // A value: a + (b - a) x frac / 256 (x 256: under 2^23), then x 2^shift: x 2^(shift - 8), or x 2^shift then / 256 (a
     // shift of 8 and multiplications: the shifts by a variable count are routines of the library of the compiler on the SH-2)
-    scale = model->morph_shift >= 8 ? 1 << (model->morph_shift - 8) : 1 << model->morph_shift;
-    for (JO_ZERO(k); k < d->point_count * 3; ++k)
+    const short                             weights[2] = {(short)(256 - frac), (short)frac};
+    const short                             *first = f0;
+    const short                             *second = f1;
+    if (model->morph_shift >= 8)
     {
-        v = (f0[k] * 256 + (f1[k] - f0[k]) * frac) * scale;
-        out[k] = model->morph_shift >= 8 ? v : jo_shift_right8(v);
+        scale = (int)__jo_bits[model->morph_shift - 8];
+        for (JO_ZERO(k); k < d->point_count * 3; ++k)
+            out[k] = jo_3d_morph_lerp(&first, &second, weights) * scale;
+    }
+    else
+    {
+        scale = (int)__jo_bits[model->morph_shift];
+        for (JO_ZERO(k); k < d->point_count * 3; ++k)
+        {
+            v = jo_3d_morph_lerp(&first, &second, weights) * scale;
+            out[k] = jo_shift_right8(v);
+        }
     }
     // The normals of the polygons: the ones of the nearest frame (the polygons of the model when none is lit)
     if (model->morph_normals && d->polygons != model->mesh->data.polygons)

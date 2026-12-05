@@ -187,10 +187,13 @@ static int                          __jo_shake_frames = 0;
 static int                          __jo_shake_age = 0;
 static jo_pos3D_fixed               __jo_shake_offset;
 
-static int                          __jo_effect_random(const int range)
+static __jo_force_inline int        __jo_effect_random(const int range)
 {
-    __jo_effect_seed = __jo_effect_seed * 1103515245 + 12345;
-    return ((int)((__jo_effect_seed >> 16) & 0x7fff) % range);
+    const int value = jo_random_seeded(&__jo_effect_seed) & 0x7fff;
+
+    if (range == 2)
+        return (value & 1);
+    return (value - jo_int_div(value, range) * range);
 }
 
 void                                jo_effect_add(const jo_effect_def * const def, const jo_pos3D_fixed * const position, const int delay)
@@ -370,7 +373,7 @@ void                                jo_effects_update(void)
         }
         else
         {
-            a = __jo_shake_amount * (__jo_shake_frames - __jo_shake_age) * 2 / __jo_shake_frames + 1;
+            a = jo_int_div(__jo_shake_amount * (__jo_shake_frames - __jo_shake_age) * 2, __jo_shake_frames) + 1;
             __jo_shake_offset.x = jo_int2fixed(__jo_effect_random(a) - a / 2);
             __jo_shake_offset.y = jo_int2fixed(__jo_effect_random(a) - a / 2);
             __jo_shake_offset.z = jo_int2fixed(__jo_effect_random(a) - a / 2);
@@ -398,7 +401,8 @@ int                                 jo_effects_draw(void)
         // (a life of 0: nothing to draw, it divided by 0)
         if (def == JO_NULL || e->age < 0 || def->life == 0 || def->frame_count == 0)
             continue;
-        frame = e->age * def->frame_count / def->life;
+        // A single-frame effect always uses its first sprite.
+        frame = def->frame_count == 1 ? 0 : jo_int_div(e->age * def->frame_count, def->life);
         // (the sprites of the definition: not after the last one)
         if (frame >= JO_MIN(def->frame_count, JO_EFFECT_MAX_FRAMES))
             frame = JO_MIN(def->frame_count, JO_EFFECT_MAX_FRAMES) - 1;
