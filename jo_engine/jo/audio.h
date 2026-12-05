@@ -454,6 +454,91 @@ void            jo_audio_stream_close(void);
 
 #endif
 
+#ifdef JO_COMPILE_WITH_AUDIO_TRACKER_SUPPORT
+
+/*
+** Songs of the trackers (JO_COMPILE_WITH_AUDIO_TRACKER_MODULE = 1): MOD and XM (up to 28 channels) converted to .JOT
+** by Compiler/COMMON/jo_tracker.py (python3 jo_tracker.py song.xm cd/SONG.JOT). The 68000 plays them: no time of the
+** SH-2, the tempo doesn't depend on the frame rate
+*/
+
+/** @brief A song loaded in the sound RAM (jo_audio_load_song()) */
+typedef struct
+{
+    unsigned int    sound_ram;  // Offset of the song in the sound RAM (0: not loaded)
+    unsigned char   channels;   // Channels of the song
+}                   jo_song;
+
+#ifdef JO_COMPILE_WITH_FS_SUPPORT
+/** @brief Load a song (.JOT) of the CD in the sound RAM
+ *  @param filename Filename (upper case and shorter than 8 characters, e.g. "SONG.JOT")
+ *  @param song The song loaded
+ *  @remarks The song stays in the sound RAM like a resident sound (jo_audio_make_resident()), until jo_audio_free_resident()
+ *  @return true if succeed, false if the file is not a song or the sound RAM has no room
+ */
+bool            jo_audio_load_song(const char * const filename, jo_song * const song);
+#endif
+
+/** @brief Load a song (.JOT) of the memory in the sound RAM
+ *  @param data The content of the .JOT file
+ *  @param size Its size (bytes)
+ *  @param song The song loaded
+ *  @remarks The data can be freed after (copied in the sound RAM, kept there until jo_audio_free_resident())
+ *  @return true if succeed, false if the data is not a song or the sound RAM has no room
+ */
+bool            jo_audio_load_song_from_memory(const void * const data, const unsigned int size, jo_song * const song);
+
+/** @brief Play a song loaded by jo_audio_load_song() (the song played before stops)
+ *  @param song Song
+ *  @param loop The song starts again at its end (at its restart position)
+ *  @remarks The song takes the last channels of the sounds, one for 2 channels of the song (a song of 8 channels: the
+ *  channels JO_SOUND_MAX_CHANNEL - 4 to JO_SOUND_MAX_CHANNEL - 1), until jo_audio_stop_song() or its end: the sounds
+ *  played there stop, jo_audio_play_sound() uses the channels before
+ *  @return true if the song plays, false if the song is not loaded
+ */
+bool            jo_audio_play_song(const jo_song * const song, const bool loop);
+
+/** @brief Stop the song (jo_audio_play_song()): its channels are free for the sounds again */
+void            jo_audio_stop_song(void);
+
+/** @brief Pause the song (jo_audio_play_song()): its notes are cut, the next notes play at the resume */
+void            jo_audio_pause_song(void);
+
+/** @brief Resume the song paused by jo_audio_pause_song() */
+void            jo_audio_resume_song(void);
+
+/** @brief Check if the song is playing (jo_audio_play_song())
+ *  @return true if the song is playing or paused, false when it is over (no loop) or stopped
+ */
+bool            jo_audio_is_song_playing(void);
+
+/** @brief Check if the song is paused (jo_audio_pause_song())
+ *  @return true if the song is paused
+ */
+bool            jo_audio_is_song_paused(void);
+
+/** @brief Set the volume of the songs (kept for the next songs)
+ *  @param volume Volume (JO_MIN_AUDIO_VOLUME to JO_MAX_AUDIO_VOLUME)
+ */
+void            jo_audio_set_song_volume(const unsigned char volume);
+
+/** @brief The position in the order list of the song played (to synchronize the game with the music)
+ *  @return Position (0 to the order count - 1)
+ */
+unsigned int    jo_audio_get_song_order(void);
+
+/** @brief The row played in the pattern of the song
+ *  @return Row (0 to the row count of the pattern - 1)
+ */
+unsigned int    jo_audio_get_song_row(void);
+
+/** @brief Count the times the song started again at its end (jo_audio_play_song() with loop)
+ *  @return Count since jo_audio_play_song()
+ */
+unsigned int    jo_audio_get_song_loops(void);
+
+#endif
+
 /** @brief Keep a sound in the sound RAM (512 KB) and free its copy in the work RAM (the jo_malloc() memory)
  *  @param sound Sound loaded (jo_audio_load_pcm(), jo_audio_load_wav())
  *  @remarks The resident sounds fill the sound RAM from its end; the other sounds are copied before them when they play.

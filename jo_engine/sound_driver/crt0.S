@@ -1,8 +1,10 @@
 /*
 ** The vectors of the 68000 and the start of the sound driver (see driver.c)
 */
+#include "protocol.h"
+
     .section .vectors, "a"
-    .long   0x00002800              /* Initial stack pointer: the top of the variables (JO_DRIVER_AREA_END) */
+    .long   JO_DRIVER_AREA_END      /* Initial stack pointer: the top of the variables */
     .long   _start                  /* Initial program counter */
     .rept   62
     .long   _trap                   /* The other exceptions: stop there */

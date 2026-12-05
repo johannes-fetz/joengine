@@ -9,6 +9,8 @@
 **   Returns the next code
 ** The table (JO_DRIVER_IMA_TABLE): a long per step index and code: the difference (bits 31-16), the next step index x 64
 */
+#include "protocol.h"
+
     .text
     .globl  ima_pairs
 
@@ -37,7 +39,7 @@ ima_pairs:
     move.l  64(%sp),%a4
     move.w  (%a3),%d0
     move.w  2(%a3),%d1
-    lea     0x1000,%a2
+    lea     JO_DRIVER_IMA_TABLE,%a2
     moveq   #0,%d5
     tst.l   60(%sp)
     beq.s   .Lhigh

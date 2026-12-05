@@ -12,8 +12,11 @@ import machine68k as m
 HDR = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'jo_engine', 'audio_driver_68k.h')
 CYCLES_PER_SAMPLE = 256        # 11.2896 MHz / 44.1 kHz
 
-QUEUE, HEAD, TAIL, STATE, TICKS = 0x0C00, 0x0B02, 0x0B04, 0x0B00, 0x0B06
-JOB_HEAD, JOB_TAIL, JOBS = 0x0B08, 0x0B0A, 0x0B10
+# The driver of JO_COMPILE_WITH_AUDIO_TRACKER_MODULE (--tracker): the second array of the header, its own layout
+TRACKER = '--tracker' in sys.argv
+MAILBOX, JOBS, QUEUE, CODE_END = (0x3000, 0x3020, 0x3400, 0x3000) if TRACKER else (0x0B00, 0x0B10, 0x0C00, 0x0B00)
+STATE, HEAD, TAIL, TICKS = MAILBOX, MAILBOX + 0x02, MAILBOX + 0x04, MAILBOX + 0x06
+JOB_HEAD, JOB_TAIL = MAILBOX + 0x08, MAILBOX + 0x0A
 JOB_STEREO, JOB_CHUNK, JOB_BLOCK_START = 1, 2, 4
 
 IMA_STEPS = [7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97,
@@ -110,6 +113,8 @@ class Scsp:
 
 def load_driver():
     text = open(HDR).read()
+    if TRACKER:
+        text = text[text.index('}') + 1:]
     body = text[text.index('{') + 1:text.index('}')]
     return bytes(int(v, 16) for v in re.findall(r'0x([0-9A-F]{2})', body))
 
@@ -123,7 +128,7 @@ class Machine:
             self.mem.set_special_range_read_func(0x100000, width, self.rd(width))
             self.mem.set_special_range_write_func(0x100000, width, self.wr(width))
         drv = load_driver()
-        assert len(drv) <= 0x0B00
+        assert len(drv) <= CODE_END
         for k, b in enumerate(drv):
             self.mem.w8(k, b)
         self.m.cpu.pulse_reset()

@@ -32,7 +32,8 @@
 ** music, the streams), a few samples at a time between them.
 **
 ** Built by sound_driver/build.sh (m68k-linux-gnu-gcc): the engine includes the binary (audio_driver_68k.h), a
-** game doesn't need a 68000 compiler.
+** game doesn't need a 68000 compiler. Built twice: with the sequencer of the songs (JO_DRIVER_TRACKER, tracker.c)
+** and without it.
 */
 
 #include "protocol.h"
@@ -92,6 +93,10 @@ static void                         glide_stop(const unsigned int slot)
 {
     glide_active &= ~(1U << slot);
 }
+
+#ifdef JO_DRIVER_TRACKER
+# include "tracker.c"
+#endif
 
 /** @brief Run the commands written by the SH-2 since the last call */
 static void                         run_commands(void)
@@ -157,6 +162,11 @@ static void                         run_commands(void)
                 glide_active |= 1U << slot;
                 SCSP_SLOT(slot, SLOT_PITCH) = JO_DRIVER_PITCH_REGISTER(glide_pitch[slot]);
                 break;
+#ifdef JO_DRIVER_TRACKER
+            default:
+                song_command(cmd);
+                break;
+#endif
         }
     }
     if (keys)
@@ -438,6 +448,9 @@ void                                driver_main(void)
     glide_active = 0;
     SCSP_COMMON(COMMON_TIMER_A) = TIMER_A_RELOAD;
     SCSP_COMMON(COMMON_SCIRE) = SCIPD_TIMER_A;
+#ifdef JO_DRIVER_TRACKER
+    song_init();
+#endif
     RAM16(JO_DRIVER_STATE) = JO_DRIVER_MAGIC;
     // (then the table of the decoder: about 35 ms, the commands wait meanwhile)
     ima_table();
@@ -446,6 +459,10 @@ void                                driver_main(void)
         run_commands();
         if (SCSP_COMMON(COMMON_SCIPD) & SCIPD_TIMER_A)
             tick();
+#ifdef JO_DRIVER_TRACKER
+        if (SCSP_COMMON(COMMON_SCIPD) & SCIPD_TIMER_B)
+            song_time();
+#endif
         ima_work();
     }
 }

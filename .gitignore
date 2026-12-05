@@ -41,3 +41,4 @@ game.ip.o
 *.su
 # Debug output of the emulators (Yabause)
 /Samples/*/debug.txt
+/Compiler/COMMON/__pycache__/*.*
