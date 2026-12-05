@@ -395,7 +395,7 @@ endif
 # (jo_engine/cpp_support.cpp). The constructors of the global objects run before main(), before jo_core_init(): they
 # can't call the engine (jo_malloc() and new give JO_NULL there). _CXXFLAGS: options of the game for its C++ files only.
 # A game without .cpp file is compiled as before (the start code finds no constructor).
-# The C++ standard library (libstdc++: the one of GCC 8.4.0 in Compiler/WINDOWS/sh-elf on Windows and Linux, the one of
+# The C++ standard library (libstdc++: the one of GCC 16.2.0 in Compiler/WINDOWS/sh-elf on Windows and Linux, the one of
 # the compiler on macOS): its templates (<vector>, <array>, <algorithm>, <memory>, <optional>, <functional>...), their
 # memory from new (jo_malloc()). The game links only what it uses. No exceptions: an error (at() out of range...) stops
 # the game on the error screen. Not for a game: <iostream>, <thread>, <unordered_map> (float computations), std::string
@@ -415,6 +415,7 @@ ifeq ($(OS), Windows_NT)
 	SHELL = cmd.exe
 	CC=$(COMPILER_DIR)/WINDOWS/bin/sh-elf-gcc.exe
 	CONV=$(COMPILER_DIR)/WINDOWS/bin/sh-elf-objcopy.exe
+	JO_LD_NO_RWX_WARNING = -Wl,--no-warn-rwx-segments
 	CUE_MAKER=JoEngineCueMaker.exe
 	ISO_TO_BIN=JoEngineIsoToBin.exe
 	JO_CXX_LIBS = -lstdc++
@@ -423,6 +424,7 @@ else ifeq ($(shell uname -s), Darwin)
 	ifneq ($(wildcard $(COMPILER_DIR)/MACOS/bin/sh-elf-gcc),)
 		CC=$(COMPILER_DIR)/MACOS/bin/sh-elf-gcc
 		CONV=$(COMPILER_DIR)/MACOS/bin/sh-elf-objcopy
+		JO_LD_NO_RWX_WARNING = -Wl,--no-warn-rwx-segments
 	else
 		CC=sh-elf-gcc
 		CONV=sh-elf-objcopy
@@ -434,21 +436,23 @@ else ifeq ($(shell uname -s), Darwin)
 	ISO_TO_BIN="$(ISO_TO_BIN_EXE)"
 	JO_NEWLIB_INCLUDE = "-I$(COMPILER_DIR)/WINDOWS/sh-elf/include"
 	CCFLAGS += $(JO_NEWLIB_INCLUDE)
-	# C++: the headers and libstdc++ of the compiler (built by build_toolchain.sh), not those of the engine (GCC 8.4.0)
+	# C++: the headers and libstdc++ of the compiler (built by build_toolchain.sh), not those of the engine (Windows and Linux)
 	JO_CXX_LIBS = $(if $(filter-out libstdc++.a,$(shell $(CC) -m2 -print-file-name=libstdc++.a)),-lstdc++)
 else
-	CC=$(COMPILER_DIR)/LINUX/bin/sh-none-elf-gcc-8.2.0
-	CONV=$(COMPILER_DIR)/LINUX/bin/sh-none-elf-objcopy
+	CC=$(COMPILER_DIR)/LINUX/bin/sh-elf-gcc
+	CONV=$(COMPILER_DIR)/LINUX/bin/sh-elf-objcopy
+	JO_LD_NO_RWX_WARNING = -Wl,--no-warn-rwx-segments
 	CUE_MAKER="$(COMPILER_DIR)/LINUX/Other Utilities/JoEngineCueMaker"
 	ISO_TO_BIN="$(COMPILER_DIR)/LINUX/Other Utilities/JoEngineIsoToBin"
 	JO_NEWLIB_INCLUDE = "-I$(COMPILER_DIR)/WINDOWS/sh-elf/include"
 	CCFLAGS += $(JO_NEWLIB_INCLUDE)
-	# C++: the headers and libstdc++ of GCC 8.4.0 in Compiler/WINDOWS/sh-elf (target files, the same for both compilers),
-	# the C headers after them (their <cstdlib>... include the C headers with #include_next). -I, not -isystem: the system
-	# directories of this compiler are C (extern "C" around their headers: "template with C linkage")
-	JO_CXX_INCLUDES = -I"$(COMPILER_DIR)/WINDOWS/sh-elf/include/c++/8.4.0" \
-		-I"$(COMPILER_DIR)/WINDOWS/sh-elf/include/c++/8.4.0/sh-elf" -idirafter "$(COMPILER_DIR)/WINDOWS/sh-elf/include"
+	# C++: the headers and libstdc++ of GCC 16.2.0 in Compiler/WINDOWS/sh-elf (target files, the same for both compilers),
+	# the C headers after them (their <cstdlib>... include the C headers with #include_next)
+	JO_CXX_INCLUDES = -I"$(COMPILER_DIR)/WINDOWS/sh-elf/include/c++/16.2.0" \
+		-I"$(COMPILER_DIR)/WINDOWS/sh-elf/include/c++/16.2.0/sh-elf" -idirafter "$(COMPILER_DIR)/WINDOWS/sh-elf/include"
 	JO_CXX_LIBS = "$(COMPILER_DIR)/WINDOWS/sh-elf/lib/libstdc++.a"
+	# The C library (newlib) of Compiler/WINDOWS/sh-elf too
+	LIBS += -L"$(COMPILER_DIR)/WINDOWS/sh-elf/lib"
 endif
 
 ASSETS_DIR=./cd
@@ -472,22 +476,21 @@ CCFLAGS += -W -Wall -Wshadow -Wbad-function-cast -Winline -Wcomment -Wsign-compa
 
 # Link time optimization: the functions of the engine are inlined in the game (and the reverse)
 CCFLAGS += -flto
-ifneq ($(OS), Windows_NT)
-ifeq ($(shell uname -s), Darwin)
-# Recent GCC versions (macOS toolchain) don't inline some functions declared inline in .c files
-CCFLAGS += -Wno-inline
-endif
-endif
 
 LDFLAGS = -m2
 # Link: the same -O2 -flto as the compilation (as GCC recommends), and each function and variable in its own section
 # with --gc-sections: the code that the LTO makes useless (a function inlined everywhere, the table of a removed
 # function) is not linked (jo.linker keeps the start code with KEEP())
-LDFLAGS += -O2 -flto -ffunction-sections -fdata-sections -Wl,--gc-sections
+# -flto-partition=one: the whole game optimized in one part (the parts are compiled one after the other without the job
+# server of make, as on Windows: a warning of the link for each build)
+LDFLAGS += -O2 -flto -flto-partition=one -ffunction-sections -fdata-sections -Wl,--gc-sections
+# The program of the Saturn is one block of code and data (no memory protection): no warning of the linker (binutils
+# 2.39 and later) for its segment both writable and executable. (Not given to an older sh-elf-gcc of the PATH on macOS)
+LDFLAGS += $(JO_LD_NO_RWX_WARNING)
 LDFLAGS +=-Xlinker -T$(LDFILE) -Xlinker -Map \
           -Xlinker $(MPFILE) -Xlinker -e -Xlinker ___Start -nostartfiles
 ifneq ($(OS), Windows_NT)
-LIBS += -L.$(COMPILER_DIR)/LINUX/sh-elf/sh-elf/lib/ -Wl,--relax -lgcc
+LIBS += -Wl,--relax -lgcc
 endif
 DFLAGS =
 
