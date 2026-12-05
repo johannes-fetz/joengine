@@ -125,7 +125,7 @@ static bool     jo_common_init_mode7(jo_mode7 * const params, const unsigned sho
     return (true);
 }
 
-inline void     jo_update_screen_output_coord_for_mode7(jo_mode7 * const params)
+void            jo_update_screen_output_coord_for_mode7(jo_mode7 * const params)
 {
     params->__cache.output_y_start = params->horizon + params->output_top;
     params->__cache.output = ((unsigned short *)JO_VDP2_VRAM_A0 + params->__cache.output_y_start * JO_VDP2_WIDTH) + params->output_left;
@@ -215,17 +215,22 @@ void                jo_do_mode7_floor(const jo_img * const tile, const int cam_x
             const unsigned int step = (unsigned int)dy * row_size;
             const unsigned char * const rows = (const unsigned char *)tile_ptr;
 
+            #pragma GCC unroll 4
             for (JO_ZERO(i); i < width; ++i)
             {
                 buffer[i] = *(const unsigned short *)(rows + ((offset >> 10) & row_mask));
                 offset += step;
             }
         }
-        else for (JO_ZERO(i); i < width; ++i)
+        else
         {
-            // Unsigned shift: 2 instructions instead of a call to the libgcc (same result after the mask)
-            buffer[i] = *(tile_ptr + (((unsigned int)fspace_y >> 10) & tile_mask_y) * tile_width);
-            fspace_y += dy;
+            #pragma GCC unroll 4
+            for (JO_ZERO(i); i < width; ++i)
+            {
+                // Unsigned shift: 2 instructions instead of a call to the libgcc (same result after the mask)
+                buffer[i] = *(tile_ptr + (((unsigned int)fspace_y >> 10) & tile_mask_y) * tile_width);
+                fspace_y += dy;
+            }
         }
         jo_dma_copy_async(buffer, dst, params->__cache.output_width_sizeof);
         dst += params->__cache.output_line_width;

@@ -286,6 +286,7 @@ static __jo_force_inline void               __jo_software_renderer_fill_colors(r
     register __jo_uint32_alias              *ptr32;
     register __jo_uint32_alias              *end32;
     unsigned int                            color32;
+    unsigned int                            groups;
 
     // 2 pixels per 32 bits write
     if (((unsigned int)ptr & 2) && ptr < end)
@@ -293,17 +294,20 @@ static __jo_force_inline void               __jo_software_renderer_fill_colors(r
     color32 = ((unsigned int)color << 16) | color;
     ptr32 = (__jo_uint32_alias *)ptr;
     end32 = ptr32 + JO_DIV_BY_2(end - ptr);
-    while (ptr32 + 4 <= end32)
-    {
-        ptr32[0] = color32;
-        ptr32[1] = color32;
-        ptr32[2] = color32;
-        ptr32[3] = color32;
-        ptr32 += 4;
-    }
+    ptr = (jo_color *)end32;
+    groups = (unsigned int)(end32 - ptr32) >> 2;
+    // Fill four words backwards per iteration. Each store also advances the pointer.
+    if (groups != 0)
+        __asm__ volatile ("1:\n\t"
+                          "mov.l %2, @-%0\n\t"
+                          "mov.l %2, @-%0\n\t"
+                          "mov.l %2, @-%0\n\t"
+                          "dt %1\n\t"
+                          "bf/s 1b\n\t"
+                          "mov.l %2, @-%0"
+                          : "+&r" (end32), "+&r" (groups) : "r" (color32) : "t", "memory");
     while (ptr32 < end32)
         *ptr32++ = color32;
-    ptr = (jo_color *)ptr32;
     if (ptr < end)
         *ptr = color;
 }
@@ -351,13 +355,9 @@ void                                        jo_software_renderer_draw_pixel2D(co
     __jo_software_renderer_plot_pixel(gfx, x, y, color);
 }
 
-static __jo_force_inline void               __jo_software_renderer_draw_pixel(const jo_software_renderer_gfx * const gfx, const jo_fixed x, const jo_fixed y, const jo_fixed z, const jo_color color)
+static __jo_force_inline void               jo_sr_write_pixel(const jo_software_renderer_gfx * const gfx,
+                                                              const unsigned int idx, const jo_fixed z, const jo_color color)
 {
-    unsigned int                            idx;
-
-    if (!__jo_software_renderer_pixel_clipping(gfx, x, y))
-        return;
-    idx = jo_fixed2int(x) + jo_fixed2int(y) * gfx->vram_size.width;
     if (gfx->depth_buffer == JO_NULL)
     {
         gfx->color_buffer[idx] = color;
@@ -380,7 +380,8 @@ static __jo_force_inline void               __jo_software_renderer_draw_pixel(co
 
 void                                        jo_software_renderer_draw_pixel3D(const jo_software_renderer_gfx * const gfx, const jo_fixed x, const jo_fixed y, const jo_fixed z, const jo_color color)
 {
-    __jo_software_renderer_draw_pixel(gfx, x, y, z, color);
+    if (__jo_software_renderer_pixel_clipping(gfx, x, y))
+        jo_sr_write_pixel(gfx, jo_fixed2int(x) + jo_fixed2int(y) * gfx->vram_size.width, z, color);
 }
 
 void                                        jo_software_renderer_draw_line3D(const jo_software_renderer_gfx * const gfx,
@@ -392,9 +393,14 @@ void                                        jo_software_renderer_draw_line3D(con
     jo_fixed x = x1 - x0;
     jo_fixed y = y1 - y0;
     jo_fixed ax = JO_ABS(x), ay = JO_ABS(y);
-    jo_fixed dx1 = x < JO_FIXED_0 ? -JO_FIXED_1 : x > JO_FIXED_0 ? JO_FIXED_1 : JO_FIXED_0;
-    jo_fixed dy1 = y < JO_FIXED_0 ? -JO_FIXED_1 : y > JO_FIXED_0 ? JO_FIXED_1 : JO_FIXED_0;
-    jo_fixed dx2 = dx1, dy2 = JO_FIXED_0;
+    int dx1 = (x > 0) - (x < 0);
+    int dy1 = (y > 0) - (y < 0);
+    int dx2 = dx1, dy2 = 0;
+    int px = jo_fixed2int(x0);
+    int py = jo_fixed2int(y0);
+    const int pitch = gfx->vram_size.width;
+    const int width = gfx->clipping_size.width;
+    const int height = gfx->clipping_size.height;
     jo_fixed n, i = JO_FIXED_0;
     if (ax <= ay)
     {
@@ -402,10 +408,10 @@ void                                        jo_software_renderer_draw_line3D(con
         JO_ZERO(dx2);
         dy2 = dy1;
     }
-    jo_fixed incr_t = jo_fixed_div(JO_FIXED_1, ax);
-    jo_fixed t = JO_FIXED_0;
     const bool gradient = color0 != color1;
     const bool depth = gfx->depth_buffer != JO_NULL;
+    const jo_fixed incr_t = gradient || depth ? jo_fixed_div(JO_FIXED_1, ax) : JO_FIXED_0;
+    jo_fixed t = JO_FIXED_0;
     // Color gradient: jo_lerp(C0 << 16, C1 << 16, t) is exactly (C0 << 16) + t * (C1 - C0) (no rounding), so the components
     // are 32 bits accumulators instead of 6 multiplications per pixel
     jo_fixed r = jo_int2fixed(JO_COLOR_SATURN_GET_R(color0));
@@ -423,15 +429,27 @@ void                                        jo_software_renderer_draw_line3D(con
             g += incr_g;
             b += incr_b;
         }
-        // The depth is only computed with a depth buffer
-        if (depth)
-            __jo_software_renderer_draw_pixel(gfx, x0, y0, jo_lerp(z0, z1, t), c);
-        else
-            __jo_software_renderer_plot_pixel(gfx, x0, y0, c);
+        if (px >= 0 && py >= 0 && px < width && py < height)
+        {
+            const unsigned int pixel = px + py * pitch;
+
+            if (depth)
+                jo_sr_write_pixel(gfx, pixel, jo_lerp(z0, z1, t), c);
+            else
+                gfx->color_buffer[pixel] = c;
+        }
         n += ay;
-        x0 += n >= ax ? dx1 : dx2;
-        y0 += n >= ax ? dy1 : dy2;
-        n -= n >= ax ? ax : JO_FIXED_0;
+        if (n >= ax)
+        {
+            px += dx1;
+            py += dy1;
+            n -= ax;
+        }
+        else
+        {
+            px += dx2;
+            py += dy2;
+        }
         t += incr_t;
     }
 }
@@ -833,13 +851,23 @@ static __jo_force_inline bool               jo_sr_depth_test(const unsigned int 
     return ((mask & (z < depth ? 1 : (z == depth ? 2 : 4))) != 0);
 }
 
+/** @brief Reduce a texture coordinate to [-size, size), preserving its position modulo size. */
+static __jo_force_inline jo_fixed           jo_sr_reduce_texture_coordinate(const jo_fixed value, const jo_fixed size)
+{
+    const unsigned int                      period = (unsigned int)size;
+
+    if ((unsigned int)value + period < period * 2u)
+        return (value);
+    return (value % size);
+}
+
 /** @brief A texture coordinate brought inside of the texture (0 to size excluded)
  *  @param value Coordinate (Q16 texels)
  *  @param size Width or height of the texture (Q16 texels)
  */
 static __jo_force_inline jo_fixed           jo_sr_wrap_start(const jo_fixed value, const jo_fixed size)
 {
-    const jo_fixed                          wrapped = value % size;
+    const jo_fixed                          wrapped = jo_sr_reduce_texture_coordinate(value, size);
 
     return (wrapped < 0 ? wrapped + size : wrapped);
 }
@@ -1160,8 +1188,8 @@ static void                                 jo_sr_fill_triangle(const jo_softwar
                     {
                         uw = jo_sr_wrap_start(u0, wrap_width);
                         vw = jo_sr_wrap_start(v0, wrap_height);
-                        du_wrapped = du % wrap_width;
-                        dv_wrapped = dv % wrap_height;
+                        du_wrapped = jo_sr_reduce_texture_coordinate(du, wrap_width);
+                        dv_wrapped = jo_sr_reduce_texture_coordinate(dv, wrap_height);
                     }
                     for (k = count; k > 0; --k, ++pixel)
                     {
