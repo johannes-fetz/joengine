@@ -168,20 +168,27 @@ extern "C" {
 /** @brief VDP2 VRAM Bank size (128 kilobytes) */
 # define JO_VDP2_BANK_SIZE          (0x20000)
 
+/** @brief VDP2 VRAM of the cells (character patterns) of NBG0 (bank A1) */
 # define JO_VDP2_NBG0_CEL_ADR       (JO_VDP2_VRAM_A1)
+/** @brief VDP2 VRAM of the map (pattern names) of NBG0 (bank B1) */
 # define JO_VDP2_NBG0_MAP_ADR       (JO_VDP2_VRAM_B1)
+/** @brief VDP2 VRAM of the cells (character patterns) of NBG1 (bank A0) */
 # define JO_VDP2_NBG1_CEL_ADR       (JO_VDP2_VRAM_A0)
+/** @brief VDP2 VRAM of the map (pattern names) of NBG1 (bank B0) */
 # define JO_VDP2_NBG1_MAP_ADR       (JO_VDP2_VRAM_B0)
 
 
+/** @brief TVMD: TV screen mode (display on, border color, interlace, resolution) */
+# define JO_VDP2_TVMD        (*(volatile unsigned short *)0x25F80000) // 0x8110 0x8120
 /* 180002 - r/w - EXTEN - External Signal Enable Register
  bit-> /----15----|----14----|----13----|----12----|----11----|----10----|----09----|----08----\
        |    --    |    --    |    --    |    --    |    --    |    --    | EXLTEN   | EXSYEN   |
        |----07----|----06----|----05----|----04----|----03----|----02----|----01----|----00----|
        |    --    |    --    |    --    |    --    |    --    |    --    | DASEL    | EXBGEN   |
        \----------|----------|----------|----------|----------|----------|----------|---------*/
-# define JO_VDP2_TVMD        (*(volatile unsigned short *)0x25F80000) // 0x8110 0x8120
+/** @brief EXTEN: external signal enable */
 # define JO_VDP2_EXTEN       (*(volatile unsigned short *)0x25F80002) // 0x0
+/** @brief TVSTAT: screen status (read only: PAL, odd field, blanking, latch of the external signal) */
 # define JO_VDP2_TVSTAT      (*(volatile unsigned short *)0x25F80004) // N/A
 /** @brief TVSTAT: PAL console (50 Hz) */
 # define JO_VDP2_TVSTAT_PAL  (1 << 0)
@@ -200,6 +207,7 @@ extern "C" {
        |----07----|----06----|----05----|----04----|----03----|----02----|----01----|----00----|
        |    --    |    --    |    --    |    --    | VER3     | VER2     | VER1     | VER0     |
        \----------|----------|----------|----------|----------|----------|----------|---------*/
+/** @brief VRSIZE: VRAM size and version of the VDP2 */
 # define JO_VDP2_VRSIZE      (*(volatile unsigned short *)0x25F80006) // 0x0
 
 /* 180008 - r/o - HCNT - H-Counter
@@ -208,6 +216,7 @@ extern "C" {
         |----07----|----06----|----05----|----04----|----03----|----02----|----01----|----00----|
         | HCT7     | HCT6     | HCT5     | HCT4     | HCT3     | HCT2     | HCT1     | HCT0     |
         \----------|----------|----------|----------|----------|----------|----------|---------*/
+/** @brief HCNT: horizontal counter (read only, latched by EXTEN or by the external signal) */
 # define JO_VDP2_HCNT        (*(volatile unsigned short *)0x25F80008) // 0x275 0x26B
 
 /* 18000A - r/o - VCNT - V-Counter
@@ -216,6 +225,7 @@ extern "C" {
         |----07----|----06----|----05----|----04----|----03----|----02----|----01----|----00----|
         | VCT7     | VCT6     | VCT5     | VCT4     | VCT3     | VCT2     | VCT1     | VCT0     |
         \----------|----------|----------|----------|----------|----------|----------|---------*/
+/** @brief VCNT: vertical counter (read only, latched by EXTEN or by the external signal) */
 # define JO_VDP2_VCNT        (*(volatile unsigned short *)0x25F8000A) // 0x36
 
 /* 18000E - r/w - RAMCTL - RAM Control
@@ -224,15 +234,24 @@ extern "C" {
        |----07----|----06----|----05----|----04----|----03----|----02----|----01----|----00----|
        | RDBSB11  | RDBSB10  | RDBSB01  | RDBSB00  | RDBSA11  | RDBSA10  | RDBSA01  | RDBSA00  |
        \----------|----------|----------|----------|----------|----------|----------|---------*/
+/** @brief RAMCTL: RAM control (color RAM mode, VRAM banks split, coefficient table in the color RAM) */
 # define JO_VDP2_RAMCTL      (*(volatile unsigned short *)0x25F8000E) // 0x1327
 
+/** @brief CYCA0L: VRAM cycle pattern of the bank A0, timings T0 to T3 */
 # define JO_VDP2_CYCA0L      (*(volatile unsigned short *)0x25F80010) // 0x5555
+/** @brief CYCA0U: VRAM cycle pattern of the bank A0, timings T4 to T7 */
 # define JO_VDP2_CYCA0U      (*(volatile unsigned short *)0x25F80012) // 0xFEEE
+/** @brief CYCA1L: VRAM cycle pattern of the bank A1, timings T0 to T3 */
 # define JO_VDP2_CYCA1L      (*(volatile unsigned short *)0x25F80014) // 0x5555
+/** @brief CYCA1U: VRAM cycle pattern of the bank A1, timings T4 to T7 */
 # define JO_VDP2_CYCA1U      (*(volatile unsigned short *)0x25F80016) // 0xFEEE
+/** @brief CYCB0L: VRAM cycle pattern of the bank B0, timings T0 to T3 */
 # define JO_VDP2_CYCB0L      (*(volatile unsigned short *)0x25F80018) // 0xFFFF
+/** @brief CYCB0U: VRAM cycle pattern of the bank B0, timings T4 to T7 */
 # define JO_VDP2_CYCB0U      (*(volatile unsigned short *)0x25F8001A) // 0xEEEE
+/** @brief CYCB1L: VRAM cycle pattern of the bank B1, timings T0 to T3 */
 # define JO_VDP2_CYCB1L      (*(volatile unsigned short *)0x25F8001C) // 0x44F
+/** @brief CYCB1U: VRAM cycle pattern of the bank B1, timings T4 to T7 */
 # define JO_VDP2_CYCB1U      (*(volatile unsigned short *)0x25F8001E) // 0xEEEE
 
 /* 180020 - r/w - BGON - SCREEN DISPLAY ENABLE
@@ -244,6 +263,7 @@ extern "C" {
         |----07----|----06----|----05----|----04----|----03----|----02----|----01----|----00----|
         |    --    |    --    | R1ON     | R0ON     | N3ON     | N2ON     | N1ON     | N0ON     |
         \----------|----------|----------|----------|----------|----------|----------|---------*/
+/** @brief BGON: screen display enable (each screen on, transparency of the color 0 off) */
 # define JO_VDP2_BGON        (*(volatile unsigned short *)0x25F80020) // 0x3
 
 /*
@@ -253,10 +273,15 @@ bit->  /----15----|----14----|----13----|----12----|----11----|----10----|----09
        |----07----|----06----|----05----|----04----|----03----|----02----|----01----|----00----|
        |    --    |    --    |    --    |    --    |    --    |    --    |    --    |    --    |
        \----------|----------|----------|----------|----------|----------|----------|---------*/
+/** @brief MZCTL: mosaic control (screens with a mosaic, mosaic size) */
 # define JO_VDP2_MZCTL       (*(volatile unsigned short *)0x25F80022) // 0x0
+/** @brief SFSEL: special function code select (code A or B for each screen) */
 # define JO_VDP2_SFSEL       (*(volatile unsigned short *)0x25F80024) // 0x0
+/** @brief SFCODE: special function codes A and B */
 # define JO_VDP2_SFCODE      (*(volatile unsigned short *)0x25F80026) // 0x0
+/** @brief CHCTLA: character control of NBG0 and NBG1 (colors, bitmap or cells, bitmap size, character size) */
 # define JO_VDP2_CHCTLA      (*(volatile unsigned short *)0x25F80028) // 0x3210
+/** @brief CHCTLB: character control of NBG2, NBG3 and RBG0 */
 # define JO_VDP2_CHCTLB      (*(volatile unsigned short *)0x25F8002A) // 0x1000
 /*
 18002C - BMPNA - Bitmap Palette Number (NBG0, NBG1)
@@ -265,6 +290,7 @@ bit->  /----15----|----14----|----13----|----12----|----11----|----10----|----09
        |----07----|----06----|----05----|----04----|----03----|----02----|----01----|----00----|
        |    --    |    --    |    --    |    --    |    --    |    --    |    --    |    --    |
        \----------|----------|----------|----------|----------|----------|----------|---------*/
+/** @brief BMPNA: bitmap palette number of NBG0 and NBG1 */
 # define JO_VDP2_BMPNA       (*(volatile unsigned short *)0x25F8002C) // 0x0
 
 /* 18002E - Bitmap Palette Number (RBG0)
@@ -273,6 +299,7 @@ bit->  /----15----|----14----|----13----|----12----|----11----|----10----|----09
        |----07----|----06----|----05----|----04----|----03----|----02----|----01----|----00----|
        |    --    |    --    |    --    |    --    |    --    |    --    |    --    |    --    |
        \----------|----------|----------|----------|----------|----------|----------|---------*/
+/** @brief BMPNB: bitmap palette number of RBG0 */
 # define JO_VDP2_BMPNB       (*(volatile unsigned short *)0x25F8002E) // 0x0
 
 /* 180030 - PNCN0 - Pattern Name Control (NBG0)
@@ -281,143 +308,263 @@ bit->  /----15----|----14----|----13----|----12----|----11----|----10----|----09
        |----07----|----06----|----05----|----04----|----03----|----02----|----01----|----00----|
        | N0SPLT6  | N0SPLT5  | N0SPLT4  | N0SPCN4  | N0SPCN3  | N0SPCN2  | N0SPCN1  | N0SPCN0  |
        \----------|----------|----------|----------|----------|----------|----------|---------*/
+/** @brief PNCN0: pattern name control of NBG0 (1 or 2 words per pattern name, supplementary bits) */
 # define JO_VDP2_PNCN0       (*(volatile unsigned short *)0x25F80030) // 0x800C
+/** @brief PNCN1: pattern name control of NBG1 (1 or 2 words per pattern name, supplementary bits) */
 # define JO_VDP2_PNCN1       (*(volatile unsigned short *)0x25F80032) // 0xC00E
+/** @brief PNCN2: pattern name control of NBG2 (1 or 2 words per pattern name, supplementary bits) */
 # define JO_VDP2_PNCN2       (*(volatile unsigned short *)0x25F80034) // 0xC000
+/** @brief PNCN3: pattern name control of NBG3 (1 or 2 words per pattern name, supplementary bits) */
 # define JO_VDP2_PNCN3       (*(volatile unsigned short *)0x25F80036) // 0xC000
+/** @brief PNCR: pattern name control of RBG0 */
 # define JO_VDP2_PNCR        (*(volatile unsigned short *)0x25F80038) // 0xC000
+/** @brief PLSZ: plane size of each screen and of the rotation parameters (1x1, 2x1 or 2x2 pages) */
 # define JO_VDP2_PLSZ        (*(volatile unsigned short *)0x25F8003A) // 0x0
+/** @brief MPOFN: map offset of NBG0 to NBG3 (high bits of the plane numbers) */
 # define JO_VDP2_MPOFN       (*(volatile unsigned short *)0x25F8003C) // 0x0
+/** @brief MPOFR: map offset of the rotation parameters A and B */
 # define JO_VDP2_MPOFR       (*(volatile unsigned short *)0x25F8003E) // 0x0
 
+/** @brief MPABN0: map of NBG0, planes A and B */
 # define JO_VDP2_MPABN0      (*(volatile unsigned short *)0x25F80040) // 0x3B3B
+/** @brief MPCDN0: map of NBG0, planes C and D */
 # define JO_VDP2_MPCDN0      (*(volatile unsigned short *)0x25F80042) // 0x3B3B
+/** @brief MPABN1: map of NBG1, planes A and B */
 # define JO_VDP2_MPABN1      (*(volatile unsigned short *)0x25F80044) // 0x3939
+/** @brief MPCDN1: map of NBG1, planes C and D */
 # define JO_VDP2_MPCDN1      (*(volatile unsigned short *)0x25F80046) // 0x3939
+/** @brief MPABN2: map of NBG2, planes A and B */
 # define JO_VDP2_MPABN2      (*(volatile unsigned short *)0x25F80048) // 0x0
+/** @brief MPCDN2: map of NBG2, planes C and D */
 # define JO_VDP2_MPCDN2      (*(volatile unsigned short *)0x25F8004A) // 0x0
+/** @brief MPABN3: map of NBG3, planes A and B */
 # define JO_VDP2_MPABN3      (*(volatile unsigned short *)0x25F8004C) // 0x0
+/** @brief MPCDN3: map of NBG3, planes C and D */
 # define JO_VDP2_MPCDN3      (*(volatile unsigned short *)0x25F8004E) // 0x0
 
+/** @brief MPABRA: map of the rotation parameter A, planes A and B */
 # define JO_VDP2_MPABRA      (*(volatile unsigned short *)0x25F80050) // 0x2020
+/** @brief MPCDRA: map of the rotation parameter A, planes C and D */
 # define JO_VDP2_MPCDRA      (*(volatile unsigned short *)0x25F80052) // 0x2020
+/** @brief MPEFRA: map of the rotation parameter A, planes E and F */
 # define JO_VDP2_MPEFRA      (*(volatile unsigned short *)0x25F80054) // 0x2020
+/** @brief MPGHRA: map of the rotation parameter A, planes G and H */
 # define JO_VDP2_MPGHRA      (*(volatile unsigned short *)0x25F80056) // 0x2020
+/** @brief MPIJRA: map of the rotation parameter A, planes I and J */
 # define JO_VDP2_MPIJRA      (*(volatile unsigned short *)0x25F80058) // 0x2020
+/** @brief MPKLRA: map of the rotation parameter A, planes K and L */
 # define JO_VDP2_MPKLRA      (*(volatile unsigned short *)0x25F8005A) // 0x2020
+/** @brief MPMNRA: map of the rotation parameter A, planes M and N */
 # define JO_VDP2_MPMNRA      (*(volatile unsigned short *)0x25F8005C) // 0x2020
+/** @brief MPOPRA: map of the rotation parameter A, planes O and P */
 # define JO_VDP2_MPOPRA      (*(volatile unsigned short *)0x25F8005E) // 0x2020
 
+/** @brief MPABRB: map of the rotation parameter B, planes A and B */
 # define JO_VDP2_MPABRB      (*(volatile unsigned short *)0x25F80060) // 0x2828
+/** @brief MPCDRB: map of the rotation parameter B, planes C and D */
 # define JO_VDP2_MPCDRB      (*(volatile unsigned short *)0x25F80062) // 0x2828
+/** @brief MPEFRB: map of the rotation parameter B, planes E and F */
 # define JO_VDP2_MPEFRB      (*(volatile unsigned short *)0x25F80064) // 0x2828
+/** @brief MPGHRB: map of the rotation parameter B, planes G and H */
 # define JO_VDP2_MPGHRB      (*(volatile unsigned short *)0x25F80066) // 0x2838
+/** @brief MPIJRB: map of the rotation parameter B, planes I and J */
 # define JO_VDP2_MPIJRB      (*(volatile unsigned short *)0x25F80068) // 0x2828
+/** @brief MPKLRB: map of the rotation parameter B, planes K and L */
 # define JO_VDP2_MPKLRB      (*(volatile unsigned short *)0x25F8006A) // 0x2828
+/** @brief MPMNRB: map of the rotation parameter B, planes M and N */
 # define JO_VDP2_MPMNRB      (*(volatile unsigned short *)0x25F8006C) // 0x2828
+/** @brief MPOPRB: map of the rotation parameter B, planes O and P */
 # define JO_VDP2_MPOPRB      (*(volatile unsigned short *)0x25F8006E) // 0x2828
 
+/** @brief SCXIN0: horizontal scroll of NBG0, integer part */
 # define JO_VDP2_SCXIN0      (*(volatile unsigned short *)0x25F80070) // 0x0
+/** @brief SCXDN0: horizontal scroll of NBG0, fractional part */
 # define JO_VDP2_SCXDN0      (*(volatile unsigned short *)0x25F80072) // 0x0
+/** @brief SCYIN0: vertical scroll of NBG0, integer part */
 # define JO_VDP2_SCYIN0      (*(volatile unsigned short *)0x25F80074) // 0x0
+/** @brief SCYDN0: vertical scroll of NBG0, fractional part */
 # define JO_VDP2_SCYDN0      (*(volatile unsigned short *)0x25F80076) // 0x0
+/** @brief ZMXIN0: horizontal coordinate increment (zoom) of NBG0, integer part */
 # define JO_VDP2_ZMXIN0      (*(volatile unsigned short *)0x25F80078) // 0x1
+/** @brief ZMXDN0: horizontal coordinate increment (zoom) of NBG0, fractional part */
 # define JO_VDP2_ZMXDN0      (*(volatile unsigned short *)0x25F8007A) // 0x0
+/** @brief ZMYIN0: vertical coordinate increment (zoom) of NBG0, integer part */
 # define JO_VDP2_ZMYIN0      (*(volatile unsigned short *)0x25F8007C) // 0x1
+/** @brief ZMYDN0: vertical coordinate increment (zoom) of NBG0, fractional part */
 # define JO_VDP2_ZMYDN0      (*(volatile unsigned short *)0x25F8007E) // 0x0
 
+/** @brief SCXIN1: horizontal scroll of NBG1, integer part */
 # define JO_VDP2_SCXIN1      (*(volatile unsigned short *)0x25F80080) // 0x0
+/** @brief SCXDN1: horizontal scroll of NBG1, fractional part */
 # define JO_VDP2_SCXDN1      (*(volatile unsigned short *)0x25F80082) // 0x0
+/** @brief SCYIN1: vertical scroll of NBG1, integer part */
 # define JO_VDP2_SCYIN1      (*(volatile unsigned short *)0x25F80084) // 0x0
+/** @brief SCYDN1: vertical scroll of NBG1, fractional part */
 # define JO_VDP2_SCYDN1      (*(volatile unsigned short *)0x25F80086) // 0x0
+/** @brief ZMXIN1: horizontal coordinate increment (zoom) of NBG1, integer part */
 # define JO_VDP2_ZMXIN1      (*(volatile unsigned short *)0x25F80088) // 0x1
+/** @brief ZMXDN1: horizontal coordinate increment (zoom) of NBG1, fractional part */
 # define JO_VDP2_ZMXDN1      (*(volatile unsigned short *)0x25F8008A) // 0x0
+/** @brief ZMYIN1: vertical coordinate increment (zoom) of NBG1, integer part */
 # define JO_VDP2_ZMYIN1      (*(volatile unsigned short *)0x25F8008C) // 0x1
+/** @brief ZMYDN1: vertical coordinate increment (zoom) of NBG1, fractional part */
 # define JO_VDP2_ZMYDN1      (*(volatile unsigned short *)0x25F8008E) // 0x0
 
+/** @brief SCXN2: horizontal scroll of NBG2 (integer) */
 # define JO_VDP2_SCXN2       (*(volatile unsigned short *)0x25F80090) // 0x0
+/** @brief SCYN2: vertical scroll of NBG2 (integer) */
 # define JO_VDP2_SCYN2       (*(volatile unsigned short *)0x25F80092) // 0x0
+/** @brief SCXN3: horizontal scroll of NBG3 (integer) */
 # define JO_VDP2_SCXN3       (*(volatile unsigned short *)0x25F80094) // 0x0
+/** @brief SCYN3: vertical scroll of NBG3 (integer) */
 # define JO_VDP2_SCYN3       (*(volatile unsigned short *)0x25F80096) // 0x0
+/** @brief ZMCTL: reduction enable of NBG0 and NBG1 (zoom out to 1/2 or 1/4) */
 # define JO_VDP2_ZMCTL       (*(volatile unsigned short *)0x25F80098) // 0x0
+/** @brief SCRCTL: line scroll and vertical cell scroll control of NBG0 and NBG1 */
 # define JO_VDP2_SCRCTL      (*(volatile unsigned short *)0x25F8009A) // 0x0
+/** @brief VCSTAU: vertical cell scroll table address, high word */
 # define JO_VDP2_VCSTAU      (*(volatile unsigned short *)0x25F8009C) // 0x0
+/** @brief VCSTAL: vertical cell scroll table address, low word */
 # define JO_VDP2_VCSTAL      (*(volatile unsigned short *)0x25F8009E) // 0x0
 
+/** @brief LSTA0U: line scroll table address of NBG0, high word */
 # define JO_VDP2_LSTA0U      (*(volatile unsigned short *)0x25F800A0) // 0x0
+/** @brief LSTA0L: line scroll table address of NBG0, low word */
 # define JO_VDP2_LSTA0L      (*(volatile unsigned short *)0x25F800A2) // 0x0
+/** @brief LSTA1U: line scroll table address of NBG1, high word */
 # define JO_VDP2_LSTA1U      (*(volatile unsigned short *)0x25F800A4) // 0x0
+/** @brief LSTA1L: line scroll table address of NBG1, low word */
 # define JO_VDP2_LSTA1L      (*(volatile unsigned short *)0x25F800A6) // 0x0
+/** @brief LCTAU: line color screen table address, high word (with the per line mode bit) */
 # define JO_VDP2_LCTAU       (*(volatile unsigned short *)0x25F800A8) // 0x0
+/** @brief LCTAL: line color screen table address, low word */
 # define JO_VDP2_LCTAL       (*(volatile unsigned short *)0x25F800AA) // 0x0
+/** @brief BKTAU: back screen table address, high word (with the per line mode bit) */
 # define JO_VDP2_BKTAU       (*(volatile unsigned short *)0x25F800AC) // 0x12F1
+/** @brief BKTAL: back screen table address, low word */
 # define JO_VDP2_BKTAL       (*(volatile unsigned short *)0x25F800AE) // 0xFFFF
 
+/** @brief RPMD: rotation parameter mode (parameter A, B, switched by the coefficients or by a window) */
 # define JO_VDP2_RPMD        (*(volatile unsigned short *)0x25F800B0) // 0x0
+/** @brief RPRCTL: rotation parameter read control (values read again at each line) */
 # define JO_VDP2_RPRCTL      (*(volatile unsigned short *)0x25F800B2) // 0x0
+/** @brief KTCTL: coefficient table control of the rotation parameters A and B */
 # define JO_VDP2_KTCTL       (*(volatile unsigned short *)0x25F800B4) // 0x0
+/** @brief KTAOF: coefficient table address offset of the rotation parameters A and B */
 # define JO_VDP2_KTAOF       (*(volatile unsigned short *)0x25F800B6) // 0x0
+/** @brief OVPNRA: screen over pattern name of the rotation parameter A */
 # define JO_VDP2_OVPNRA      (*(volatile unsigned short *)0x25F800B8) // 0x0
+/** @brief OVPNRB: screen over pattern name of the rotation parameter B */
 # define JO_VDP2_OVPNRB      (*(volatile unsigned short *)0x25F800BA) // 0x0
+/** @brief RPTAU: rotation parameter table address, high word */
 # define JO_VDP2_RPTAU       (*(volatile unsigned short *)0x25F800BC) // 0x1
+/** @brief RPTAL: rotation parameter table address, low word */
 # define JO_VDP2_RPTAL       (*(volatile unsigned short *)0x25F800BE) // 0xFF80
 
+/** @brief WPSX0: window 0, horizontal start */
 # define JO_VDP2_WPSX0       (*(volatile unsigned short *)0x25F800C0) // 0x0
+/** @brief WPSY0: window 0, vertical start */
 # define JO_VDP2_WPSY0       (*(volatile unsigned short *)0x25F800C2) // 0x0
+/** @brief WPEX0: window 0, horizontal end */
 # define JO_VDP2_WPEX0       (*(volatile unsigned short *)0x25F800C4) // 0x27E  SCRW-1
+/** @brief WPEY0: window 0, vertical end */
 # define JO_VDP2_WPEY0       (*(volatile unsigned short *)0x25F800C6) // 0x1BE  SCRH-1
+/** @brief WPSX1: window 1, horizontal start */
 # define JO_VDP2_WPSX1       (*(volatile unsigned short *)0x25F800C8) // 0x0
+/** @brief WPSY1: window 1, vertical start */
 # define JO_VDP2_WPSY1       (*(volatile unsigned short *)0x25F800CA) // 0x0
+/** @brief WPEX1: window 1, horizontal end */
 # define JO_VDP2_WPEX1       (*(volatile unsigned short *)0x25F800CC) // 0x27E  SCRW-1
+/** @brief WPEY1: window 1, vertical end */
 # define JO_VDP2_WPEY1       (*(volatile unsigned short *)0x25F800CE) // 0x1BE  SCRH-1
 
+/** @brief WCTLA: window control of NBG0 and NBG1 */
 # define JO_VDP2_WCTLA       (*(volatile unsigned short *)0x25F800D0) // 0x0
+/** @brief WCTLB: window control of NBG2 and NBG3 */
 # define JO_VDP2_WCTLB       (*(volatile unsigned short *)0x25F800D2) // 0x0
+/** @brief WCTLC: window control of RBG0 and of the sprites */
 # define JO_VDP2_WCTLC       (*(volatile unsigned short *)0x25F800D4) // 0x0
+/** @brief WCTLD: window control of the rotation parameters and of the color calculation */
 # define JO_VDP2_WCTLD       (*(volatile unsigned short *)0x25F800D6) // 0x0
+/** @brief LWTA0U: line window table address of the window 0, high word (with the enable bit) */
 # define JO_VDP2_LWTA0U      (*(volatile unsigned short *)0x25F800D8) // 0x0
+/** @brief LWTA0L: line window table address of the window 0, low word */
 # define JO_VDP2_LWTA0L      (*(volatile unsigned short *)0x25F800DA) // 0x0
+/** @brief LWTA1U: line window table address of the window 1, high word (with the enable bit) */
 # define JO_VDP2_LWTA1U      (*(volatile unsigned short *)0x25F800DC) // 0x0
+/** @brief LWTA1L: line window table address of the window 1, low word */
 # define JO_VDP2_LWTA1L      (*(volatile unsigned short *)0x25F800DE) // 0x0
 
+/** @brief SPCTL: sprite control (sprite type, sprite window, color mode of the frame buffer) */
 # define JO_VDP2_SPCTL       (*(volatile unsigned short *)0x25F800E0) // 0x23
+/** @brief SDCTL: shadow control (screens darkened by the shadow sprites) */
 # define JO_VDP2_SDCTL       (*(volatile unsigned short *)0x25F800E2) // 0x0
+/** @brief CRAOFA: color RAM address offset of NBG0 to NBG3 */
 # define JO_VDP2_CRAOFA      (*(volatile unsigned short *)0x25F800E4) // 0x0
+/** @brief CRAOFB: color RAM address offset of RBG0 and of the sprites */
 # define JO_VDP2_CRAOFB      (*(volatile unsigned short *)0x25F800E6) // 0x0
 /** @brief CRAOFB: sprite color RAM address offset bits */
 # define JO_VDP2_CRAOFB_SPRITE_OFFSET_MASK  (0x00F0)
 /** @brief CRAOFB: sprite color RAM address offset value (0 to 7) */
 # define JO_VDP2_CRAOFB_SPRITE_OFFSET(N)    (((N) & 7) << 4)
+/** @brief LNCLEN: line color screen enable (screens mixed with the line color screen) */
 # define JO_VDP2_LNCLEN      (*(volatile unsigned short *)0x25F800E8) // 0x0
+/** @brief SFPRMD: special priority mode of each screen */
 # define JO_VDP2_SFPRMD      (*(volatile unsigned short *)0x25F800EA) // 0x0
+/** @brief CCCTL: color calculation control (screens mixed, ratio or add mode, extended mode) */
 # define JO_VDP2_CCCTL       (*(volatile unsigned short *)0x25F800EC) // 0x0
+/** @brief SFCCMD: special color calculation mode of each screen */
 # define JO_VDP2_SFCCMD      (*(volatile unsigned short *)0x25F800EE) // 0x0
 
+/** @brief PRISA: priority numbers of the sprite registers 0 and 1 */
 # define JO_VDP2_PRISA       (*(volatile unsigned short *)0x25F800F0) // 0x506
+/** @brief PRISB: priority numbers of the sprite registers 2 and 3 */
 # define JO_VDP2_PRISB       (*(volatile unsigned short *)0x25F800F2) // 0x505
+/** @brief PRISC: priority numbers of the sprite registers 4 and 5 */
 # define JO_VDP2_PRISC       (*(volatile unsigned short *)0x25F800F4) // 0x505
+/** @brief PRISD: priority numbers of the sprite registers 6 and 7 */
 # define JO_VDP2_PRISD       (*(volatile unsigned short *)0x25F800F6) // 0x505
+/** @brief PRINA: priority numbers of NBG0 and NBG1 */
 # define JO_VDP2_PRINA       (*(volatile unsigned short *)0x25F800F8) // 0x607
+/** @brief PRINB: priority numbers of NBG2 and NBG3 */
 # define JO_VDP2_PRINB       (*(volatile unsigned short *)0x25F800FA) // 0x102
+/** @brief PRIR: priority number of RBG0 */
 # define JO_VDP2_PRIR        (*(volatile unsigned short *)0x25F800FC) // 0x4
+/** @brief Reserved register (between PRIR and CCRSA) */
 # define JO_VDP2_RESERVE     (*(volatile unsigned short *)0x25F800FE) // 0x0
 
+/** @brief CCRSA: color calculation ratios of the sprite registers 0 and 1 */
 # define JO_VDP2_CCRSA       (*(volatile unsigned short *)0x25F80100) // 0x0
+/** @brief CCRSB: color calculation ratios of the sprite registers 2 and 3 */
 # define JO_VDP2_CCRSB       (*(volatile unsigned short *)0x25F80102) // 0x0
+/** @brief CCRSC: color calculation ratios of the sprite registers 4 and 5 */
 # define JO_VDP2_CCRSC       (*(volatile unsigned short *)0x25F80104) // 0x0
+/** @brief CCRSD: color calculation ratios of the sprite registers 6 and 7 */
 # define JO_VDP2_CCRSD       (*(volatile unsigned short *)0x25F80106) // 0x0
+/** @brief CCRNA: color calculation ratios of NBG0 and NBG1 */
 # define JO_VDP2_CCRNA       (*(volatile unsigned short *)0x25F80108) // 0x0
+/** @brief CCRNB: color calculation ratios of NBG2 and NBG3 */
 # define JO_VDP2_CCRNB       (*(volatile unsigned short *)0x25F8010A) // 0x0
+/** @brief CCRR: color calculation ratio of RBG0 */
 # define JO_VDP2_CCRR        (*(volatile unsigned short *)0x25F8010C) // 0x0
+/** @brief CCRLB: color calculation ratios of the line color screen and of the back screen */
 # define JO_VDP2_CCRLB       (*(volatile unsigned short *)0x25F8010E) // 0x0
 
+/** @brief CLOFEN: color offset enable of each screen */
 # define JO_VDP2_CLOFEN      (*(volatile unsigned short *)0x25F80110) // 0x0
+/** @brief CLOFSL: color offset select of each screen (offset A or B) */
 # define JO_VDP2_CLOFSL      (*(volatile unsigned short *)0x25F80112) // 0x0
+/** @brief COAR: color offset A, red (signed, 9 bits) */
 # define JO_VDP2_COAR        (*(volatile unsigned short *)0x25F80114) // 0x0
+/** @brief COAG: color offset A, green (signed, 9 bits) */
 # define JO_VDP2_COAG        (*(volatile unsigned short *)0x25F80116) // 0x0
+/** @brief COAB: color offset A, blue (signed, 9 bits) */
 # define JO_VDP2_COAB        (*(volatile unsigned short *)0x25F80118) // 0x0
+/** @brief COBR: color offset B, red (signed, 9 bits) */
 # define JO_VDP2_COBR        (*(volatile unsigned short *)0x25F8011A) // 0x0
+/** @brief COBG: color offset B, green (signed, 9 bits) */
 # define JO_VDP2_COBG        (*(volatile unsigned short *)0x25F8011C) // 0x0
+/** @brief COBB: color offset B, blue (signed, 9 bits) */
 # define JO_VDP2_COBB        (*(volatile unsigned short *)0x25F8011E) // 0x0
 
 /*
@@ -446,8 +593,9 @@ bit->  /----15----|----14----|----13----|----12----|----11----|----10----|----09
 # define JO_WORK_RAM_UNKNOWN_USAGE              (0x06002000)
 /** @brief User area */
 # define JO_WORK_RAM_USER_PROGRAM_AND_DATA      (0x06004000)
-/** @brief Start of the engine work area (VDP1 command lists, 3D buffers, etc): after the program and its data (see jo.linker) */
+/** @brief Symbol of the linker at the start of the engine work area (see JO_WORK_RAM_ENGINE_WORK) */
 extern unsigned int                             _jo_work_start;
+/** @brief Start of the engine work area (VDP1 command lists, 3D buffers, etc): after the program and its data (see jo.linker) */
 # define JO_WORK_RAM_ENGINE_WORK                ((unsigned int)&_jo_work_start)
 /** @brief End of the user area (the free high work RAM after the engine work area is given to jo_malloc()) */
 # define JO_WORK_RAM_USER_PROGRAM_AND_DATA_END  (JO_WORK_RAM_ENGINE_WORK)
@@ -492,9 +640,10 @@ extern unsigned int                             _jo_work_start;
 #else
 # define JO_LOW_WORK_RAM_CODE
 #endif
-/** @brief The end of the functions JO_LOW_WORK_RAM_CODE in the low work RAM (see jo.linker): the low work RAM free after it
- *  (JO_WORK_RAM_LOW without JO_COMPILE_WITH_LOW_WORK_RAM_CODE) */
+/** @brief Symbol of the linker at the end of the functions JO_LOW_WORK_RAM_CODE in the low work RAM (see JO_LOW_WORK_RAM_FREE) */
 extern unsigned char                            __jo_low_work_ram_end[];
+/** @brief The low work RAM free: after the functions JO_LOW_WORK_RAM_CODE (see jo.linker), JO_WORK_RAM_LOW without
+ *  JO_COMPILE_WITH_LOW_WORK_RAM_CODE */
 # define JO_LOW_WORK_RAM_FREE                   ((unsigned char *)__jo_low_work_ram_end)
 
 /** @brief Put a variable in the engine work area (not cleared by the program loader, cleared at startup) */
@@ -529,12 +678,17 @@ extern unsigned char                            __jo_low_work_ram_end[];
 # define JO_SCU_ASR0                (*(volatile unsigned int *)0x25FE00B0)
 /** @brief SCU A-bus refresh register */
 # define JO_SCU_AREF                (*(volatile unsigned int *)0x25FE00B8)
-/** @brief SCU DMA level N (0 to 2): read address, write address (or indirect table), byte count, address add, enable, mode */
+/** @brief SCU DMA level N (0 to 2): read address */
 # define JO_SCU_DMA_READ(N)         (*(volatile unsigned int *)(0x25FE0000 + (N) * 0x20))
+/** @brief SCU DMA level N (0 to 2): write address (or address of the indirect table) */
 # define JO_SCU_DMA_WRITE(N)        (*(volatile unsigned int *)(0x25FE0004 + (N) * 0x20))
+/** @brief SCU DMA level N (0 to 2): byte count */
 # define JO_SCU_DMA_COUNT(N)        (*(volatile unsigned int *)(0x25FE0008 + (N) * 0x20))
+/** @brief SCU DMA level N (0 to 2): address add (JO_SCU_DMA_ADD_READ4_WRITE2, JO_SCU_DMA_ADD_READ4_WRITE4) */
 # define JO_SCU_DMA_ADD(N)          (*(volatile unsigned int *)(0x25FE000C + (N) * 0x20))
+/** @brief SCU DMA level N (0 to 2): enable and start (JO_SCU_DMA_ENABLE_START, JO_SCU_DMA_ENABLE_ONLY) */
 # define JO_SCU_DMA_ENABLE(N)       (*(volatile unsigned int *)(0x25FE0010 + (N) * 0x20))
+/** @brief SCU DMA level N (0 to 2): mode and start factor (JO_SCU_DMA_MODE_DIRECT, JO_SCU_DMA_MODE_INDIRECT, ...) */
 # define JO_SCU_DMA_MODE(N)         (*(volatile unsigned int *)(0x25FE0014 + (N) * 0x20))
 /** @brief SCU DMA status register */
 # define JO_SCU_DMA_STATUS          (*(volatile unsigned int *)0x25FE007C)
@@ -561,25 +715,40 @@ extern unsigned char                            __jo_low_work_ram_end[];
 /** @brief Address of a memory for the SCU DMA: its physical address (without the cache bits) */
 # define JO_SCU_ADDRESS(ADDR)       ((unsigned int)(ADDR) & 0x07FFFFFF)
 
-/** @brief SCU interrupt mask bits */
+/** @brief SCU interrupt mask bit: start of the vertical blanking */
 # define JO_SCU_INT_VBLANK_IN       (1 << 0)
+/** @brief SCU interrupt mask bit: end of the vertical blanking */
 # define JO_SCU_INT_VBLANK_OUT      (1 << 1)
+/** @brief SCU interrupt mask bit: start of the horizontal blanking */
 # define JO_SCU_INT_HBLANK_IN       (1 << 2)
+/** @brief SCU interrupt mask bit: SCU timer 0 */
 # define JO_SCU_INT_TIMER0          (1 << 3)
+/** @brief SCU interrupt mask bit: SCU timer 1 */
 # define JO_SCU_INT_TIMER1          (1 << 4)
+/** @brief SCU interrupt mask bit: sound request of the 68000 */
 # define JO_SCU_INT_SOUND           (1 << 6)
+/** @brief SCU interrupt mask bit: SMPC (system manager) */
 # define JO_SCU_INT_SMPC            (1 << 7)
+/** @brief SCU interrupt mask bit: VDP1 end of drawing */
 # define JO_SCU_INT_SPRITE_END      (1 << 13)
+/** @brief SCU interrupt mask: all the interrupts */
 # define JO_SCU_INT_ALL             (0x0000BFFF)
 
-/** @brief SH-2 interrupt vectors used by the SCU */
+/** @brief SH-2 interrupt vector of the SCU: start of the vertical blanking */
 # define JO_VECTOR_VBLANK_IN        (0x40)
+/** @brief SH-2 interrupt vector of the SCU: end of the vertical blanking */
 # define JO_VECTOR_VBLANK_OUT       (0x41)
+/** @brief SH-2 interrupt vector of the SCU: start of the horizontal blanking */
 # define JO_VECTOR_HBLANK_IN        (0x42)
+/** @brief SH-2 interrupt vector of the SCU: SCU timer 0 */
 # define JO_VECTOR_TIMER0           (0x43)
+/** @brief SH-2 interrupt vector of the SCU: SCU timer 1 */
 # define JO_VECTOR_TIMER1           (0x44)
+/** @brief SH-2 interrupt vector of the SCU: sound request of the 68000 */
 # define JO_VECTOR_SOUND            (0x46)
+/** @brief SH-2 interrupt vector of the SCU: SMPC (system manager) */
 # define JO_VECTOR_SMPC             (0x47)
+/** @brief SH-2 interrupt vector of the SCU: VDP1 end of drawing */
 # define JO_VECTOR_SPRITE_END       (0x4D)
 
 /*
@@ -864,6 +1033,7 @@ static  __jo_force_inline void      jo_cpu_pause(void)
 /** @brief The registers of the DSP of the SCSP: coefficients (0x700), memory addresses (0x780), program (0x800, 128
  *  steps of 4 words) */
 # define JO_SCSP_DSP_AREA                   (0x25B00700)
+/** @brief Size of the registers of the DSP of the SCSP (JO_SCSP_DSP_AREA) */
 # define JO_SCSP_DSP_AREA_SIZE              (0x500)
 /** @brief The coefficients of the DSP (64 words: 13 bits, bits 15-3), offset in JO_SCSP_DSP_AREA */
 # define JO_SCSP_DSP_COEF                   (0x000)
