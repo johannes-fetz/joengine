@@ -93,6 +93,9 @@ void	jo_audio_init(void);
  *  @remarks JO_CD_SECTOR_SIZE = 2352 in the makefile makes a single image (game.bin with the data and the audio
  *  tracks, and game.cue): what the burning tools and all the emulators read. Mednafen refuses a cue sheet that points
  *  into a folder (JO_CD_AUDIO_DIR without JO_CD_SECTOR_SIZE = 2352) unless its setting filesys.untrusted_fip_check is 0
+ *  @remarks A read of a file stops the CD audio. The drive is looked at during the first seconds (in jo_core_run(), not
+ *  with a music streamed by jo_audio_play_music()): still paused, the play is sent again (a play lost, or stopped by a
+ *  read done just after it); the files read in the background are waited for first
  *  @warning Requires JO_COMPILE_WITH_FS_MODULE
  */
 void	jo_audio_play_cd_track(const int from_track, const int to_track, const bool repeat_infinitely);
