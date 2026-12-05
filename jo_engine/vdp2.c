@@ -2559,6 +2559,40 @@ void                                jo_vdp2_set_border_uses_background_color(con
     JO_VDP2_SET(JO_VDP2_TVMD, __jo_vdp2_tvmd | (JO_VDP2_GET(JO_VDP2_TVMD) & JO_VDP2_TVMD_DISPLAY));
 }
 
+/** @brief The weight of the second color in jo_color_mix() for the whole of it */
+#define JO_COLOR_MIX_ONE                    (256)
+/** @brief Fraction bits of the weight of jo_color_mix() stepped along a gradient */
+#define JO_GRADIENT_FRACTION_BITS           (16)
+
+void                                jo_color_gradient(const jo_color_stop * const stops, const int count, jo_color * const colors, const int length)
+{
+    int                             stop;
+    int                             line;
+    int                             lines;
+    int                             weight;
+    int                             step;
+
+#ifdef JO_DEBUG
+    if (stops == JO_NULL || colors == JO_NULL || count <= 0)
+    {
+        jo_core_error("no stops or no colors");
+        return ;
+    }
+#endif
+    for (line = 0; line < length && line < stops[0].line; ++line)
+        colors[line] = stops[0].color;
+    for (stop = 1; stop < count; ++stop)
+    {
+        if ((lines = stops[stop].line - stops[stop - 1].line) <= 0)
+            continue;
+        step = ((JO_COLOR_MIX_ONE << JO_GRADIENT_FRACTION_BITS) + lines - 1) / lines;
+        for (weight = (line - stops[stop - 1].line) * step; line < length && line < stops[stop].line; ++line, weight += step)
+            colors[line] = jo_color_mix(stops[stop - 1].color, stops[stop].color, weight >> JO_GRADIENT_FRACTION_BITS);
+    }
+    for (; line < length; ++line)
+        colors[line] = stops[count - 1].color;
+}
+
 /** @brief Back screen color tables (one color per line), the table displayed changes at each call */
 static jo_color                     *back_color_lines[2] = {JO_NULL, JO_NULL};
 static int                          back_color_lines_index = 0;
@@ -3822,6 +3856,45 @@ int                             *jo_vdp2_next_nbg1_line_scroll_xy(void)
     return (table);
 }
 
+bool                            jo_vdp2_set_nbg1_line_scroll_bands(const jo_line_scroll_band * const bands, const int count, const int x, const int y)
+{
+    int                         *table;
+    int                         band;
+    int                         line;
+    int                         left;
+    jo_fixed                    speed;
+    jo_fixed                    step;
+
+#ifdef JO_DEBUG
+    if (bands == JO_NULL && count > 0)
+    {
+        jo_core_error("bands is null");
+        return (false);
+    }
+#endif
+    if ((table = jo_vdp2_next_nbg1_line_scroll_xy()) == JO_NULL)
+        return (false);
+    line = 0;
+    speed = 0;
+    for (band = 0; band < count && line < JO_NBG1_SCROLL_XY_TABLE_LINES; ++band)
+    {
+        speed = bands[band].top_speed;
+        step = bands[band].lines > 0 ? (bands[band].bottom_speed - speed) / bands[band].lines : 0;
+        for (left = bands[band].lines; left > 0 && line < JO_NBG1_SCROLL_XY_TABLE_LINES; --left, ++line, speed += step)
+        {
+            table[JO_MULT_BY_2(line)] = x * speed;
+            table[JO_MULT_BY_2(line) + 1] = jo_int2fixed(line) + y * speed;
+        }
+        speed = bands[band].bottom_speed;
+    }
+    for (; line < JO_NBG1_SCROLL_XY_TABLE_LINES; ++line)
+    {
+        table[JO_MULT_BY_2(line)] = x * speed;
+        table[JO_MULT_BY_2(line) + 1] = jo_int2fixed(line) + y * speed;
+    }
+    return (true);
+}
+
 int                             *jo_vdp2_enable_nbg1_line_scroll(void)
 {
     // (the 256 colors bitmap of the screen (jo_vdp2_set_nbg1_8bits_bitmap()) fills the banks A0 and A1: kept, the table in
@@ -3964,6 +4037,80 @@ void			                jo_vdp2_set_nbg3_8bits_image(jo_img_8bits *img, int palet
         JO_ADD_FLAG(screen_flags, JO_NBG3_SCREEN);
         jo_vdp2_set_displayed_screens(screen_flags);
     }
+}
+
+bool                            __jo_vdp2_set_tile_screen(const jo_scroll_screen screen, const unsigned int cell_size,
+                                                          unsigned char ** const cell, unsigned short ** const map)
+{
+    unsigned char               **cells;
+    unsigned short              **maps;
+    jo_vdp2_ram_usage           cell_usage;
+    jo_vdp2_ram_usage           map_usage;
+    int                         n;
+
+    switch (screen)
+    {
+#ifndef JO_COMPILE_WITH_PRINTF_SUPPORT
+        case JO_NBG0_SCREEN:
+            n = JO_VDP2_SCREEN_NBG0;
+            cells = &nbg0_cell;
+            maps = &nbg0_map;
+            cell_usage = JO_VDP2_RAM_CELL_NBG0;
+            map_usage = JO_VDP2_RAM_MAP_NBG0;
+            break;
+#endif
+        case JO_NBG1_SCREEN:
+            __jo_switch_to_8bits_mode();
+            n = JO_VDP2_SCREEN_NBG1;
+            cells = &nbg1_cell;
+            maps = &nbg1_map;
+            cell_usage = JO_VDP2_RAM_CELL_NBG1;
+            map_usage = JO_VDP2_RAM_MAP_NBG1;
+            break;
+        case JO_NBG2_SCREEN:
+            n = JO_VDP2_SCREEN_NBG2;
+            cells = &nbg2_cell;
+            maps = &nbg2_map;
+            cell_usage = JO_VDP2_RAM_CELL_NBG2;
+            map_usage = JO_VDP2_RAM_MAP_NBG2;
+            break;
+        case JO_NBG3_SCREEN:
+            n = JO_VDP2_SCREEN_NBG3;
+            cells = &nbg3_cell;
+            maps = &nbg3_map;
+            cell_usage = JO_VDP2_RAM_CELL_NBG3;
+            map_usage = JO_VDP2_RAM_MAP_NBG3;
+            break;
+        default:
+            return (false);
+    }
+    if (*cells != JO_NULL)
+    {
+        jo_vdp2_free(*cells);
+        *cells = JO_NULL;
+    }
+    jo_vdp2_set_plane_size(n, 0);
+    jo_vdp2_set_character_mode(n, JO_VDP2_COLOR_256, 0);
+    if (*maps == JO_NULL)
+        *maps = (unsigned short *)jo_vdp2_malloc(map_usage, JO_VDP2_MAP_SIZE);
+    // (the characters of the 4 screens spread over the banks, each bank read 4 times at most in T0 to T3: NBG0 and NBG1 in
+    // A, NBG2 in B0, NBG3 in B1 with the text of jo_printf(). NBG2 and NBG3 both in B1 with the text, the characters of
+    // NBG3 had no access slot: garbage displayed)
+    if (n == JO_VDP2_SCREEN_NBG2)
+        *cells = (unsigned char *)__jo_vdp2_malloc_near(cell_usage, cell_size, (const void *)JO_VDP2_VRAM_B0);
+    else
+        *cells = (unsigned char *)jo_vdp2_malloc(n == JO_VDP2_SCREEN_NBG0 ? JO_VDP2_RAM_CELL_NBG1 : cell_usage, cell_size);
+    if (n == JO_VDP2_SCREEN_NBG2 || n == JO_VDP2_SCREEN_NBG3)
+        *maps = jo_vdp2_map_near_cells(*maps, map_usage, *cells);
+    if (*maps == JO_NULL || *cells == JO_NULL)
+        return (false);
+    jo_vdp2_set_map(n, *maps);
+    jo_vdp2_set_cell(n, *cells, JO_VDP2_PATTERN_1WORD | JO_VDP2_PATTERN_12BIT);
+    *cell = *cells;
+    *map = *maps;
+    JO_ADD_FLAG(screen_flags, screen);
+    jo_vdp2_set_displayed_screens(screen_flags);
+    return (true);
 }
 
 #ifndef JO_COMPILE_WITH_PRINTF_SUPPORT

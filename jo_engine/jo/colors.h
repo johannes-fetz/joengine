@@ -127,6 +127,24 @@ static  __jo_force_inline jo_color  jo_color_mix(const jo_color a, const jo_colo
     return (JO_COLOR_SATURN_RGB(r, g, bl));
 }
 
+/** @brief A color of a gradient (jo_color_gradient()) */
+typedef struct
+{
+    /** @brief Its index in the table (a line of the screen) */
+    int                             line;
+    jo_color                        color;
+}                                   jo_color_stop;
+
+/** @brief Fill a table with a gradient: the colors between the stops interpolated (jo_color_mix())
+ *  @param stops The colors, by growing line
+ *  @param count Stops (at least 1)
+ *  @param colors The table to fill
+ *  @param length Entries of the table: before the first stop the first color, after the last one the last color
+ *  @remarks A sky for jo_set_background_line_colors() (JO_TV_HEIGHT colors), a fog for jo_vdp2_set_line_colors(), a ramp of
+ *  a palette
+ */
+void                                jo_color_gradient(const jo_color_stop * const stops, const int count, jo_color * const colors, const int length);
+
 
 /** @brief Set color filter A for scroll screen
  *  @param screens Scroll screens (You can pass multiple value using pipe(|). Example: JO_SPRITE_SCREEN|JO_NBG0_SCREEN)

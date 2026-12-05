@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<map version="1.10" tiledversion="1.11.2" orientation="orthogonal" renderorder="right-down" width="32" height="15" tilewidth="16" tileheight="16" infinite="0">
+ <tileset firstgid="1" name="forest" tilewidth="16" tileheight="16" tilecount="480" columns="32">
+  <image source="forest.png" width="512" height="240"/>
+ </tileset>
+ <layer id="1" name="forest" width="32" height="15">
+  <data encoding="base64" compression="gzip">H4sIAIR0FGsC/w3DA5gWBgAA0P+ybV22bV22bdu267Jt27Zt295qqK3mve97LygQCIQxrOEMbwQjGsnIRjGq0YxuDGMay9jGMa7xjG8CE5rIxCYxqclMbgqDTWkqU5vGtKYzvRnMaCYzm8WsZjO7OcxpLnObx7zmM78FLGghC1vEohazuCUsaSlLG2IZy1rO8lawopWsbBWrWs3q1rCmtaxtHetaz/o2sKGNbGwTm9rM5rawpa1sbRvb2s72drCjnexsF7vaze72sKe97G0f+9rP/g5woIMc7BCHOszhjnCkoxztGMc6zvFOMNSJTnKyU5zqNKc7w5nOcrZznOs857vAhS5ysUtc6jKXu8KVrnK1a1zrOte7wY1ucrNb3Oo2t7vDne5yt3vc6z73e8CDHvKwRzzqMY97wpOe8rRnPOs5z3vBi17ysle86jWve8Ob3vK2d7zrPe/7wIc+8rFPfOozn/vCl77ytW986zvf+8GP/uCPfvKzP/mzv/irX/zqb/7uN7/7h3/6l3/7j//6n4EgDGNYwxneCEY0kpGNYlSjGd0YxjSWsY1jXOMZ3wQmNJGJTWJSk5ncFAab0lSmNo1pTWd6M5jRTGY2i1nNZnZzmNNc5jaPec1nfgtY0EIWtohFLWZxS1jSUpY2xDKWtZzlrWBFK1nZKla1mtWtYU1rWds61rWe9W1gQxvZ2CY2tZnNbWFLW9naNra1ne3tYEc72dkudrWb3e1hT3vZ2z72tZ/9HeBABznYIQ51mMMd4UhHOdoxjnWc451gqBOd5GSnONVpTneGM53lbOc413nOd4ELXeRil7jUZS53hStd5WrXuNZ1rneDG93kZre41W1ud4c73eVu97jXfe73gAc95GGPeNRjHveEJz3lac941nOe94IXveRlr3jVa173hje95W3veNd73veBD33kY5/41Gc+DwoE/gdJXUPrgAcAAA==</data>
+ </layer>
+</map>

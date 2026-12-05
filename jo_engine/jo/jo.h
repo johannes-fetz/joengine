@@ -66,6 +66,7 @@
 #include "hitbox.h"
 #include "sprite_animator.h"
 #include "map.h"
+#include "tilemap.h"
 #include "mode7.h"
 #include "physics.h"
 #include "3d.h"
