@@ -74,21 +74,28 @@ static  __jo_force_inline unsigned int jo_time_peek_int(jo_time_memory_address a
     return (*(volatile unsigned int *)(addr));
 }
 
+/** @brief Read the Free Running Counter with interrupts already masked (internal usage). */
+static  __jo_force_inline unsigned int __jo_time_get_frc_masked(void)
+{
+    // Reading the high byte latches the low byte.
+    const unsigned int high = jo_time_peek_byte(RegisterHighFRC);
+    const unsigned int low = jo_time_peek_byte(RegisterLowFRC);
+
+    return (high << 8 | low);
+}
+
 /** @brief Get Free Running Counter value */
 static  __jo_force_inline int jo_time_get_frc(void)
 {
     unsigned int sr;
-    unsigned int high;
-    unsigned int low;
+    unsigned int counter;
 
-    // (the high byte first: its read latches the low byte in the only temporary register of the timer, an interrupt that
-    // reads the timer between the 2 reads changed it: masked. The order of the 2 operands of | is not fixed by C)
+    // An interrupt that reads the counter can replace the latched low byte.
     __asm__ volatile ("stc sr, %0" : "=r" (sr) : : "memory");
     __asm__ volatile ("ldc %0, sr" : : "r" (sr | 0xF0) : "memory");
-    high = jo_time_peek_byte(RegisterHighFRC);
-    low = jo_time_peek_byte(RegisterLowFRC);
+    counter = __jo_time_get_frc_masked();
     __asm__ volatile ("ldc %0, sr" : : "r" (sr) : "memory");
-    return ((int)(high << 8 | low));
+    return ((int)counter);
 }
 
 static  __jo_force_inline void jo_time_set_frc(unsigned short reg)

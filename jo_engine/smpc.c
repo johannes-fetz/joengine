@@ -394,8 +394,15 @@ static void __attribute__((interrupt_handler)) jo_smpc_handler(void)
         jo_smpc_read_status();
     else
     {
-        for (JO_ZERO(i); i < JO_SMPC_OUTPUT_REGISTER_COUNT && __jo_smpc_intback_length < JO_SMPC_INTBACK_BUFFER_SIZE; ++i)
-            __jo_smpc_intback_buffer[__jo_smpc_intback_length++] = jo_smpc_read_byte(JO_SMPC_OREG(i));
+        // The buffer holds whole batches of 32 registers. A full buffer can skip the batch.
+        if (__jo_smpc_intback_length < JO_SMPC_INTBACK_BUFFER_SIZE)
+        {
+            unsigned char *dst = __jo_smpc_intback_buffer + __jo_smpc_intback_length;
+
+            for (JO_ZERO(i); i < JO_SMPC_OUTPUT_REGISTER_COUNT; ++i)
+                dst[i] = jo_smpc_read_byte(JO_SMPC_OREG(i));
+            __jo_smpc_intback_length += JO_SMPC_OUTPUT_REGISTER_COUNT;
+        }
     }
     if (sr & JO_SMPC_STATUS_MORE_DATA)
     {

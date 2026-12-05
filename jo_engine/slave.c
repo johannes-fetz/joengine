@@ -196,7 +196,7 @@ static void                         jo_slave_sleep_init(void)
 }
 #endif
 
-inline int			jo_core_add_slave_callback(const jo_event_callback callback)
+int			jo_core_add_slave_callback(const jo_event_callback callback)
 {
     jo_node         *node;
 
@@ -231,7 +231,7 @@ void                                __jo_slave_callbacks_done(void)
     JO_SLAVE_REMOVED_COUNT = 0;
 }
 
-inline void    jo_core_remove_slave_callback(const int event_id)
+void           jo_core_remove_slave_callback(const int event_id)
 {
     unsigned int                    count;
 
@@ -304,9 +304,10 @@ static void                         jo_slave_main(void)
     if (JO_SLAVE_GIVE_UP == JO_SLAVE_GIVE_UP_DONE)
         for (;;)
             __jo_core_pause();
+    // Only the slave advances the tail after initialization.
+    tail = JO_SLAVE_QUEUE_TAIL;
     for (;;)
     {
-        tail = JO_SLAVE_QUEUE_TAIL;
         if (JO_SLAVE_QUEUE_HEAD == tail)
         {
             // The time spent waiting, the user jobs done, before the master CPU waits for the slave CPU (it wakes up the
@@ -346,7 +347,7 @@ static void                         jo_slave_main(void)
         jo_profile_begin(JO_PROFILE_SLAVE);
         function(argument);
         jo_profile_end(JO_PROFILE_SLAVE);
-        JO_SLAVE_QUEUE_TAIL = tail + 1;
+        JO_SLAVE_QUEUE_TAIL = ++tail;
     }
 }
 
@@ -425,21 +426,44 @@ static void                         jo_core_slave_bootstrap(void *param)
     JO_SLAVE_USER_DONE = JO_SLAVE_USER_DONE + 1;
 }
 
-inline void                        jo_core_wait_for_slave(void)
+static __attribute__((noinline)) void jo_core_wait_for_slave_jobs(unsigned int added)
+{
+    unsigned int                    polls = 0;
+    unsigned int                    done;
+
+    do
+    {
+        do
+        {
+            // Repeat the wake-up in case it arrived just before the slave CPU entered SLEEP.
+            if ((polls++ & 63) == 63)
+                JO_SLAVE_WAKE_UP = JO_SLAVE_WAKE_UP_VALUE;
+            done = JO_SLAVE_USER_DONE;
+        }
+        while ((int)(done - added) < 0);
+        // An interrupt on the master may have submitted more work during the wait.
+        added = JO_SLAVE_USER_ADDED;
+    }
+    while (done != added);
+}
+
+void                               jo_core_wait_for_slave(void)
 {
     unsigned int                    start;
     unsigned int                    waited;
     unsigned int                    idle;
+    unsigned int                    done;
+    unsigned int                    added;
 
     jo_profile_begin(JO_PROFILE_WAIT_SLAVE);
     // All the callbacks given to jo_core_exec_on_slave() are done (the slave CPU is woken up: it stops counting its idle time)
     start = jo_time_get_frc();
     JO_SLAVE_MASTER_WAITING = 1;
     JO_SLAVE_WAKE_UP = JO_SLAVE_WAKE_UP_VALUE;
-    // (written again now and then: a wake-up lost by the slave CPU between its test and its SLEEP, see jo_slave_main())
-    for (JO_ZERO(waited); JO_SLAVE_USER_DONE != JO_SLAVE_USER_ADDED; ++waited)
-        if ((waited & 63) == 63)
-            JO_SLAVE_WAKE_UP = JO_SLAVE_WAKE_UP_VALUE;
+    done = JO_SLAVE_USER_DONE;
+    added = JO_SLAVE_USER_ADDED;
+    if (done != added)
+        jo_core_wait_for_slave_jobs(added);
     waited = (jo_time_get_frc() - start) & 0xFFFF;
     // The data written by the slave CPU
     jo_cpu_cache_purge();
@@ -451,12 +475,12 @@ inline void                        jo_core_wait_for_slave(void)
     jo_profile_end(JO_PROFILE_WAIT_SLAVE);
 }
 
-inline int                         jo_core_slave_idle_time(void)
+int                                jo_core_slave_idle_time(void)
 {
     return (__jo_slave_idle_time);
 }
 
-inline int                         jo_core_master_wait_time(void)
+int                                jo_core_master_wait_time(void)
 {
     return (__jo_slave_master_wait_time);
 }
@@ -521,7 +545,7 @@ void                                jo_core_split_rows(jo_core_split * const spl
     split->master_share = JO_MAX(1U, JO_MIN(65535U, (split->master_share + share) >> 1));
 }
 
-inline void                        jo_core_exec_on_slave(jo_slave_callback callback)
+void                               jo_core_exec_on_slave(jo_slave_callback callback)
 {
     JO_SLAVE_MASTER_WAITING = 0;
     JO_SLAVE_USER_ADDED = JO_SLAVE_USER_ADDED + 1;

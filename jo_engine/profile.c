@@ -334,31 +334,28 @@ void                                        jo_profile_sampling_stop(void)
 
 void                                        __jo_profile_end_frame(void)
 {
-    volatile jo_profile_cpu                 *cpu;
+    volatile jo_profile_cpu                 * const master = &__jo_profile_cpu[0];
+    const volatile jo_profile_cpu           * const slave = (const volatile jo_profile_cpu *)JO_CACHE_THROUGH(&__jo_profile_cpu[1]);
     register int                            slot;
-    register int                            c;
-    unsigned int                            sum;
-    unsigned int                            maximum;
 
     if (++__jo_profile_frames < JO_PROFILE_FRAMES)
         return;
     JO_ZERO(__jo_profile_frames);
     for (JO_ZERO(slot); slot < JO_PROFILE_COUNT; ++slot)
     {
-        JO_ZERO(sum);
-        JO_ZERO(maximum);
-        for (JO_ZERO(c); c < 2; ++c)
-        {
-            // (the measures of the master CPU through its cache, the ones of the slave CPU without it)
-            cpu = c == 0 ? (volatile jo_profile_cpu *)&__jo_profile_cpu[0] : (volatile jo_profile_cpu *)JO_CACHE_THROUGH(&__jo_profile_cpu[1]);
-            sum += cpu->sum[slot] - __jo_profile_last_sum[c][slot];
-            __jo_profile_last_sum[c][slot] = cpu->sum[slot];
-            if (cpu->max[slot] > maximum)
-                maximum = cpu->max[slot];
-            // (the maximums of the master CPU reset here, the ones of the slave CPU by itself at its next job)
-            if (c == 0)
-                JO_ZERO(cpu->max[slot]);
-        }
+        // Use the same snapshot for the delta and the saved value even if the slave is still working.
+        const unsigned int                  master_sum = master->sum[slot];
+        const unsigned int                  slave_sum = slave->sum[slot];
+        const unsigned int                  sum = (master_sum - __jo_profile_last_sum[0][slot]) +
+                                                  (slave_sum - __jo_profile_last_sum[1][slot]);
+        const unsigned int                  master_max = master->max[slot];
+        const unsigned int                  slave_max = slave->max[slot];
+        const unsigned int                  maximum = master_max > slave_max ? master_max : slave_max;
+
+        __jo_profile_last_sum[0][slot] = master_sum;
+        __jo_profile_last_sum[1][slot] = slave_sum;
+        // The slave resets its own maxima at its next job.
+        JO_ZERO(master->max[slot]);
         if (sum != 0)
             __jo_profile_used[slot] = true;
         if (JO_PROFILE_IS_COUNT(slot))
@@ -369,8 +366,10 @@ void                                        __jo_profile_end_frame(void)
         else
         {
             // Ticks to microseconds
-            __jo_profile_average[slot] = (unsigned int)(((unsigned long long)sum * 1000000) / ((unsigned long long)__jo_profile_ticks_per_ms * JO_PROFILE_FRAMES));
-            __jo_profile_maximum[slot] = (unsigned int)(((unsigned long long)maximum * 1000000) / __jo_profile_ticks_per_ms);
+            __jo_profile_average[slot] = sum == 0 ? 0 :
+                (unsigned int)(((unsigned long long)sum * 1000000) / ((unsigned long long)__jo_profile_ticks_per_ms * JO_PROFILE_FRAMES));
+            __jo_profile_maximum[slot] = maximum == 0 ? 0 :
+                (unsigned int)(((unsigned long long)maximum * 1000000) / __jo_profile_ticks_per_ms);
         }
     }
     *(volatile bool *)JO_CACHE_THROUGH(&__jo_profile_slave_reset) = true;

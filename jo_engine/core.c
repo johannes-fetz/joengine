@@ -57,6 +57,7 @@
 #include "jo/profile.h"
 #include "internal/smpc.h"
 #include "internal/core.h"
+#include "internal/list.h"
 #include "internal/vdp1_command_pipeline.h"
 #include "internal/profile.h"
 
@@ -290,10 +291,15 @@ static  __jo_force_inline void              jo_set_a_bus_register(void)
 
 #endif
 
-/** @brief Call the callback of a node (a function: jo_list_foreach() is not inlined, it calls it by its address) */
-static void __jo_call_event(jo_node *node)
+/** @brief Call the event stored in a list node. */
+static __jo_force_inline void __jo_call_event(jo_node *node)
 {
     ((jo_event_callback)node->data.ptr)();
+}
+
+static __attribute__((noinline)) void __jo_dispatch_events(jo_list * const list)
+{
+    __jo_list_foreach(list, __jo_call_event);
 }
 
 #ifdef JO_COMPILE_WITH_DUAL_CPU_SUPPORT
@@ -308,12 +314,6 @@ static void jo_slave_callbacks(void)
         __jo_call_event(node);
 }
 #endif
-
-static void __jo_vblank_callbacks(void)
-{
-    jo_list_foreach(&__vblank_callbacks, __jo_call_event);
-}
-
 
 /** @brief Minimum size of a free area of the high work RAM given to jo_malloc() */
 #define JO_MIN_FREE_HIGH_WORK_RAM_ZONE  (1024)
@@ -471,7 +471,7 @@ static void __attribute__((interrupt_handler)) jo_core_vblank_in_handler(void)
     if (__jo_core_music_vblank != JO_NULL)
         __jo_core_music_vblank();
     if (__vblank_callbacks.count)
-        __jo_vblank_callbacks();
+        __jo_dispatch_events(&__vblank_callbacks);
     // Requests the SMPC status and the peripheral data (like the Sega libraries, during the VBLANK)
     __jo_smpc_vblank_in();
     // The quotient can only be written by a division: quotient / 1
@@ -526,6 +526,8 @@ static void                                 jo_core_init_system(void)
 void                                        __jo_core_synch(void)
 {
     unsigned int                            target;
+    unsigned int                            vblank;
+    unsigned int                            frame_fields;
 #if defined(JO_CORE_EXCEPTION_SCREEN) && defined(JO_CORE_WATCHDOG)
     unsigned int                            previous[4];
     const void                              *corrupt;
@@ -557,23 +559,31 @@ void                                        __jo_core_synch(void)
 #endif
     }
     jo_profile_end(JO_PROFILE_VSYNC);
-    jo_profile_count(JO_PROFILE_VBLANKS, 100 * (__jo_core_vblank_count - __jo_core_last_synch_vblank));
+    vblank = __jo_core_vblank_count;
+    frame_fields = vblank - __jo_core_last_synch_vblank;
+    jo_profile_count(JO_PROFILE_VBLANKS, 100 * frame_fields);
     // The frames really shown (see jo_core_get_fps()): a frame is late when it took more VBLANK than jo_core_get_framerate() (not
     // the first one: the time of the loading before it)
     if (__jo_core_fps_vblank == 0)
-        __jo_core_fps_vblank = __jo_core_vblank_count;
+        __jo_core_fps_vblank = vblank;
     else
     {
-        if (__jo_core_vblank_count - __jo_core_last_synch_vblank > __jo_core_framerate)
+        const unsigned int                  elapsed = vblank - __jo_core_fps_vblank;
+
+        if (frame_fields > __jo_core_framerate)
             ++__jo_core_late_frames;
         ++__jo_core_fps_frames;
-        // (every 2 seconds: 120 VBLANK in NTSC, 100 in PAL. Rounded)
-        if (__jo_core_vblank_count - __jo_core_fps_vblank >= 2 * (unsigned int)jo_core_get_refresh_rate())
+        // The two-second window needs at least 100 fields. Read the TV standard only near its end.
+        if (elapsed >= 100)
         {
-            __jo_core_fps = (int)((__jo_core_fps_frames * (unsigned int)jo_core_get_refresh_rate() * 2 + (__jo_core_vblank_count - __jo_core_fps_vblank)) /
-                                  (2 * (__jo_core_vblank_count - __jo_core_fps_vblank)));
-            JO_ZERO(__jo_core_fps_frames);
-            __jo_core_fps_vblank = __jo_core_vblank_count;
+            const unsigned int              interval = 2 * (unsigned int)jo_core_get_refresh_rate();
+
+            if (elapsed >= interval)
+            {
+                __jo_core_fps = (int)((__jo_core_fps_frames * interval + elapsed) / (2 * elapsed));
+                JO_ZERO(__jo_core_fps_frames);
+                __jo_core_fps_vblank = vblank;
+            }
         }
     }
     __jo_core_last_synch_vblank = __jo_core_vblank_count;
@@ -780,7 +790,7 @@ void			    jo_core_init(const jo_color back_color)
 #endif
 }
 
-inline int			jo_core_add_vblank_callback(const jo_event_callback callback)
+int			jo_core_add_vblank_callback(const jo_event_callback callback)
 {
     jo_node         *node;
 
@@ -797,7 +807,7 @@ inline int			jo_core_add_vblank_callback(const jo_event_callback callback)
     return (int)node;
 }
 
-inline void    jo_core_remove_vblank_callback(const int vblank_event_id)
+void           jo_core_remove_vblank_callback(const int vblank_event_id)
 {
 #ifdef JO_DEBUG
     if (vblank_event_id == 0)
@@ -809,7 +819,7 @@ inline void    jo_core_remove_vblank_callback(const int vblank_event_id)
     jo_list_remove(&__vblank_callbacks, (jo_node *)vblank_event_id);
 }
 
-inline int			jo_core_add_callback(const jo_event_callback callback)
+int			jo_core_add_callback(const jo_event_callback callback)
 {
     jo_node         *node;
 
@@ -826,7 +836,7 @@ inline int			jo_core_add_callback(const jo_event_callback callback)
     return (int)node;
 }
 
-inline void    jo_core_remove_callback(const int event_id)
+void           jo_core_remove_callback(const int event_id)
 {
 #ifdef JO_DEBUG
     if (event_id == 0)
@@ -1565,6 +1575,9 @@ void			        jo_core_run(void)
     jo_profile_begin(JO_PROFILE_FRAME);
     for (;;)
     {
+#ifdef JO_COMPILE_WITH_DUAL_CPU_SUPPORT
+        bool slave_callbacks_started;
+#endif
         // The callbacks of a frame: their VDP2 scroll and rotation parameters are applied with its image (see
         // __jo_vdp2_end_frame())
         __jo_core_frame_open = true;
@@ -1602,7 +1615,8 @@ void			        jo_core_run(void)
 #endif
 
 #ifdef JO_COMPILE_WITH_DUAL_CPU_SUPPORT
-        if (__slave_callbacks.count)
+        slave_callbacks_started = __slave_callbacks.count != 0;
+        if (slave_callbacks_started)
         {
             *(volatile bool *)JO_CACHE_THROUGH(&__jo_slave_callbacks_running) = true;
             jo_core_exec_on_slave(jo_slave_callbacks);
@@ -1622,10 +1636,10 @@ void			        jo_core_run(void)
             jo_fs_do_background_jobs();
 #endif
         jo_profile_begin(JO_PROFILE_CALLBACKS);
-        jo_list_foreach(&__callbacks, __jo_call_event);
+        __jo_dispatch_events(&__callbacks);
         jo_profile_end(JO_PROFILE_CALLBACKS);
 #ifdef JO_COMPILE_WITH_DUAL_CPU_SUPPORT
-        if (*(volatile bool *)JO_CACHE_THROUGH(&__jo_slave_callbacks_running))
+        if (slave_callbacks_started)
         {
             jo_core_wait_for_slave();
             __jo_slave_callbacks_done();

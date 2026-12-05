@@ -39,6 +39,7 @@
 #include "jo/malloc.h"
 #include "jo/math.h"
 #include "jo/list.h"
+#include "internal/list.h"
 
 void	jo_list_init(jo_list * const list)
 {
@@ -162,21 +163,7 @@ void            jo_list_remove(jo_list * const list, const jo_node * const node_
 
 void                jo_list_foreach(jo_list * const list, jo_node_callback callback)
 {
-    jo_node         *tmp;
-    jo_node         cursor;
-
-    // (the next node in a cursor known by the list (list->foreach_next), chained to the cursors of the loops of the same
-    // list around this one (cursor.prev): jo_list_remove() moves all of them. In a local variable only, a callback that
-    // removed the next node made the loop read the freed node; with one cursor, a loop in a callback that removed the next
-    // node of the loop around it. A function: the loop was inlined in each caller)
-    cursor.prev = list->foreach_next;
-    list->foreach_next = &cursor;
-    for (tmp = list->first; tmp != JO_NULL; tmp = cursor.next)
-    {
-        cursor.next = tmp->next;
-        callback(tmp);
-    }
-    list->foreach_next = cursor.prev;
+    __jo_list_foreach(list, callback);
 }
 
 bool                jo_list_any(jo_list * const list, jo_node_any_callback callback, void *extra)
