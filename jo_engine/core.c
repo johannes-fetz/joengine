@@ -134,6 +134,9 @@ static unsigned int                         __jo_core_last_synch_vblank = 0;
 unsigned int                                __jo_core_framerate = JO_FRAMERATE;
 volatile bool                               __jo_core_frame_open = false;
 int                                         __jo_core_fps = 0;
+int                                         __jo_core_frame_ticks = 0;
+/** @brief The ticks of the frames in PAL not given yet (x the refresh rate, see jo_core_get_frame_ticks()) */
+static int                                  __jo_core_tick_rest = 0;
 unsigned int                                __jo_core_late_frames = 0;
 static unsigned int                         __jo_core_fps_frames = 0;
 static unsigned int                         __jo_core_fps_vblank = 0;
@@ -569,6 +572,14 @@ void                                        __jo_core_synch(void)
         JO_ZERO(__jo_core_fps_frames);
     }
     jo_profile_count(JO_PROFILE_VBLANKS, 100 * frame_fields);
+    if (jo_core_get_refresh_rate() == JO_CORE_TICKS_PER_SECOND)
+        __jo_core_frame_ticks = (int)frame_fields;
+    else
+    {
+        __jo_core_tick_rest += (int)frame_fields * JO_CORE_TICKS_PER_SECOND;
+        __jo_core_frame_ticks = __jo_core_tick_rest / jo_core_get_refresh_rate();
+        __jo_core_tick_rest -= __jo_core_frame_ticks * jo_core_get_refresh_rate();
+    }
     // The frames really shown (see jo_core_get_fps()): a frame is late when it took more VBLANK than jo_core_get_framerate() (not
     // the first one: the time of the loading before it)
     if (__jo_core_fps_vblank == 0)

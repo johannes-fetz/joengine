@@ -487,6 +487,8 @@ In the makefile of the game: JO_COMPILE_WITH_CONSOLE_SUPPORT = 1.
 - `JO_CORE_MAX_FRAMERATE`: The highest frame rate value of jo_core_set_framerate() (VBLANKs per frame: 10 images per second in NTSC)
 - `jo_core_set_framerate(const int framerate) -> bool`: Change the frame rate while the program runs (60 images per second in some scenes, 30 in others)
 - `jo_core_get_framerate(void) -> int`: The frame rate (see jo_core_set_framerate())
+- `JO_CORE_TICKS_PER_SECOND`: Ticks in a second of jo_core_get_frame_ticks() (the time of the animations, see jo/model.h)
+- `jo_core_get_frame_ticks(void) -> int`: The time of the last frame in ticks of 1/60 s (JO_CORE_TICKS_PER_SECOND), the same in PAL and in NTSC: the time to add to the animations at each frame (jo_3d_model_get_pose(),...
 - `jo_core_get_fps(void) -> int`: Get the frames per second really shown, measured over the last 2 seconds
 - `jo_core_get_late_frame_count(void) -> unsigned int`: Get the count of the late frames since startup
 

@@ -470,6 +470,22 @@ static  __jo_force_inline int       jo_core_get_framerate(void)
     return ((int)__jo_core_framerate);
 }
 
+/** @brief Ticks in a second of jo_core_get_frame_ticks() (the time of the animations, see jo/model.h) */
+# define JO_CORE_TICKS_PER_SECOND           (60)
+
+/** @brief Ticks of the last frame (Internal usage, see jo_core_get_frame_ticks()) */
+extern int                          __jo_core_frame_ticks;
+
+/** @brief The time of the last frame in ticks of 1/60 s (JO_CORE_TICKS_PER_SECOND), the same in PAL and in NTSC: the time
+ *  to add to the animations at each frame (jo_3d_model_get_pose(), jo_3d_model_draw_morph())
+ *  @return Ticks: the VBLANKs of the frame in NTSC (1 at 60 images per second, 2 at 30, more for a late frame); in PAL 6
+ *  for 5 VBLANKs, the rest kept for the next frames
+ */
+static  __jo_force_inline int       jo_core_get_frame_ticks(void)
+{
+    return (__jo_core_frame_ticks);
+}
+
 /** @brief Get the frames per second really shown, measured over the last 2 seconds
  *  @return Frames per second (60 / jo_core_get_framerate() in NTSC when no frame is late), 0 during the first 2 seconds
  *  @remarks jo_printf(0, 27, "%d FPS  ", jo_core_get_fps());
