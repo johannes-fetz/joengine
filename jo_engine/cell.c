@@ -54,6 +54,7 @@
 #include "jo/light.h"
 #include "jo/level.h"
 #include "jo/cell.h"
+#include "jo/audio.h"
 #include "internal/model.h"
 
 /** @brief The reflected room in a mirror is not drawn farther (world units) */
@@ -1054,6 +1055,132 @@ bool                                jo_cells_floor(const jo_fixed x, const jo_fi
 bool                                jo_cells_is_walkable(const jo_fixed x, const jo_fixed y, const jo_fixed z, const int radius, const int step)
 {
     return (__jo_cells_find(x, y, z, radius, step, JO_NULL) >= 0);
+}
+
+#ifdef JO_COMPILE_WITH_AUDIO_DSP_SUPPORT
+
+/** @brief The echoes of the rooms (see jo_audio_set_cell_reverbs() in jo/audio.h), the echo set now (-1: none yet) */
+static const jo_audio_reverb        *__jo_cells_reverbs = JO_NULL;
+static const unsigned char          *__jo_cells_reverb_of = JO_NULL;
+static int                          __jo_cells_reverb_count = 0;
+static int                          __jo_cells_reverb = -1;
+
+void                                jo_audio_set_cell_reverbs(const jo_audio_reverb * const reverbs, const unsigned char * const cell_reverbs,
+                                                         const int cell_count)
+{
+    __jo_cells_reverbs = reverbs;
+    __jo_cells_reverb_of = cell_reverbs;
+    __jo_cells_reverb_count = cell_count;
+    __jo_cells_reverb = -1;
+}
+
+void                                jo_audio_update_cell_reverb(const jo_fixed x, const jo_fixed y, const jo_fixed z, const int step)
+{
+    int                             index;
+
+    if (__jo_cells_reverbs == JO_NULL)
+        return;
+    index = jo_cells_find(x, y, z, step);
+    if (index < 0 || index >= __jo_cells_reverb_count || __jo_cells_reverb_of[index] == __jo_cells_reverb)
+        return;
+    __jo_cells_reverb = __jo_cells_reverb_of[index];
+    jo_audio_set_reverb(&__jo_cells_reverbs[__jo_cells_reverb]);
+}
+
+#endif
+
+static bool                         jo_cells_walker_is_free(const jo_cells_walker * const walker, const jo_fixed x, const jo_fixed z,
+                                                            const jo_cells_free_function is_free)
+{
+    return (jo_cells_is_walkable(x, walker->position.y, z, walker->radius, walker->step) &&
+            (is_free == JO_NULL || is_free(walker, x, z)));
+}
+
+void                                jo_cells_walker_move(jo_cells_walker * const walker, const jo_fixed dx, const jo_fixed dz,
+                                                         const jo_cells_free_function is_free)
+{
+    jo_fixed                        part_x;
+    jo_fixed                        part_z;
+    int                             halving;
+
+    if ((dx == 0 && dz == 0) || walker->in_air)
+        return;
+    // Already inside a solid (dropped on something): he walks out, but not through the walls (landed against the edge of a
+    // hole: not back under it, out of the level)
+    if (!jo_cells_walker_is_free(walker, walker->position.x, walker->position.z, is_free))
+    {
+        if (jo_cells_is_walkable(walker->position.x + dx, walker->position.y, walker->position.z + dz, walker->radius, walker->step))
+        {
+            walker->position.x += dx;
+            walker->position.z += dz;
+        }
+        return;
+    }
+    if (jo_cells_walker_is_free(walker, walker->position.x + dx, walker->position.z + dz, is_free))
+    {
+        walker->position.x += dx;
+        walker->position.z += dz;
+        return;
+    }
+    // Shorter moves: the edge of a cell (the top of stairs: the slope there is a little higher than the step from the flat
+    // floor at the edge of the next cell, he goes to the edge first)
+    part_x = dx;
+    part_z = dz;
+    for (halving = 0; halving < JO_CELLS_MOVE_HALVINGS; ++halving)
+    {
+        part_x /= 2;
+        part_z /= 2;
+        if (jo_cells_walker_is_free(walker, walker->position.x + part_x, walker->position.z + part_z, is_free))
+        {
+            walker->position.x += part_x;
+            walker->position.z += part_z;
+            return;
+        }
+    }
+    // Along a wall
+    if (jo_cells_walker_is_free(walker, walker->position.x + dx, walker->position.z, is_free))
+        walker->position.x += dx;
+    if (jo_cells_walker_is_free(walker, walker->position.x, walker->position.z + dz, is_free))
+        walker->position.z += dz;
+}
+
+void                                jo_cells_walker_fall(jo_cells_walker * const walker, const int gravity, const int max_speed,
+                                                         const int frames_per_second)
+{
+    int                             floor;
+    jo_fixed                        floor_y;
+    bool                            in_air_before;
+
+    in_air_before = walker->in_air;
+    walker->in_air = false;
+    if (!jo_cells_floor(walker->position.x, walker->position.y, walker->position.z, walker->step, &floor))
+    {
+        walker->fall_speed = 0;
+        return;
+    }
+    floor_y = jo_int2fixed(floor);
+    // Walking down (stairs, a slope, a step): on the ground in the last frame and the floor at most a step lower, he follows
+    // it (falling, he dropped by a few units then landed on each step: the descent jumped)
+    if (walker->fall_speed == 0 && !in_air_before && floor_y > walker->position.y &&
+        floor_y <= walker->position.y + jo_int2fixed(walker->step))
+        walker->position.y = floor_y;
+    if (floor_y > walker->position.y + JO_FIXED_1)
+    {
+        walker->in_air = true;
+        walker->fall_speed = JO_MIN(walker->fall_speed + gravity / frames_per_second, max_speed);
+        walker->position.y += jo_int2fixed(walker->fall_speed) / frames_per_second;
+        if (walker->position.y >= floor_y)
+        {
+            walker->position.y = floor_y;
+            walker->fall_speed = 0;
+        }
+    }
+    else
+    {
+        // On the floor (or a step up)
+        walker->position.y = floor_y;
+        walker->fall_speed = 0;
+    }
 }
 
 /*
@@ -2309,6 +2436,17 @@ bool                                jo_cells_ray_hit(const jo_pos3D_fixed * cons
     }
     *t = best;
     return (hit);
+}
+
+bool                                jo_cells_is_line_clear(const jo_pos3D_fixed * const a, const jo_pos3D_fixed * const b)
+{
+    jo_pos3D_fixed                  dir;
+    jo_pos3D_fixed                  normal;
+    jo_fixed                        length;
+    jo_fixed                        t;
+
+    length = jo_vector_fixed_direction(a, b, &dir);
+    return (length == 0 || !jo_cells_ray_hit(a, &dir, length, &t, &normal));
 }
 
 /** @brief A wall of the cells between 2 points (the shadows of the point lights) */

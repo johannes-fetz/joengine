@@ -60,8 +60,6 @@
 # define PLAYER_RADIUS              (20)
 /** @brief A step the agent climbs without a jump (the stairs) */
 # define PLAYER_STEP                (24)
-/** @brief A move blocked: the half, the quarter, the eighth of it are tried (the edge of a cell, see move() in player.c) */
-# define MOVE_HALVINGS              (3)
 /** @brief Walking speed (world units per second): 11 m per second (fast, as asked by the author after playing) */
 # define WALK_SPEED                 (660)
 # define STRAFE_SPEED               (552)
@@ -154,12 +152,6 @@ void                                glass_shards_draw(const jo_entity * const en
 void                                glass_shards_draw_slave(const jo_entity * const entity);
 /** @brief The classes of the breakable things (props.c): the monitors of the computers, the glassware */
 void                                props_register(void);
-/** @brief Play a sound on one of count channels from first, in turn (*next): the oldest one is stopped if it still
- *  plays (a burst, several guards: no shot is lost, the end of the echo of the oldest one is cut) */
-void                                play_sound(jo_sound * const sound, const int first, const int count, int * const next);
-/** @brief A sound from a place of the level: its volume (base volume 0 to 127, lower with the distance: silent at range
- *  units) and its side (the pan: from the direction the agent looks) */
-void                                sound_from(jo_sound * const sound, const jo_fixed x, const jo_fixed z, const int volume, const int range);
 
 /*
 ** Player (player.c)

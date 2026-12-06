@@ -1521,6 +1521,59 @@ void                                        jo_3d_set_mirror(const bool mirror)
     __jo_3d_master.mirror = mirror;
 }
 
+void                                        jo_3d_view_to_world(const jo_pos3D_fixed * const eye, const int yaw, const int pitch,
+                                                                const jo_pos3D_fixed * const view, jo_pos3D_fixed * const world)
+{
+    const jo_fixed                          cp = jo_cos(pitch);
+    const jo_fixed                          sp = jo_sin(pitch);
+    const jo_fixed                          cy = jo_cos(yaw);
+    const jo_fixed                          sy = jo_sin(yaw);
+    const jo_fixed                          vx = view->x;
+    jo_fixed                                fy;
+    jo_fixed                                fz;
+
+    // (around X by the pitch, then around Y by the yaw)
+    fy = jo_fixed_mult(view->y, cp) + jo_fixed_mult(view->z, sp);
+    fz = jo_fixed_mult(view->z, cp) - jo_fixed_mult(view->y, sp);
+    world->x = jo_fixed_mult(vx, cy) + jo_fixed_mult(fz, sy);
+    world->y = fy;
+    world->z = jo_fixed_mult(fz, cy) - jo_fixed_mult(vx, sy);
+    if (eye != JO_NULL)
+    {
+        world->x += eye->x;
+        world->y += eye->y;
+        world->z += eye->z;
+    }
+}
+
+void                                        jo_3d_world_to_view(const jo_pos3D_fixed * const eye, const int yaw, const int pitch,
+                                                                const jo_pos3D_fixed * const world, jo_pos3D_fixed * const view)
+{
+    const jo_fixed                          cp = jo_cos(pitch);
+    const jo_fixed                          sp = jo_sin(pitch);
+    const jo_fixed                          cy = jo_cos(yaw);
+    const jo_fixed                          sy = jo_sin(yaw);
+    jo_fixed                                dx;
+    jo_fixed                                dy;
+    jo_fixed                                dz;
+    jo_fixed                                fz;
+
+    dx = world->x;
+    dy = world->y;
+    dz = world->z;
+    if (eye != JO_NULL)
+    {
+        dx -= eye->x;
+        dy -= eye->y;
+        dz -= eye->z;
+    }
+    // (back around Y by the yaw, then around X by the pitch)
+    fz = jo_fixed_mult(dx, sy) + jo_fixed_mult(dz, cy);
+    view->x = jo_fixed_mult(dx, cy) - jo_fixed_mult(dz, sy);
+    view->z = jo_fixed_mult(dy, sp) + jo_fixed_mult(fz, cp);
+    view->y = jo_fixed_mult(dy, cp) - jo_fixed_mult(fz, sp);
+}
+
 /** @brief Multiply the current matrix by m (current = current * m)
  *  @param m Matrix
  */

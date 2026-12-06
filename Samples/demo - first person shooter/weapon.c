@@ -56,8 +56,9 @@
 
 /** @brief In the aiming mode the weapon moves toward the crosshair: this fraction of the way (on the screen) */
 #define AIM_FOLLOW_PERCENT      (65)
-/** @brief Impacts on the walls remembered */
+/** @brief Impacts on the walls remembered (jo/decal.h), on the doors (they move with the panels: drawn by the demo) */
 #define MAX_IMPACTS             (24)
+#define MAX_DOOR_IMPACTS        (8)
 /** @brief Range of a bullet (units) */
 #define BULLET_RANGE            (3000)
 /** @brief Size of an impact mark (units) and how much nearer than the wall it is sorted (units) */
@@ -80,22 +81,14 @@
 #define TRACER_SPEED            (2400)
 #define TRACER_SIZE             (JO_FIXED_1 * 3 / 2)
 
+/** @brief An impact on a door: it moves with it */
 typedef struct
 {
-    jo_pos3D_fixed              position;
-    short                       yaw;        // Turn of the mark: flat on the wall hit (degrees)
-    short                       pitch;      // 0 on a wall, -90 / 90 on a floor or a ceiling
+    jo_pos3D_fixed              position;   // In the space of the panel
+    jo_entity                   *door;
+    bool                        front;      // On the side of its normal
     bool                        used;
-    jo_entity                   *door;      // On a door: it moves with it (position: in the space of the panel)
-    bool                        front;      // On a door: on the side of its normal
-    short                       cell;       // Its cell (see jo_cells_object_cell(): found once, the mark doesn't move), -1: none
 }                               impact;
-
-/** @brief The marks on the walls in one mesh (a quad each, in the world: their corners are set when they are made), drawn
- *  cell by cell with the depth bias of the cell: one draw per cell instead of one per mark (a draw of a sprite cost about
- *  85 microseconds: 2 ms per frame for 24 marks). The marks on the doors move with them: drawn one by one */
-static jo_3d_mesh               *impact_mesh = JO_NULL;
-static void                     impact_mesh_make(const unsigned short gouraud_table);
 
 static jo_3d_model              *model = JO_NULL;
 static const jo_weapon_def      *def = JO_NULL;
@@ -130,7 +123,7 @@ static int                      impact_channel = 0;
 static jo_fixed                 lag_x = 0;
 static jo_fixed                 recoil = 0;
 static bool                     fire_was_down = false;
-static impact                   impacts[MAX_IMPACTS];
+static impact                   impacts[MAX_DOOR_IMPACTS];
 static int                      next_impact = 0;
 /** @brief The images of the flame turned (FLAME0.BIN to FLAME6.BIN): the first one, their count, the turn
  *  of the first one and the step (degrees, clockwise from up), the length of the flame in them (pixels) */
@@ -187,7 +180,7 @@ void                            weapon_load(void)
     def = jo_weapons_def(jo_weapons_current());
     model = models[jo_weapons_current()];
     tex_impact = jo_sprite_add_bin_4bits_lut(JO_ROOT_DIR, "IMPACT.BIN", JO_COLOR_Transparent);
-    // (the quad of the impacts (the marks on the doors) and their mesh (the marks on the walls) with a neutral gouraud
+    // (the quad of the impacts (the marks on the doors) and the marks on the walls (jo/decal.h) with a neutral gouraud
     // table: the light of the lamps on them, a tint, see impacts_draw())
     if (tex_impact >= 0 && (quad = jo_3d_get_sprite_quad(tex_impact)) != JO_NULL)
     {
@@ -200,7 +193,7 @@ void                            weapon_load(void)
             quad->data.attributes[0].draw_mode |= JO_VDP1_COLOR_CALC_GOURAUD;
             quad->data.attributes[0].gouraud_table = table;
         }
-        impact_mesh_make(table);
+        jo_decals_create(tex_impact, IMPACT_SIZE, MAX_IMPACTS, table);
     }
     {
         char                    name[16];
@@ -248,7 +241,8 @@ void                            weapon_load(void)
         }
     }
     sound_reload = reload_sounds[jo_weapons_current()];
-    for (k = 0; k < MAX_IMPACTS; ++k)
+    jo_decals_clear();
+    for (k = 0; k < MAX_DOOR_IMPACTS; ++k)
         impacts[k].used = false;
 }
 
@@ -256,7 +250,7 @@ static void                     play_shot(void)
 {
     if (!sounds_loaded)
         return;
-    play_sound(&sound_shot, CHANNEL_SHOT_FIRST, CHANNEL_SHOT_COUNT, &shot_channel);
+    jo_audio_play_sound_on_next_channel(&sound_shot, CHANNEL_SHOT_FIRST, CHANNEL_SHOT_COUNT, &shot_channel);
 }
 
 #ifdef JO_COMPILE_WITH_AUDIO_DRIVER_SUPPORT
@@ -298,10 +292,10 @@ static void                     play_impact(const jo_pos3D_fixed * const p, cons
         sound = &sound_hit_metal;
     else
         sound = &hit_sounds[jo_random(HIT_SOUNDS) - 1];
-    sound_from(sound, p->x, p->z, IMPACT_VOLUME, IMPACT_RANGE);
+    jo_audio_set_sound_position(sound, p->x, p->z, IMPACT_VOLUME, IMPACT_RANGE);
     if (sound->volume > 0)
     {
-        play_sound(sound, CHANNEL_IMPACT_FIRST, CHANNEL_IMPACT_COUNT, &impact_channel);
+        jo_audio_play_sound_on_next_channel(sound, CHANNEL_IMPACT_FIRST, CHANNEL_IMPACT_COUNT, &impact_channel);
 #ifdef JO_COMPILE_WITH_AUDIO_DRIVER_SUPPORT
         if (!metal && jo_random(RICOCHET_CHANCE) == 1)
             play_ricochet(sound);
@@ -309,110 +303,19 @@ static void                     play_impact(const jo_pos3D_fixed * const p, cons
     }
 }
 
-/** @brief The mesh of the marks on the walls (see impact_mesh): made once the texture is loaded */
-static void                     impact_mesh_make(const unsigned short gouraud_table)
-{
-    int                         k;
-
-    if (impact_mesh != JO_NULL || tex_impact < 0)
-        return;
-    impact_mesh = jo_3d_create_indexed_mesh(MAX_IMPACTS * 4, MAX_IMPACTS);
-    if (impact_mesh == JO_NULL)
-        return;
-    for (k = 0; k < MAX_IMPACTS; ++k)
-    {
-        impact_mesh->data.polygons[k].vertices[0] = (unsigned short)(k * 4);
-        impact_mesh->data.polygons[k].vertices[1] = (unsigned short)(k * 4 + 1);
-        impact_mesh->data.polygons[k].vertices[2] = (unsigned short)(k * 4 + 2);
-        impact_mesh->data.polygons[k].vertices[3] = (unsigned short)(k * 4 + 3);
-    }
-    jo_3d_set_mesh_texture(impact_mesh, tex_impact);
-    jo_3d_set_mesh_light(impact_mesh, false);
-    jo_3d_set_mesh_screen_doors(impact_mesh, false);
-    // (seen from both sides, like the sprite: a mark on a thin wall is seen from the other side too; the neutral gouraud
-    // table of the sprite: the tint of the light of the lamps)
-    for (k = 0; k < MAX_IMPACTS; ++k)
-    {
-        impact_mesh->data.attributes[k].plane = JO_3D_DUAL_PLANE;
-        if (gouraud_table != 0)
-        {
-            impact_mesh->data.attributes[k].draw_mode |= JO_VDP1_COLOR_CALC_GOURAUD;
-            impact_mesh->data.attributes[k].gouraud_table = gouraud_table;
-        }
-    }
-}
-
-/** @brief The quad of a mark on a wall in the mesh: the corners of the sprite (16 x 16, IMPACT_SIZE in the world) turned
- *  by its yaw and its pitch, as the matrix of the sprite was (turned around Y, then around X) */
-static void                     impact_mesh_set(const int k)
-{
-    const impact                *m;
-    jo_fixed                    half;
-    jo_fixed                    sy;
-    jo_fixed                    cy;
-    jo_fixed                    sp;
-    jo_fixed                    cp;
-    jo_pos3D_fixed              *p;
-    int                         c;
-    jo_fixed                    x;
-    jo_fixed                    y;
-    jo_fixed                    yy;
-    jo_fixed                    zz;
-
-    if (impact_mesh == JO_NULL)
-        return;
-    m = &impacts[k];
-    half = IMPACT_SIZE / 2;
-    sy = jo_sin(m->yaw);
-    cy = jo_cos(m->yaw);
-    sp = jo_sin(m->pitch);
-    cp = jo_cos(m->pitch);
-    p = impact_mesh->data.points + k * 4;
-    // (the corners of the sprite: (-h, -h), (h, -h), (h, h), (-h, h) in its plane, z = 0)
-    for (c = 0; c < 4; ++c)
-    {
-        x = c == 1 || c == 2 ? half : -half;
-        y = c >= 2 ? half : -half;
-        // Around X by the pitch (jo_3d_rotate_matrix_x: y' = y cos - z sin, z' = y sin + z cos, z = 0)
-        yy = jo_fixed_mult(y, cp);
-        zz = jo_fixed_mult(y, sp);
-        // Around Y by the yaw (jo_3d_rotate_matrix_y: x' = x cos + z sin, z' = -x sin + z cos)
-        p[c].x = m->position.x + jo_fixed_mult(x, cy) + jo_fixed_mult(zz, sy);
-        p[c].y = m->position.y + yy;
-        p[c].z = m->position.z - jo_fixed_mult(x, sy) + jo_fixed_mult(zz, cy);
-    }
-}
-
 static void                     add_impact(const jo_pos3D_fixed * const p, const jo_pos3D_fixed * const normal, jo_entity * const door)
 {
-    impacts[next_impact].door = door;
-    if (door != JO_NULL)
+    if (door == JO_NULL)
     {
-        // In the space of the panel: drawn where the door is
-        doors_to_local(door, p, &impacts[next_impact].position);
-        impacts[next_impact].front = impacts[next_impact].position.z > 0;
-        impacts[next_impact].pitch = 0;
-        impacts[next_impact].cell = -1;
-        impacts[next_impact].used = true;
-        next_impact = (next_impact + 1) % MAX_IMPACTS;
+        jo_decal_add(p, normal);
         return;
     }
-    impacts[next_impact].position = *p;
-    impacts[next_impact].cell = (short)jo_cells_object_cell(p->x, p->y, p->z);
-    // The mark lies on the surface hit: a sprite faces -Z, turned by the yaw it faces (-sin yaw, 0, -cos yaw)
-    if (JO_ABS(normal->y) > JO_FIXED_1 / 2)
-    {
-        impacts[next_impact].yaw = 0;
-        impacts[next_impact].pitch = normal->y < 0 ? -90 : 90;
-    }
-    else
-    {
-        impacts[next_impact].yaw = jo_atan2_degrees(-normal->x, -normal->z);
-        impacts[next_impact].pitch = 0;
-    }
-    impact_mesh_set(next_impact);
+    // In the space of the panel: drawn where the door is
+    impacts[next_impact].door = door;
+    doors_to_local(door, p, &impacts[next_impact].position);
+    impacts[next_impact].front = impacts[next_impact].position.z > 0;
     impacts[next_impact].used = true;
-    next_impact = (next_impact + 1) % MAX_IMPACTS;
+    next_impact = (next_impact + 1) % MAX_DOOR_IMPACTS;
 }
 
 bool                            shoot_ray(const jo_pos3D_fixed * const origin, const jo_pos3D_fixed * const dir, const int damage,
@@ -495,35 +398,16 @@ bool                            shoot_ray(const jo_pos3D_fixed * const origin, c
     return (false);
 }
 
-/** @brief A point of the view space (x right, y down, z forward) in the world: turned by the pitch and the yaw of the camera
- *  (as player_aim_direction()), from the eyes */
-static void                     view_to_world(const jo_pos3D_fixed * const eye, const jo_fixed vx, const jo_fixed vy, const jo_fixed vz,
-                                              jo_pos3D_fixed * const w)
-{
-    jo_fixed                    cp;
-    jo_fixed                    sp;
-    jo_fixed                    cy;
-    jo_fixed                    sy;
-    jo_fixed                    fy;
-    jo_fixed                    fz;
-
-    cp = jo_cos(pitch);
-    sp = jo_sin(pitch);
-    cy = jo_cos(yaw);
-    sy = jo_sin(yaw);
-    fy = jo_fixed_mult(vy, cp) + jo_fixed_mult(vz, sp);
-    fz = jo_fixed_mult(vz, cp) - jo_fixed_mult(vy, sp);
-    w->x = eye->x + jo_fixed_mult(vx, cy) + jo_fixed_mult(fz, sy);
-    w->y = eye->y + fy;
-    w->z = eye->z + jo_fixed_mult(fz, cy) - jo_fixed_mult(vx, sy);
-}
-
 void                            camera_view_to_world(const jo_fixed vx, const jo_fixed vy, const jo_fixed vz, jo_pos3D_fixed * const w)
 {
     jo_pos3D_fixed              eye;
+    jo_pos3D_fixed              view;
 
     player_eye(&eye);
-    view_to_world(&eye, vx, vy, vz, w);
+    view.x = vx;
+    view.y = vy;
+    view.z = vz;
+    jo_3d_view_to_world(&eye, yaw, pitch, &view, w);
 }
 
 /** @brief The muzzle of the weapon where it was drawn (view space: x right, y down, z forward): the end of the silencer
@@ -559,7 +443,7 @@ static void                     muzzle_position(const jo_pos3D_fixed * const eye
     jo_pos3D_fixed              barrel;
 
     muzzle_view(&m, &barrel);
-    view_to_world(eye, m.x, m.y, m.z, muzzle);
+    jo_3d_view_to_world(eye, yaw, pitch, &m, muzzle);
 }
 
 /** @brief The flame: from the muzzle along the barrel, on the screen (an image turned along the barrel seen, half transparent) */
@@ -746,14 +630,9 @@ static void                     update_lock(void)
 {
     jo_pos3D_fixed              eye;
     jo_pos3D_fixed              dir;
+    jo_pos3D_fixed              view;
     jo_fixed                    tx;
     jo_fixed                    ty;
-    jo_fixed                    fz;
-    jo_fixed                    vx;
-    jo_fixed                    vy;
-    jo_fixed                    vz;
-    jo_fixed                    cp;
-    jo_fixed                    sp;
     jo_fixed                    convergence;
     int                         follow;
 
@@ -765,18 +644,13 @@ static void                     update_lock(void)
         player_aim_direction(&dir);
         if (guards_auto_aim(&eye, &dir))
         {
-            // (the world direction in the view: the inverse of view_to_world())
-            fz = jo_fixed_mult(dir.x, jo_sin(yaw)) + jo_fixed_mult(dir.z, jo_cos(yaw));
-            vx = jo_fixed_mult(dir.x, jo_cos(yaw)) - jo_fixed_mult(dir.z, jo_sin(yaw));
-            cp = jo_cos(pitch);
-            sp = jo_sin(pitch);
-            vz = jo_fixed_mult(dir.y, sp) + jo_fixed_mult(fz, cp);
-            vy = jo_fixed_mult(dir.y, cp) - jo_fixed_mult(fz, sp);
-            if (vz > JO_FIXED_1 / 4)
+            // (the direction of the target in the view)
+            jo_3d_world_to_view(JO_NULL, yaw, pitch, &dir, &view);
+            if (view.z > JO_FIXED_1 / 4)
             {
                 convergence = jo_int2fixed(def->convergence);
-                tx = jo_fixed_mult(jo_fixed_div(vx, vz), convergence);
-                ty = jo_fixed_mult(jo_fixed_div(vy, vz), convergence);
+                tx = jo_fixed_mult(jo_fixed_div(view.x, view.z), convergence);
+                ty = jo_fixed_mult(jo_fixed_div(view.y, view.z), convergence);
                 // (15 degrees at most: a guard next to the agent)
                 tx = JO_MAX(-convergence * 27 / 100, JO_MIN(convergence * 27 / 100, tx));
                 ty = JO_MAX(-convergence * 27 / 100, JO_MIN(convergence * 27 / 100, ty));
@@ -972,103 +846,42 @@ void                            impacts_draw(void)
 {
     int                         k;
     int                         bias;
-    jo_3d_polygon_range         ranges[MAX_IMPACTS];
-    int                         range_count;
-    int                         cell;
-    bool                        drawn[MAX_IMPACTS];
-    int                         j;
+    jo_pos3D_fixed              w;
+    int                         door_yaw;
+    int                         r;
+    int                         g;
+    int                         b;
 
     tracer_draw();
     if (tex_impact < 0)
         return;
-    // The marks on the walls: one draw per cell seen (the marks of the cell, its depth bias)
-    if (impact_mesh != JO_NULL)
+    // The marks on the walls: one draw per cell seen, sorted before the wall (see IMPACT_SORT_BIAS)
+    jo_3d_set_depth_bias(WORLD_DEPTH_BIAS);
+    jo_decals_draw(IMPACT_SORT_BIAS);
+    // The marks on the doors: where the panel is now, flat on it
+    for (k = 0; k < MAX_DOOR_IMPACTS; ++k)
     {
-        for (k = 0; k < MAX_IMPACTS; ++k)
-            drawn[k] = !impacts[k].used || impacts[k].door != JO_NULL;
-        for (k = 0; k < MAX_IMPACTS; ++k)
-        {
-            if (drawn[k])
-                continue;
-            cell = impacts[k].cell;
-            bias = jo_cells_depth_bias_of(cell);
-            range_count = 0;
-            for (j = k; j < MAX_IMPACTS; ++j)
-                if (!drawn[j] && impacts[j].cell == cell)
-                {
-                    drawn[j] = true;
-                    ranges[range_count].first = (unsigned short)j;
-                    ranges[range_count++].count = 1;
-                }
-            if (bias < 0)
-                continue;
-            // (sorted before the wall, see IMPACT_SORT_BIAS; the light of the lamps at the first mark of the cell: the red
-            // alarm is the same in the whole room)
-            {
-                int             r;
-                int             g;
-                int             b;
-
-                jo_3d_point_lights_sample(&impacts[k].position, &r, &g, &b);
-                jo_3d_set_tint(r, g, b);
-            }
-            jo_3d_set_depth_bias(WORLD_DEPTH_BIAS + bias - IMPACT_SORT_BIAS);
-            // (in a room seen through a door: the far window, clipped to the door)
-            jo_3d_select_window(jo_cells_window_of(bias));
-            jo_3d_mesh_draw_ranges(impact_mesh, impact_mesh->data.point_count, ranges, range_count);
-            jo_3d_select_window(JO_3D_NEAR_WINDOW);
-            jo_3d_set_tint(0, 0, 0);
-        }
-        jo_3d_set_depth_bias(WORLD_DEPTH_BIAS);
-    }
-    for (k = 0; k < MAX_IMPACTS; ++k)
-    {
-        if (!impacts[k].used || (impacts[k].door == JO_NULL && impact_mesh != JO_NULL))
+        if (!impacts[k].used)
             continue;
-        // (on a door: the cell the door is drawn in (the cell of its hinge was the room behind it when it is closed: the
-        // impacts were hidden), its position is in the space of the panel)
-        if (impacts[k].door != JO_NULL)
-            bias = doors_depth_bias(impacts[k].door);
-        else
-            bias = jo_cells_depth_bias_of(impacts[k].cell);
+        // (the cell the door is drawn in: the cell of its hinge was the room behind it when it is closed, the impacts were
+        // hidden)
+        bias = doors_depth_bias(impacts[k].door);
         if (bias < 0)
             continue;
         jo_3d_push_matrix();
         {
-            // A small mark flat on the surface hit, sorted before the wall (the sort uses the nearest vertex of a polygon: the
-            // nearest corner of a wall quad is up to a few dozen units nearer than the mark)
             jo_3d_set_depth_bias(WORLD_DEPTH_BIAS + bias - IMPACT_SORT_BIAS);
             jo_3d_select_window(jo_cells_window_of(bias));
-            if (impacts[k].door != JO_NULL)
-            {
-                // On a door: where the panel is now, flat on it (the sprite faces -Z: the side of the shooter)
-                jo_pos3D_fixed  w;
-                int             door_yaw;
-
-                door_yaw = doors_to_world(impacts[k].door, &impacts[k].position, &w);
-                jo_3d_translate_matrix_fixed(w.x, w.y, w.z);
-                jo_3d_rotate_matrix_y(door_yaw + (impacts[k].front ? 180 : 0));
-            }
-            else
-            {
-                jo_3d_translate_matrix_fixed(impacts[k].position.x, impacts[k].position.y, impacts[k].position.z);
-                jo_3d_rotate_matrix_y(impacts[k].yaw);
-                jo_3d_rotate_matrix_x(impacts[k].pitch);
-            }
+            // (the sprite faces -Z: the side of the shooter)
+            door_yaw = doors_to_world(impacts[k].door, &impacts[k].position, &w);
+            jo_3d_translate_matrix_fixed(w.x, w.y, w.z);
+            jo_3d_rotate_matrix_y(door_yaw + (impacts[k].front ? 180 : 0));
             // (the sprite is 16 x 16: the quad of a 3D sprite has the size of the sprite, the matrix scales it; the scale of
             // the 2D sprites does nothing on it)
             jo_3d_set_scale_fixed(IMPACT_SIZE / 16, IMPACT_SIZE / 16, JO_FIXED_1);
             // (the light of the lamps on it: the red alarm)
-            {
-                jo_pos3D_fixed  at;
-                int             r;
-                int             g;
-                int             b;
-
-                at = impacts[k].door != JO_NULL ? impacts[k].door->position : impacts[k].position;
-                jo_3d_point_lights_sample(&at, &r, &g, &b);
-                jo_3d_set_tint(r, g, b);
-            }
+            jo_3d_point_lights_sample(&impacts[k].door->position, &r, &g, &b);
+            jo_3d_set_tint(r, g, b);
             jo_3d_draw_sprite(tex_impact);
             jo_3d_set_tint(0, 0, 0);
         }

@@ -150,7 +150,7 @@ static void                     door_play(const jo_entity * const entity, const 
         return;
     // (from the middle of the doorway)
     JO_UNUSED_ARG(entity);
-    sound_from(sound, d->x, d->z, DOOR_SOUND_VOLUME, DOOR_SOUND_RANGE);
+    jo_audio_set_sound_position(sound, d->x, d->z, DOOR_SOUND_VOLUME, DOOR_SOUND_RANGE);
     jo_audio_stop_channel(CHANNEL_DOOR);
     jo_audio_play_sound_on_channel(sound, CHANNEL_DOOR);
 }
@@ -849,18 +849,12 @@ typedef struct
 #define GLASS_GRAVITY           (900)
 #define GLASS_SOUND_VOLUME      (127)
 #define GLASS_SOUND_RANGE       (1800)
-typedef struct
-{
-    jo_pos3D_fixed              position;
-    jo_pos3D_fixed              speed;      // Units per second
-    jo_fixed                    floor;
-    short                       yaw;
-    short                       pitch;
-    short                       spin;       // Degrees per second (in the air)
-    int                         age;        // ms, -1: free
-}                               glass_shard;
-static glass_shard              shards[GLASS_SHARDS];
-static int                      next_shard = 0;
+/** @brief On the floor: flat (degrees around X) */
+#define GLASS_SHARD_FLOOR_PITCH (90)
+/** @brief The shards (see jo/particle.h): they spin in the air (around X at half the speed around Y), stay on the floor */
+static jo_particle              shard_array[GLASS_SHARDS];
+static jo_particles             shards = {.particles = shard_array, .count = GLASS_SHARDS, .gravity = GLASS_GRAVITY,
+                                          .landed_pitch = GLASS_SHARD_FLOOR_PITCH};
 static jo_3d_mesh               *shard_mesh = JO_NULL;
 static jo_sound                 glass_sound;
 static bool                     glass_sound_loaded = false;
@@ -871,18 +865,13 @@ static const jo_entity          *shard_owner = JO_NULL;
 static void                     glass_spawn(jo_entity * const entity)
 {
     glass_data                  *g;
-    int                         k;
 
     g = (glass_data *)entity->data;
     g->broken = false;
     g->width = jo_entity_get_int(entity, "width", 200);
     g->height = jo_entity_get_int(entity, "height", 100);
     if (shard_mesh == JO_NULL)
-    {
         shard_mesh = jo_entity_load_model("SHARD.JOM");
-        for (k = 0; k < GLASS_SHARDS; ++k)
-            shards[k].age = -1;
-    }
     if (!glass_sound_loaded)
         glass_sound_loaded = load_sound("GLASS.WAV", &glass_sound);
 }
@@ -893,23 +882,18 @@ static void                     glass_spawn(jo_entity * const entity)
 void                            glass_burst(const jo_pos3D_fixed * const center, const jo_pos3D_fixed * const dir, const int count, const int spread,
                                             const jo_entity * const owner)
 {
-    glass_shard                 *s;
+    jo_particle                 *s;
     int                         k;
     int                         floor;
 
     if (shard_mesh == JO_NULL)
-    {
         shard_mesh = jo_entity_load_model("SHARD.JOM");
-        for (k = 0; k < GLASS_SHARDS; ++k)
-            shards[k].age = -1;
-    }
     if (!glass_sound_loaded)
         glass_sound_loaded = load_sound("GLASS.WAV", &glass_sound);
     shard_owner = owner;
     for (k = 0; k < count && k < GLASS_SHARDS; ++k)
     {
-        s = &shards[next_shard];
-        next_shard = (next_shard + 1) % GLASS_SHARDS;
+        s = jo_particle_add(&shards);
         s->position.x = center->x + jo_int2fixed(jo_random(2 * spread + 1) - 1 - spread);
         s->position.y = center->y - jo_int2fixed(jo_random(spread + 1) - 1);
         s->position.z = center->z + jo_int2fixed(jo_random(2 * spread + 1) - 1 - spread);
@@ -919,14 +903,15 @@ void                            glass_burst(const jo_pos3D_fixed * const center,
         s->speed.z = jo_fixed_mult(dir->z, jo_int2fixed(GLASS_SHARD_SPEED / 2)) + jo_int2fixed(jo_random(80) - 40);
         s->yaw = (short)jo_random(360);
         s->pitch = (short)jo_random(360);
-        s->spin = (short)(jo_random(720) - 360);
+        s->spin_yaw = (short)(jo_random(720) - 360);
+        s->spin_pitch = s->spin_yaw / 2;
         s->floor = jo_cells_floor(s->position.x + s->speed.x / 4, s->position.y, s->position.z + s->speed.z / 4, 0x7fff, &floor) ?
                    jo_int2fixed(floor) - JO_FIXED_1 : center->y + jo_int2fixed(100);
-        s->age = 0;
+        s->life = GLASS_SHARD_TIME;
     }
     if (glass_sound_loaded)
     {
-        sound_from(&glass_sound, center->x, center->z, GLASS_SOUND_VOLUME, GLASS_SOUND_RANGE);
+        jo_audio_set_sound_position(&glass_sound, center->x, center->z, GLASS_SOUND_VOLUME, GLASS_SOUND_RANGE);
         jo_audio_stop_channel(CHANNEL_IMPACT_FIRST + 1);
         jo_audio_play_sound_on_channel(&glass_sound, CHANNEL_IMPACT_FIRST + 1);
     }
@@ -936,7 +921,7 @@ void                            glass_burst(const jo_pos3D_fixed * const center,
 static void                     glass_break(jo_entity * const entity, const jo_pos3D_fixed * const dir)
 {
     glass_data                  *g;
-    glass_shard                 *s;
+    jo_particle                 *s;
     jo_fixed                    ax;
     jo_fixed                    az;
     int                         along;
@@ -951,8 +936,7 @@ static void                     glass_break(jo_entity * const entity, const jo_p
     az = -jo_sin(entity->yaw);
     for (k = 0; k < GLASS_SHARDS / 2; ++k)
     {
-        s = &shards[next_shard];
-        next_shard = (next_shard + 1) % GLASS_SHARDS;
+        s = jo_particle_add(&shards);
         // (a grid of 6 x 3 pieces over the pane, a little at random)
         along = (k % 6) * g->width / 6 - g->width / 2 + g->width / 12 + jo_random(g->width / 8) - g->width / 16;
         up = (k / 6) * g->height / 3 + g->height / 6 + jo_random(g->height / 6) - g->height / 12;
@@ -965,14 +949,15 @@ static void                     glass_break(jo_entity * const entity, const jo_p
         s->speed.z = jo_fixed_mult(dir->z, jo_int2fixed(GLASS_SHARD_SPEED)) + jo_int2fixed(jo_random(80) - 40);
         s->yaw = (short)jo_random(360);
         s->pitch = (short)jo_random(360);
-        s->spin = (short)(jo_random(720) - 360);
+        s->spin_yaw = (short)(jo_random(720) - 360);
+        s->spin_pitch = s->spin_yaw / 2;
         s->floor = jo_cells_floor(s->position.x + s->speed.x / 4, s->position.y, s->position.z + s->speed.z / 4, 0x7fff, &floor) ?
                    jo_int2fixed(floor) - JO_FIXED_1 : entity->position.y + jo_int2fixed(100);
-        s->age = 0;
+        s->life = GLASS_SHARD_TIME;
     }
     if (glass_sound_loaded)
     {
-        sound_from(&glass_sound, entity->position.x, entity->position.z, GLASS_SOUND_VOLUME, GLASS_SOUND_RANGE);
+        jo_audio_set_sound_position(&glass_sound, entity->position.x, entity->position.z, GLASS_SOUND_VOLUME, GLASS_SOUND_RANGE);
         jo_audio_stop_channel(CHANNEL_IMPACT_FIRST + 1);
         jo_audio_play_sound_on_channel(&glass_sound, CHANNEL_IMPACT_FIRST + 1);
     }
@@ -982,36 +967,8 @@ static void                     glass_break(jo_entity * const entity, const jo_p
  *  glass_update(), props.c) */
 void                            glass_shards_update(const jo_entity * const entity, const int elapsed)
 {
-    glass_shard                 *s;
-    int                         k;
-
-    if (entity != shard_owner)
-        return;
-    for (k = 0, s = shards; k < GLASS_SHARDS; ++k, ++s)
-    {
-        if (s->age < 0)
-            continue;
-        s->age += elapsed;
-        if (s->age >= GLASS_SHARD_TIME)
-        {
-            s->age = -1;
-            continue;
-        }
-        if (s->position.y >= s->floor)
-            continue;
-        s->speed.y += jo_int2fixed(GLASS_GRAVITY) * elapsed / 1000;
-        s->position.x += s->speed.x / 1000 * elapsed;
-        s->position.y += s->speed.y / 1000 * elapsed;
-        s->position.z += s->speed.z / 1000 * elapsed;
-        s->yaw = (short)((s->yaw + s->spin * elapsed / 1000 + 360) % 360);
-        s->pitch = (short)((s->pitch + s->spin * elapsed / 2000 + 360) % 360);
-        if (s->position.y >= s->floor)
-        {
-            // (on the floor: flat)
-            s->position.y = s->floor;
-            s->pitch = 90;
-        }
-    }
+    if (entity == shard_owner)
+        jo_particles_update(&shards, elapsed);
 }
 
 static void                     glass_update(jo_entity * const entity, const int elapsed)
@@ -1053,24 +1010,24 @@ static void                     glass_draw(jo_entity * const entity)
 /** @brief Draw the pieces of glass (see glass_shards_update()) */
 void                            glass_shards_draw(const jo_entity * const entity)
 {
-    glass_shard                 *s;
+    const jo_particle           *s;
     int                         bias;
     int                         k;
 
 #ifdef TEST_SHARDS
     {
         int n = 0, m = 0;
-        for (k = 0, s = shards; k < GLASS_SHARDS; ++k, ++s)
-            if (s->age >= 0) { ++n; if (jo_cells_depth_bias_at(s->position.x, s->position.y - JO_FIXED_1, s->position.z) >= 0) ++m; }
+        for (k = 0, s = shard_array; k < GLASS_SHARDS; ++k, ++s)
+            if (jo_particle_is_alive(s)) { ++n; if (jo_cells_depth_bias_at(s->position.x, s->position.y - JO_FIXED_1, s->position.z) >= 0) ++m; }
         jo_printf(0, 2, "shards %d drawn %d owner %d mesh %d y %d fl %d", n, m, entity == shard_owner, shard_mesh != JO_NULL,
-                  jo_fixed2int(shards[0].position.y), jo_fixed2int(shards[0].floor));
+                  jo_fixed2int(shard_array[0].position.y), jo_fixed2int(shard_array[0].floor));
     }
 #endif
     if (shard_mesh == JO_NULL || entity != shard_owner)
         return;
-    for (k = 0, s = shards; k < GLASS_SHARDS; ++k, ++s)
+    for (k = 0, s = shard_array; k < GLASS_SHARDS; ++k, ++s)
     {
-        if (s->age < 0 || (bias = jo_cells_depth_bias_at(s->position.x, s->position.y - JO_FIXED_1, s->position.z)) < 0)
+        if (!jo_particle_is_alive(s) || (bias = jo_cells_depth_bias_at(s->position.x, s->position.y - JO_FIXED_1, s->position.z)) < 0)
             continue;
         jo_3d_push_matrix();
         jo_3d_set_depth_bias(WORLD_DEPTH_BIAS + bias);
@@ -1087,15 +1044,15 @@ void                            glass_shards_draw(const jo_entity * const entity
 
 void                            glass_shards_draw_slave(const jo_entity * const entity)
 {
-    glass_shard                 *s;
+    const jo_particle           *s;
     int                         bias;
     int                         k;
 
     if (shard_mesh == JO_NULL || entity != shard_owner)
         return;
-    for (k = 0, s = shards; k < GLASS_SHARDS; ++k, ++s)
+    for (k = 0, s = shard_array; k < GLASS_SHARDS; ++k, ++s)
     {
-        if (s->age < 0 || (bias = jo_cells_depth_bias_at(s->position.x, s->position.y - JO_FIXED_1, s->position.z)) < 0 ||
+        if (!jo_particle_is_alive(s) || (bias = jo_cells_depth_bias_at(s->position.x, s->position.y - JO_FIXED_1, s->position.z)) < 0 ||
             !jo_3d_slave_push_matrix())
             continue;
         jo_3d_slave_set_depth_bias(WORLD_DEPTH_BIAS + bias);

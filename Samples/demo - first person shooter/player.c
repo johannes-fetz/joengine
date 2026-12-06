@@ -54,10 +54,9 @@ static int                      yaw_fraction = 0;
 /** @brief Phase of the walk (degrees) and the amount of the walk (0 to 65536), smoothed */
 static int                      walk_phase = 0;
 static jo_fixed                 walk_amount = 0;
-/** @brief Vertical speed (units per second, down positive) */
-static int                      fall_speed = 0;
-/** @brief In the air (the drop from the duct): no move on the ground, he falls straight down through the hole */
-static bool                     in_air = false;
+/** @brief The agent on the floors of the cells: his fall (the drop from the duct: no move on the ground in the air, he falls
+ *  straight down through the hole), see jo_cells_walker_move() */
+static jo_cells_walker          walker = {.radius = PLAYER_RADIUS, .step = PLAYER_STEP};
 static bool                     c_was_down = false;
 static bool                     was_in_duct = false;
 static bool                     b_was_down = false;
@@ -68,7 +67,7 @@ void                            player_init(void)
     turn_speed = 0;
     walk_phase = 0;
     walk_amount = 0;
-    fall_speed = 0;
+    walker.fall_speed = 0;
 }
 
 jo_fixed                        player_bob(void)
@@ -100,107 +99,16 @@ bool                            player_in_duct(void)
     return (cell->floor0 < 0 && (cell->x1 - cell->x0 <= DUCT_WIDTH || cell->z1 - cell->z0 <= DUCT_WIDTH));
 }
 
-/** @brief Check if the agent can stand at a position */
-static bool                     is_free(const jo_fixed x, const jo_fixed z)
+/** @brief The closed doors and the solid entities at a position (the walls: see jo_cells_walker_move()) */
+static bool                     is_free(const jo_cells_walker * const w, const jo_fixed x, const jo_fixed z)
 {
-    if (!jo_cells_is_walkable(x, player_y, z, PLAYER_RADIUS, PLAYER_STEP))
-        return (false);
     // (a door that starts to close on him in the doorway: he can leave it, the door opens again, see doors.c)
-    if ((doors_block(x, z, PLAYER_RADIUS) && !doors_block(player_x, player_z, PLAYER_RADIUS)) ||
-        doors_panel_block(x, z, PLAYER_RADIUS, player_x, player_z))
+    if ((doors_block(x, z, PLAYER_RADIUS) && !doors_block(w->position.x, w->position.z, PLAYER_RADIUS)) ||
+        doors_panel_block(x, z, PLAYER_RADIUS, w->position.x, w->position.z))
         return (false);
-    if (jo_entities_is_blocked_at(x, player_y, z, PLAYER_RADIUS, crouched ? EYE_HEIGHT_CROUCHED : EYE_HEIGHT, JO_NULL))
+    if (jo_entities_is_blocked_at(x, w->position.y, z, PLAYER_RADIUS, crouched ? EYE_HEIGHT_CROUCHED : EYE_HEIGHT, JO_NULL))
         return (false);
     return (true);
-}
-
-/** @brief Move the agent on the ground, sliding along the walls */
-static void                     move(const jo_fixed dx, const jo_fixed dz)
-{
-    jo_fixed                    part_x;
-    jo_fixed                    part_z;
-
-    if (dx == 0 && dz == 0)
-        return;
-    // (in the air: no control, he falls straight; walking on, he went out of the hole into the ceiling)
-    if (in_air)
-        return;
-    // Already inside a solid (dropped on something): the agent is never stuck, he walks out, but not through the walls (landed
-    // from the duct against the edge of its hole, he walked back under the duct, out of the level)
-    if (!is_free(player_x, player_z))
-    {
-        if (jo_cells_is_walkable(player_x + dx, player_y, player_z + dz, PLAYER_RADIUS, PLAYER_STEP))
-        {
-            player_x += dx;
-            player_z += dz;
-        }
-        return;
-    }
-    if (is_free(player_x + dx, player_z + dz))
-    {
-        player_x += dx;
-        player_z += dz;
-        return;
-    }
-    // Shorter moves: the edge of a cell (the top of stairs: the slope there is a little higher than the step from the
-    // flat floor at the edge of the next cell, the agent goes to the edge first)
-    part_x = dx;
-    part_z = dz;
-    for (int halving = 0; halving < MOVE_HALVINGS; ++halving)
-    {
-        part_x /= 2;
-        part_z /= 2;
-        if (is_free(player_x + part_x, player_z + part_z))
-        {
-            player_x += part_x;
-            player_z += part_z;
-            return;
-        }
-    }
-    // Along a wall
-    if (is_free(player_x + dx, player_z))
-        player_x += dx;
-    if (is_free(player_x, player_z + dz))
-        player_z += dz;
-}
-
-/** @brief Gravity: the floor of the cell under the feet (the agent drops from the duct into the washroom) */
-static void                     fall(void)
-{
-    int                         floor;
-    jo_fixed                    floor_y;
-    bool                        in_air_before;
-
-    in_air_before = in_air;
-    in_air = false;
-    if (!jo_cells_floor(player_x, player_y, player_z, PLAYER_STEP, &floor))
-    {
-        fall_speed = 0;
-        return;
-    }
-    floor_y = jo_int2fixed(floor);
-    // Walking down (stairs, a slope, a step): on the ground in the last frame and the floor at most a step lower, he
-    // follows it (falling, he dropped by a few units then landed on each step: the descent jumped)
-    if (fall_speed == 0 && !in_air_before && floor_y > player_y && floor_y <= player_y + jo_int2fixed(PLAYER_STEP))
-        player_y = floor_y;
-    if (floor_y > player_y + JO_FIXED_1)
-    {
-        in_air = true;
-        // In the air: falling
-        fall_speed = JO_MIN(fall_speed + GRAVITY / GAME_FPS, FALL_MAX_SPEED);
-        player_y += jo_int2fixed(fall_speed) / GAME_FPS;
-        if (player_y >= floor_y)
-        {
-            player_y = floor_y;
-            fall_speed = 0;
-        }
-    }
-    else
-    {
-        // On the floor (or a step up)
-        player_y = floor_y;
-        fall_speed = 0;
-    }
 }
 
 void                            player_update(void)
@@ -358,8 +266,15 @@ void                            player_update(void)
         dx += jo_cos(yaw) * speed / GAME_FPS * side / STICK_FULL;
         dz -= jo_sin(yaw) * speed / GAME_FPS * side / STICK_FULL;
     }
-    move(dx, dz);
-    fall();
+    // (he slides along the walls; gravity: the floor of the cell under his feet, the drop from the duct)
+    walker.position.x = player_x;
+    walker.position.y = player_y;
+    walker.position.z = player_z;
+    jo_cells_walker_move(&walker, dx, dz, is_free);
+    jo_cells_walker_fall(&walker, GRAVITY, FALL_MAX_SPEED, GAME_FPS);
+    player_x = walker.position.x;
+    player_y = walker.position.y;
+    player_z = walker.position.z;
     // The bob of the walk
     target_amount = JO_MAX(JO_ABS(forward), JO_ABS(side)) * JO_FIXED_1 / STICK_FULL;
     walk_amount += (target_amount - walk_amount) * 8 / GAME_FPS;

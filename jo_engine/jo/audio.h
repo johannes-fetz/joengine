@@ -208,6 +208,29 @@ typedef struct
  */
 void    jo_audio_set_reverb(const jo_audio_reverb * const reverb);
 
+#if defined(JO_COMPILE_WITH_FS_SUPPORT) && defined(JO_COMPILE_WITH_3D_SUPPORT)
+
+/** @brief The echo of each room of a level of cells (jo/cell.h): the reverberation of the DSP of the SCSP changed when the
+ *  player goes to a cell of another echo (see jo_audio_update_cell_reverb())
+ *  @param reverbs The echoes (jo_audio_reverb: tiles, concrete, a furnished room, steel...)
+ *  @param cell_reverbs The echo of each cell (an index in reverbs), in the order of the cells of the level
+ *  @param cell_count Number of cells in cell_reverbs (the cells after them keep the echo of the room the player comes from:
+ *  the cells of the doors)
+ *  @remarks The tables are kept (not copied); the next jo_audio_update_cell_reverb() sets the echo
+ */
+void    jo_audio_set_cell_reverbs(const jo_audio_reverb * const reverbs, const unsigned char * const cell_reverbs, const int cell_count);
+
+/** @brief The echo of the room of the player (see jo_audio_set_cell_reverbs()): once per frame, it changes when he enters a
+ *  room of another echo
+ *  @param x Position of the player (world, Q16.16)
+ *  @param y Position: the feet (Saturn Y)
+ *  @param z Position
+ *  @param step His cell: its floor can be this much over his feet (world units, see jo_cells_find())
+ */
+void    jo_audio_update_cell_reverb(const jo_fixed x, const jo_fixed y, const jo_fixed z, const int step);
+
+#endif
+
 #endif
 
 #ifdef JO_COMPILE_WITH_AUDIO_DRIVER_SUPPORT
@@ -291,6 +314,37 @@ void	jo_audio_stop_sound(const jo_sound * const sound);
  *  (for instance the shots of an automatic weapon, longer than the time between 2 shots)
  */
 void	jo_audio_stop_channel(const unsigned char channel);
+
+/** @brief Play a sound on the next channel of a group (first to first + count - 1 in turn): the oldest sound of the group
+ *  is stopped (the shots of a burst, the impacts: each one heard from its start, none lost)
+ *  @param sound Sound
+ *  @param first First channel of the group
+ *  @param count Channels of the group
+ *  @param next The next channel of the group (0 to count - 1: keep it, 0 at the start), turned
+ */
+void    jo_audio_play_sound_on_next_channel(jo_sound * const sound, const int first, const int count, int * const next);
+
+/** @brief The pan of a sound on a side of the listener (90 degrees): the other speaker 15 dB lower (the SCSP lowers it by
+ *  3 dB per 8 of pan), still heard (see jo_audio_set_sound_position()) */
+# define JO_AUDIO_SIDE_PAN                  (40)
+
+/** @brief The listener of the sounds of a 3D game (the player, see jo_audio_set_sound_position()): set it when he moves or
+ *  turns
+ *  @param x Position on the ground (world)
+ *  @param z Position on the ground
+ *  @param yaw His direction (degrees, jo_sin() on X and jo_cos() on Z)
+ */
+void    jo_audio_set_listener(const jo_fixed x, const jo_fixed z, const int yaw);
+
+/** @brief The volume and the pan of a sound heard from a position by the listener (jo_audio_set_listener()): lower with the
+ *  distance, louder in the speaker of the side where it is (then play it)
+ *  @param sound Sound (its volume and pan written)
+ *  @param x Position of the sound on the ground (world)
+ *  @param z Position on the ground
+ *  @param volume Volume near the listener (0 to JO_MAX_AUDIO_VOLUME)
+ *  @param range Distance where it is not heard any more (world units)
+ */
+void    jo_audio_set_sound_position(jo_sound * const sound, const jo_fixed x, const jo_fixed z, const int volume, const int range);
 
 #ifdef JO_COMPILE_WITH_FS_SUPPORT
 

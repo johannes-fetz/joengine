@@ -1536,6 +1536,40 @@ void                                jo_audio_play_tune(const jo_audio_note * con
  Special thanks for VBT for sharing his experience with multiple PCMs.
  https://segaxtreme.net/threads/another-sonic-homebrew-for-saturn.23846/page-2
 */
+void                        jo_audio_play_sound_on_next_channel(jo_sound * const sound, const int first, const int count, int * const next)
+{
+    const int               channel = first + *next;
+
+    *next = (*next + 1) % count;
+    jo_audio_stop_channel((unsigned char)channel);
+    jo_audio_play_sound_on_channel(sound, (unsigned char)channel);
+}
+
+/** @brief The listener of the sounds (see jo_audio_set_listener()) */
+static jo_fixed             __jo_audio_listener_x = 0;
+static jo_fixed             __jo_audio_listener_z = 0;
+static int                  __jo_audio_listener_yaw = 0;
+
+void                        jo_audio_set_listener(const jo_fixed x, const jo_fixed z, const int yaw)
+{
+    __jo_audio_listener_x = x;
+    __jo_audio_listener_z = z;
+    __jo_audio_listener_yaw = yaw;
+}
+
+void                        jo_audio_set_sound_position(jo_sound * const sound, const jo_fixed x, const jo_fixed z, const int volume,
+                                                        const int range)
+{
+    const int               dx = jo_fixed2int(x - __jo_audio_listener_x);
+    const int               dz = jo_fixed2int(z - __jo_audio_listener_z);
+    const int               distance = (int)jo_sqrt((unsigned int)(dx * dx + dz * dz));
+
+    // (the right of the listener: (cos yaw, -sin yaw); a sound on his right louder in the right speaker)
+    sound->pan = (char)(distance > 0 ? jo_fixed2int(dx * jo_cos(__jo_audio_listener_yaw) - dz * jo_sin(__jo_audio_listener_yaw)) *
+                                       JO_AUDIO_SIDE_PAN / distance : 0);
+    sound->volume = (unsigned char)JO_MAX(JO_MIN_AUDIO_VOLUME, JO_MIN(JO_MAX_AUDIO_VOLUME, volume * JO_MAX(0, range - distance) / range));
+}
+
 void	                    jo_audio_play_sound(jo_sound * const sound)
 {
     register unsigned int   i;

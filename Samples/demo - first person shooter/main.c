@@ -89,34 +89,15 @@ static void                     update_eye_height(void)
 
 void                            player_aim_direction(jo_pos3D_fixed * const dir)
 {
-    jo_fixed                    fx;
-    jo_fixed                    fy;
-    jo_fixed                    fz;
-    jo_fixed                    cp;
-    jo_fixed                    sp;
-    jo_fixed                    cy;
-    jo_fixed                    sy;
-    jo_fixed                    rx;
-    jo_fixed                    ry;
+    jo_pos3D_fixed              view;
     jo_fixed                    length;
 
     // The direction through a point of the screen (the crosshair): in the view space, x right, y down, z = the projection
-    // distance; then turned by the pitch and the yaw of the camera
-    // (jo_3d_get_projection_distance() is Q16.16 already)
-    rx = jo_fixed_div(jo_int2fixed(aiming ? aim_x : 0), jo_3d_get_projection_distance());
-    ry = jo_fixed_div(jo_int2fixed(aiming ? aim_y : 0), jo_3d_get_projection_distance());
-    cp = jo_cos(pitch);
-    sp = jo_sin(pitch);
-    cy = jo_cos(yaw);
-    sy = jo_sin(yaw);
-    // View (rx, ry, 1) -> pitch around X (looking down: positive pitch turns +Z toward +Y (down))
-    fx = rx;
-    fy = jo_fixed_mult(ry, cp) + sp;
-    fz = cp - jo_fixed_mult(ry, sp);
-    // Yaw around Y: +Z toward +X for a positive yaw
-    dir->x = jo_fixed_mult(fx, cy) + jo_fixed_mult(fz, sy);
-    dir->y = fy;
-    dir->z = jo_fixed_mult(fz, cy) - jo_fixed_mult(fx, sy);
+    // distance (jo_3d_get_projection_distance() is Q16.16 already), turned by the camera
+    view.x = jo_fixed_div(jo_int2fixed(aiming ? aim_x : 0), jo_3d_get_projection_distance());
+    view.y = jo_fixed_div(jo_int2fixed(aiming ? aim_y : 0), jo_3d_get_projection_distance());
+    view.z = JO_FIXED_1;
+    jo_3d_view_to_world(JO_NULL, yaw, pitch, &view, dir);
     length = jo_fixed_sqrt(jo_fixed_mult(dir->x, dir->x) + jo_fixed_mult(dir->y, dir->y) + jo_fixed_mult(dir->z, dir->z));
     if (length > 0)
     {
@@ -154,16 +135,6 @@ bool                            load_sound(const char * const name, jo_sound * c
     return (true);
 }
 
-void                            play_sound(jo_sound * const sound, const int first, const int count, int * const next)
-{
-    int                         channel;
-
-    channel = first + *next;
-    *next = (*next + 1) % count;
-    jo_audio_stop_channel((unsigned char)channel);
-    jo_audio_play_sound_on_channel(sound, (unsigned char)channel);
-}
-
 #ifdef JO_COMPILE_WITH_AUDIO_DSP_SUPPORT
 
 /** @brief The echoes of the rooms (the reverberation of the DSP of the SCSP: decay ms, damping, early reflections, tail) */
@@ -182,7 +153,7 @@ static const jo_audio_reverb    room_echoes[] =
 };
 
 /** @brief The echo of each cell (the rooms in the order of the level, then the duct; the cells of
- *  the doors after them keep the echo of the room the agent comes from) */
+ *  the doors after them keep the echo of the room the agent comes from, see jo_audio_set_cell_reverbs()) */
 static const unsigned char      cell_echoes[] =
 {
     0,  // washroom
@@ -205,40 +176,10 @@ static const unsigned char      cell_echoes[] =
     4,  // ductend
 };
 
-/** @brief The echo of the room of the agent (when he goes to another room) */
-static void                     update_room_echo(void)
-{
-    static int                  echo = -1;
-    int                         index;
-
-    index = jo_cells_find(player_x, player_y, player_z, 32);
-    if (index < 0 || index >= (int)(sizeof(cell_echoes) / sizeof(cell_echoes[0])) || cell_echoes[index] == echo)
-        return;
-    echo = cell_echoes[index];
-    jo_audio_set_reverb(&room_echoes[echo]);
-}
+/** @brief The room of the agent for its echo: its floor up to this much over his feet (world units: the stairs) */
+#define ECHO_CELL_STEP                  (32)
 
 #endif
-
-/** @brief The pan of a sound on a side of the agent (90 degrees): the other speaker 15 dB lower (the SCSP lowers it by
- *  3 dB per 8 of pan), still heard */
-#define SOUND_PAN_MAX                   (40)
-
-void                            sound_from(jo_sound * const sound, const jo_fixed x, const jo_fixed z, const int volume, const int range)
-{
-    int                         dx;
-    int                         dz;
-    int                         distance;
-    int                         side;
-
-    dx = jo_fixed2int(x - player_x);
-    dz = jo_fixed2int(z - player_z);
-    distance = (int)jo_sqrt((unsigned int)(dx * dx + dz * dz));
-    // (the right of the agent: (cos yaw, -sin yaw); a sound on his right louder in the right speaker)
-    side = distance > 0 ? jo_fixed2int(dx * jo_cos(yaw) - dz * jo_sin(yaw)) * SOUND_PAN_MAX / distance : 0;
-    sound->pan = (char)side;
-    sound->volume = (unsigned char)JO_MAX(0, JO_MIN(127, volume * JO_MAX(0, range - distance) / range));
-}
 
 /** @brief The grunt of the agent when he is hit (a recording): played by the SCSP (the 68000
  *  driver programs its slot, the DSP adds the echo of the room), a little higher or lower each time (its sample rate) */
@@ -309,33 +250,12 @@ static void                     set_camera(void)
     jo_3d_translate_matrix_fixed(-eye.x, -eye.y, -eye.z);
 }
 
-/** @brief The share of the cost of the entities drawn by the slave CPU (0 to 1024, see jo_entities_prepare_draw()): all
- *  of them (the characters cost the most: about 4 ms for one near the camera), the master CPU draws the cells they leave
- *  (the share of the cells, see jo_cells_draw_prepared_on_both_cpus()) */
-#define ENTITIES_SLAVE_SHARE    (1024)
-
-/** @brief The share of the entities drawn by the slave CPU in this frame: ENTITIES_SLAVE_SHARE, less when the master CPU
- *  waits for the slave CPU while it has no cells left to take (the share of the cells at 0): from the walkway over the
- *  bottling room, 4 guards and the whole room on the slave CPU made it 29 ms while the master CPU waited 4 to 7 ms; the
- *  entities go back to the slave CPU when the master CPU draws a good part of the cells again (the slave CPU has time) */
-#define ENTITIES_SHARE_STEP     (64)
-#define ENTITIES_SHARE_MIN      (256)
-
+/** @brief The share of the entities drawn by the slave CPU in this frame (see jo_entities_auto_slave_share()) */
 static int                      entities_slave_share(void)
 {
-    static int                  share = ENTITIES_SLAVE_SHARE;
-    int                         cells;
+    int                         share;
 
-    // (the slave CPU idle: back to it, whatever the cells (with the cells of the master CPU as the condition, the share
-    // stayed down once the master CPU was the slower one: 24 ms of guards on it in a general alert))
-    // (jo_cells_get_share() is the share of the MASTER CPU: at its maximum, the master CPU draws all the cells and can't take
-    // more of them, only entities. With only the test of the share at 0, 9 scientists in front of the agent kept all the
-    // entities on the slave CPU (23 ms of characters) while the master CPU waited 16 ms for it: 28 frames per second)
-    cells = jo_cells_get_share();
-    if ((cells <= 128 || cells >= 1024 - 128) && jo_core_master_wait_time() > 300)
-        share = JO_MAX(ENTITIES_SHARE_MIN, share - ENTITIES_SHARE_STEP);
-    else if (jo_core_slave_idle_time() > 1000)
-        share = JO_MIN(ENTITIES_SLAVE_SHARE, share + ENTITIES_SHARE_STEP);
+    share = jo_entities_auto_slave_share();
 #ifdef DEMO_BENCH
 # ifdef DEMO_BENCH_SHARE
     share = DEMO_BENCH_SHARE;
@@ -431,10 +351,13 @@ static void                     my_draw(void)
     start_was_down = start_down;
     if (!paused)
     {
+        // (the sounds heard where the agent is: before his move, the doors he opens; after it, the rest)
+        jo_audio_set_listener(player_x, player_z, yaw);
         player_update();
+        jo_audio_set_listener(player_x, player_z, yaw);
         update_eye_height();
 #ifdef JO_COMPILE_WITH_AUDIO_DSP_SUPPORT
-        update_room_echo();
+        jo_audio_update_cell_reverb(player_x, player_y, player_z, ECHO_CELL_STEP);
 #endif
         weapon_update();
         feet.x = player_x;
@@ -697,6 +620,9 @@ void                            jo_main(void)
     if (level != JO_NULL)
     {
         jo_cells_load(level);
+#ifdef JO_COMPILE_WITH_AUDIO_DSP_SUPPORT
+        jo_audio_set_cell_reverbs(room_echoes, cell_echoes, (int)(sizeof(cell_echoes) / sizeof(cell_echoes[0])));
+#endif
         jo_entities_set_area_damage_callback(player_area_damage);
         // (the table of the entities and their data in the high work RAM, see guards_reserve_fast_memory())
         guards_release_entity_memory();

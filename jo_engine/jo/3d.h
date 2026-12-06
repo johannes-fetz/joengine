@@ -1832,6 +1832,30 @@ static  __jo_force_inline jo_fixed  jo_3d_get_projection_distance(void)
     return (__jo_vdp1_projection_distance);
 }
 
+/** @brief A point of the view of a first person camera in the world: the muzzle of the weapon held, a lamp in the hand, the
+ *  direction through the crosshair (see jo_3d_world_to_view())
+ *  @param eye Position of the camera (world), JO_NULL: a direction (turned only)
+ *  @param yaw Turn of the camera to the left or the right (degrees: 0 looks along +Z, a positive yaw turns +Z toward +X)
+ *  @param pitch Turn up or down (degrees: a positive pitch looks down, +Z toward +Y)
+ *  @param view Point of the view (x right, y down, z forward, Q16.16)
+ *  @param world The point in the world (output)
+ *  @remarks The camera turned by the pitch then by the yaw (jo_3d_rotate_matrix_y(-yaw) then jo_3d_rotate_matrix_x(-pitch)
+ *  for its matrix)
+ */
+void                                jo_3d_view_to_world(const jo_pos3D_fixed * const eye, const int yaw, const int pitch,
+                                                        const jo_pos3D_fixed * const view, jo_pos3D_fixed * const world);
+
+/** @brief A point of the world in the view of a first person camera (the inverse of jo_3d_view_to_world()): where a target
+ *  is seen, the turn of the weapon toward it
+ *  @param eye Position of the camera (world), JO_NULL: a direction (turned only)
+ *  @param yaw Turn of the camera (degrees, see jo_3d_view_to_world())
+ *  @param pitch Turn up or down (degrees)
+ *  @param world Point of the world (Q16.16)
+ *  @param view The point in the view (output: x right, y down, z forward)
+ */
+void                                jo_3d_world_to_view(const jo_pos3D_fixed * const eye, const int yaw, const int pitch,
+                                                        const jo_pos3D_fixed * const world, jo_pos3D_fixed * const view);
+
 /** @brief Check if a sphere (in the view space) can be seen (view frustum of the screen)
  *  @param center Center of the sphere in the view space (see jo_3d_transform_point())
  *  @param radius Radius (Q16.16)

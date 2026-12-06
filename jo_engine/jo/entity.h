@@ -213,6 +213,26 @@ void                                jo_entities_set_wake(const int distance, con
  */
 void                                jo_entities_prepare_draw(const int slave_share);
 
+#ifdef JO_COMPILE_WITH_DUAL_CPU_SUPPORT
+
+/** @brief The share of the entities of the slave CPU at most and at least (see jo_entities_auto_slave_share()), its step */
+# define JO_ENTITIES_SLAVE_SHARE_MAX        (1024)
+# define JO_ENTITIES_SLAVE_SHARE_MIN        (256)
+# define JO_ENTITIES_SLAVE_SHARE_STEP       (64)
+
+/** @brief The share of the entities drawn by the slave CPU for this frame (for jo_entities_prepare_draw()), balanced from a
+ *  frame to the next with the share of the cells (jo_cells_draw_prepared_on_both_cpus()): all of them on the slave CPU
+ *  (the characters cost the most), less when the master CPU waits for it while it can't take more cells (it draws none or
+ *  all of them), back to the slave CPU when it waits for work
+ *  @return Share (JO_ENTITIES_SLAVE_SHARE_MIN to JO_ENTITIES_SLAVE_SHARE_MAX)
+ *  @remarks Once per frame, before jo_entities_prepare_draw(); it reads the last jo_core_wait_for_slave() and
+ *  jo_cells_get_share(). A room seen from a walkway, 4 guards: 29 ms with all on the slave CPU, the master CPU waiting
+ *  4 to 7 ms
+ */
+int                                 jo_entities_auto_slave_share(void);
+
+#endif
+
 /** @brief Draw the entities of the master CPU (the camera matrix is the current matrix, see jo_3d_set_depth_bias())
  *  @return Number of entities drawn
  *  @remarks The entities with a draw callback are drawn after the ones of the slave CPU with a draw_slave callback (the
@@ -491,6 +511,55 @@ bool                                jo_actor_is_done(const jo_entity * const ent
  *  @return true if it plays it
  */
 bool                                jo_actor_is_playing(const jo_entity * const entity, const char * const name);
+
+/*
+** Auto aim: the shot of the player turned toward the nearest target in front of him (see jo_entities_auto_aim())
+*/
+
+/** @brief Targets of the auto aim at most in the list (more: all the entities are looked at, slower) */
+# define JO_AUTO_AIM_MAX_TARGETS            (256)
+
+/** @brief A target of the auto aim now, filled by the game (see jo_auto_aim_target_function): its shape and the point
+ *  aimed (world units, from its feet)
+ */
+typedef struct
+{
+    int                             radius;         // Half its width on the ground
+    int                             top;            // Its height over its feet (standing, on one knee...)
+    int                             margin_side;    // The shot this much aside of it is turned toward it
+    int                             margin_height;  // The shot this much over its head or under its feet is turned toward it
+    int                             aim_height;     // The point aimed over its feet (the chest)
+    bool                            keep_aim;       // A shot that already hits it is not turned (a barrel: where the player aimed)
+}                                   jo_auto_aim_target;
+
+/** @brief Check if an entity can be a target (its class: the enemies, the explosive barrels). The list of the targets is
+ *  made once (again after the loading of a level, see jo_cells_generation())
+ *  @param entity Entity
+ *  @return true if it can be a target
+ */
+typedef bool                        (*jo_auto_aim_class_function)(const jo_entity * const entity);
+
+/** @brief The shape of a target now (see jo_auto_aim_target)
+ *  @param entity Entity of the list (not dead, not hidden; any entity when the list is full, see JO_AUTO_AIM_MAX_TARGETS)
+ *  @param target Its shape (output)
+ *  @return false if it is not a target now (dead, broken, another class)
+ */
+typedef bool                        (*jo_auto_aim_target_function)(const jo_entity * const entity, jo_auto_aim_target * const target);
+
+/** @brief The shot of the player turned toward the target nearest to its line, relative to the tolerance of the target:
+ *  in front of him, within its width and its height plus their margins, not hidden by a wall
+ *  @param eye Start of the shot (world)
+ *  @param dir Direction of the shot (length 1), turned toward the point aimed of the target (output)
+ *  @param max_distance No target farther (world units, on the ground)
+ *  @param is_target_class Which entities can be targets
+ *  @param get_target The shape of a target now
+ *  @param is_clear Nothing between the eye and the point aimed (jo_cells_is_line_clear(), the doors, the panes of glass...)
+ *  @return true if a target was found (dir turned toward it, or kept: keep_aim)
+ *  @remarks About 30 candidates per shot (a division each, jo_int_div())
+ */
+bool                                jo_entities_auto_aim(const jo_pos3D_fixed * const eye, jo_pos3D_fixed * const dir, const int max_distance,
+                                                         const jo_auto_aim_class_function is_target_class,
+                                                         const jo_auto_aim_target_function get_target, const jo_line_clear_function is_clear);
 
 #endif /* !JO_COMPILE_WITH_FS_SUPPORT && JO_COMPILE_WITH_3D_SUPPORT */
 

@@ -128,29 +128,26 @@
 #define BLOOD_MAX                   (8)
 #define BLOOD_TIME                  (350)
 #define BLOOD_SIZE                  (JO_FIXED_1 * 5)
+#define BLOOD_GRAVITY               (400)
 /** @brief The cap: a hit over the bottom of the cap (world units over the feet) knocks it off the head (no damage), the
  *  center of the cap over the feet (the model: Y down), the falling caps (they lie on the floor after) */
 #define GUARD_CAP_BOTTOM            (GUARD_SIZE(92))
 #define GUARD_CAP_CENTER            (GUARD_SIZE(95))
 #define GUARD_CAP_TOP               (GUARD_SIZE(98))
 #define CAP_MAX                     (4)
-/** @brief A cap on the floor goes after this long (milliseconds), like the bodies */
+/** @brief A cap on the floor goes after this long (milliseconds), like the bodies; a falling cap (the longest fall), its
+ *  gravity, on the floor on its side (degrees around X), its middle over the floor (world units) */
 #define CAP_FLOOR_TIME              (6000)
-typedef struct
-{
-    jo_pos3D_fixed                  position;
-    jo_pos3D_fixed                  speed;          // World units per second (Q16.16)
-    int                             yaw;
-    int                             spin;           // Degrees (around X), its speed (degrees per second)
-    int                             spin_speed;
-    jo_fixed                        floor;
-    const jo_3d_model               *model;
-    const jo_entity                 *owner;         // The guard it fell from (it goes with him when he dies)
-    int                             on_floor;       // Milliseconds on the floor (it goes after CAP_FLOOR_TIME)
-    bool                            used;
-}                                   falling_cap;
-static falling_cap                  caps[CAP_MAX];
-static int                          next_cap = 0;
+#define CAP_FALL_TIME               (10000)
+#define CAP_GRAVITY                 (500)
+#define CAP_FLOOR_PITCH             (90)
+#define CAP_FLOOR_HEIGHT            (3)
+/** @brief The falling caps (see jo/particle.h): the data of a cap is the guard it fell from (it goes with him when he dies),
+ *  the model of the guard in cap_models (the cap is its bone) */
+static jo_particle                  cap_array[CAP_MAX];
+static jo_particles                 caps = {.particles = cap_array, .count = CAP_MAX, .gravity = CAP_GRAVITY,
+                                            .landed_life = CAP_FLOOR_TIME, .landed_pitch = CAP_FLOOR_PITCH};
+static const jo_3d_model            *cap_models[CAP_MAX];
 /** @brief The bone of the cap in the model of the guards (-1: none), the middle of the cap (model space) */
 static int                          cap_bone = -1;
 static jo_pos3D_fixed               cap_middle;
@@ -163,15 +160,14 @@ static jo_pos3D_fixed               rifle_muzzle;
 /** @brief The doorways between the rooms (the ways from a room to another): the level has 13 (8 before: the guards
  *  didn't know the doors after the 8th one, the gallery, the airlock, the stairs, the lower floor) */
 #define GUARD_MAX_DOORWAYS          (16)
-/** @brief The way to a point through several rooms (see way_to()): the points on the 2 sides of each doorway (units from
- *  its middle), the way computed again after this time (ms) or when the point moved */
+/** @brief The way to a point through several rooms (see way_to(), jo/path.h): the points on the 2 sides of each doorway
+ *  (units from its middle), the rays at the height of the waist */
 #define GUARD_WAY_SIDE              (40)
 #define GUARD_WAY_NODES             (GUARD_MAX_DOORWAYS * 2)
-#define GUARD_WAY_PERIOD            (500)
-#define GUARD_WAY_NONE              (0xFFFF)
-/** @brief Ways computed again per frame at most (the others keep their next point one more frame): the agent seen again
- *  moved the point of all the hunting guards in the same frame, 16 ways in a frame (a frame of 75 ms) */
-#define GUARD_WAY_BUDGET            (1)
+#define GUARD_WAY_HEIGHT            GUARD_SIZE(50)
+/** @brief The point a guard goes to is near the agent: the rays of his way at the height of the agent (the agent on
+ *  another floor), else at his own height (world units) */
+#define GUARD_WAY_AGENT_NEAR        (64)
 /** @brief The load of the frames (see persons_load_update()): 256 when the frames are on time, less after frames of 3 fields
  *  or more (down to PERSONS_LOAD_MIN), back up slowly; under PERSONS_LOAD_MARKS the missed shots of the guards leave no mark
  *  (the ray of the mark: a general alert, 16 guards shooting, 2 ms of rays per frame for the marks). Tried: the far model
@@ -182,10 +178,6 @@ static jo_pos3D_fixed               rifle_muzzle;
 #define PERSONS_LOAD_RISE           (3)
 #define PERSONS_LOAD_MARKS          (192)
 static int                          persons_load = 256;
-/** @brief Rays toward the nearest points of the doorways when none of the room is seen (see way_seen()) */
-#define GUARD_WAY_FALLBACK_RAYS     (3)
-/** @brief Rays toward the nearest points of the doorways of the room (see way_seen()) */
-#define GUARD_WAY_ROOM_RAYS         (4)
 /** @brief Doorways tried at most when no way is found through the points (see way_to_near()) */
 #define GUARD_WAY_NEAR_RAYS         (4)
 /** @brief The body stays this long (milliseconds), sinking in the floor during its last GUARD_BODY_SINK, then it goes */
@@ -270,12 +262,7 @@ typedef struct
     jo_fixed                        near_z;
     int                             near_age;       // Milliseconds since (gathered again after NEAR_GATHER_TIME)
     int                             detour_yaw;     // The direction of that walk around
-    int                             way_timer;      // Milliseconds until his way is computed again (see way_to())
-    jo_fixed                        way_x;          // The next point of his way (the point itself, or a side of a doorway)
-    jo_fixed                        way_z;
-    jo_fixed                        way_target_x;   // The point the way goes to
-    jo_fixed                        way_target_z;
-    bool                            way_valid;      // way_x, way_z computed
+    jo_path_follower                path;           // His way (see way_to())
     int                             dead;           // Milliseconds since his death (the body goes after GUARD_BODY_TIME)
     bool                            hatless;        // His cap was shot off his head
     int                             face;           // His face (see guard_faces.h)
@@ -299,15 +286,10 @@ typedef struct
 
 static void                         scare_scientists(const jo_entity * const except, const jo_fixed x, const jo_fixed z);
 
-typedef struct
-{
-    jo_pos3D_fixed                  position;
-    jo_pos3D_fixed                  speed;          // World units per second (Q16.16)
-    int                             time;           // Milliseconds left
-}                                   blood_drop;
-
-static blood_drop                   blood[BLOOD_MAX];
-static int                          next_blood = 0;
+/** @brief The drops of blood (see jo/particle.h): no floor, they fly for a moment */
+static jo_particle                  blood_array[BLOOD_MAX];
+static jo_particles                 blood = {.particles = blood_array, .count = BLOOD_MAX, .gravity = BLOOD_GRAVITY,
+                                             .landed_pitch = JO_PARTICLE_KEEP_PITCH};
 static int                          tex_blood = -1;
 static int                          tex_flash = -1;
 /** @brief The flashes of the rifles of the guards: where, the time left (milliseconds) */
@@ -350,12 +332,7 @@ static bool                         sounds_loaded = false;
 /** @brief Distance on the floor to the agent (an octagon, world units) */
 static int                          distance_to_agent(const jo_entity * const e)
 {
-    int                             dx;
-    int                             dz;
-
-    dx = JO_ABS(jo_fixed2int(player_x - e->position.x));
-    dz = JO_ABS(jo_fixed2int(player_z - e->position.z));
-    return (dx > dz ? dx + ((dz * 3) >> 3) : dz + ((dx * 3) >> 3));
+    return (jo_distance_2d_approx(JO_ABS(jo_fixed2int(player_x - e->position.x)), JO_ABS(jo_fixed2int(player_z - e->position.z))));
 }
 
 /** @brief Nothing between 2 points: no wall (with_doors: no closed door either; with_glass: no pane of a window either) */
@@ -369,17 +346,8 @@ static bool                         is_clear(const jo_pos3D_fixed * const a, con
     jo_fixed                        t;
     jo_entity                       *door;
 
-    dir.x = b->x - a->x;
-    dir.y = b->y - a->y;
-    dir.z = b->z - a->z;
-    // (whole units: the squares of the fixed point values overflow)
-    length = jo_int2fixed((int)jo_sqrt((unsigned int)(jo_fixed2int(dir.x) * jo_fixed2int(dir.x) + jo_fixed2int(dir.y) * jo_fixed2int(dir.y) +
-                                                        jo_fixed2int(dir.z) * jo_fixed2int(dir.z))));
-    if (length < JO_FIXED_1)
+    if ((length = jo_vector_fixed_direction(a, b, &dir)) == 0)
         return (true);
-    dir.x = jo_fixed_div(dir.x, length);
-    dir.y = jo_fixed_div(dir.y, length);
-    dir.z = jo_fixed_div(dir.z, length);
     if (jo_cells_ray_hit(a, &dir, length, &t, &normal))
         return (false);
     // (a pane of a window: not a way; seen through, see is_line_clear())
@@ -651,301 +619,55 @@ static void                         way_to_near(const jo_entity * const e, const
     }
 }
 
-/** @brief The VBLANK count for the period of the ways */
-# define guard_vblank_count()               jo_core_get_vblank_count()
+/** @brief The ways between the rooms are built (see way_build()) */
+static bool                         ways_built = false;
 
-/** @brief The ways between the rooms: the points on the 2 sides of the doorways (at the height of the waist), the length
- *  between 2 of them when nothing is between (GUARD_WAY_NONE: a wall), computed once per level (the walls don't move, the
- *  doors are not walls for the way: a guard opens them) */
-static jo_pos3D_fixed               way_nodes[GUARD_WAY_NODES];
-static unsigned short               way_lengths[GUARD_WAY_NODES][GUARD_WAY_NODES];
-static short                        way_cells[GUARD_WAY_NODES];     // The cell (room) of each point
-static int                          way_node_count = -1;
-/** @brief The ways computed in this frame (see GUARD_WAY_BUDGET): its frame count (not its VBLANK: in a slow frame the VBLANK
- *  changed during the update of the guards, more ways were computed in it and the frame was even slower) */
-static int                          way_budget_frame = -1;
-static int                          way_budget_used = 0;
-/** @brief The points seen from the point the guards go to (the agent: the same for all of them), computed once for them all
- *  (see way_to()): the point, the VBLANK when they were computed, the lengths (-1: not seen) */
-static jo_fixed                     way_end_x;
-static jo_fixed                     way_end_z;
-static jo_fixed                     way_end_y;
-static unsigned int                 way_end_vblank = 0;
-static bool                         way_end_valid = false;
-static int                          way_end_lengths[GUARD_WAY_NODES];
-
-/** @brief Length between 2 points on the floor (the longest axis plus 3/8 of the other one, within 6 %) */
+/** @brief Length between 2 points on the floor */
 static int                          way_length(const jo_fixed ax, const jo_fixed az, const jo_fixed bx, const jo_fixed bz)
 {
-    int                             dx;
-    int                             dz;
-
-    dx = JO_ABS(jo_fixed2int(ax - bx));
-    dz = JO_ABS(jo_fixed2int(az - bz));
-    return (dx > dz ? dx + ((dz * 3) >> 3) : dz + ((dx * 3) >> 3));
+    return (jo_distance_2d_approx(JO_ABS(jo_fixed2int(ax - bx)), JO_ABS(jo_fixed2int(az - bz))));
 }
 
+/** @brief Nothing between 2 points of a way: no wall, no pane of a window (the doors are not walls for the way: a guard opens
+ *  them) */
+static bool                         is_way_clear(const jo_pos3D_fixed * const a, const jo_pos3D_fixed * const b)
+{
+    return (is_clear(a, b, false, true));
+}
+
+/** @brief The ways between the rooms: the points on the 2 sides of the doorways, once per level (the walls don't move) */
 static void                         way_build(void)
 {
-    int                             i;
-    int                             j;
-    int                             length;
+    jo_pos3D_fixed                  points[GUARD_WAY_NODES];
 
-    way_node_count = doors_doorway_sides(way_nodes, GUARD_WAY_NODES, GUARD_WAY_SIDE);
-    for (i = 0; i < way_node_count; ++i)
-    {
-        way_cells[i] = (short)jo_cells_find(way_nodes[i].x, way_nodes[i].y, way_nodes[i].z, PLAYER_STEP);
-        way_nodes[i].y -= jo_int2fixed(GUARD_SIZE(50));
-    }
-    way_end_valid = false;
-    for (i = 0; i < way_node_count; ++i)
-    {
-        way_lengths[i][i] = 0;
-        for (j = i + 1; j < way_node_count; ++j)
-        {
-            length = way_length(way_nodes[i].x, way_nodes[i].z, way_nodes[j].x, way_nodes[j].z);
-            // (the 2 sides of a doorway: through it)
-            if ((j == i + 1 && (i & 1) == 0) || is_clear(&way_nodes[i], &way_nodes[j], false, true))
-                way_lengths[i][j] = (unsigned short)JO_MIN(length, GUARD_WAY_NONE - 1);
-            else
-                way_lengths[i][j] = GUARD_WAY_NONE;
-            way_lengths[j][i] = way_lengths[i][j];
-        }
-    }
+    jo_path_build(points, doors_doorway_sides(points, GUARD_WAY_NODES, GUARD_WAY_SIDE), true, GUARD_WAY_HEIGHT, PLAYER_STEP,
+                  is_way_clear);
+    ways_built = true;
 }
 
-/** @brief The lengths to the points of the doorways seen from a point (-1: not seen, or nearer than near)
- *  @remarks The rays only toward the points in the same room and the other sides of its doorways (the walls hide the
- *  others; a doorway of another room is reached through the doorways of this one), toward all of them when no point is
- *  in this room or none is seen
+/** @brief The way to a point: the point itself when no wall is between, else the first point of the shortest way through
+ *  the doorways (see jo_path_follow()), else the old way through one doorway (way_to_near(): the stalls)
  */
-static void                         way_seen(const jo_pos3D_fixed * const p, int lengths[GUARD_WAY_NODES], const int near)
-{
-    int                             cell;
-    int                             seen;
-    int                             tested;
-    int                             best;
-    int                             i;
-    int                             length;
-    int                             nearest;
-    int                             distance_nearest;
-    int                             distance[GUARD_WAY_NODES];
-    int                             room[GUARD_WAY_ROOM_RAYS + 1];
-    int                             room_distance[GUARD_WAY_ROOM_RAYS + 1];
-    int                             room_count;
-    int                             j;
-
-    cell = jo_cells_find(p->x, p->y + jo_int2fixed(GUARD_SIZE(50)), p->z, PLAYER_STEP);
-    // The points in this room and the other sides of its doorways (through them): the nearest GUARD_WAY_ROOM_RAYS of them
-    // get a ray (a ray costs 0.4 to 0.7 ms; the hall has 5 doors, 10 points: 7 ms for one way in a general alert)
-    nearest = -1;
-    // (set with nearest: the compiler could not see it)
-    distance_nearest = 0;
-    room_count = 0;
-    for (i = 0, seen = 0; i < way_node_count; ++i)
-    {
-        distance[i] = way_length(p->x, p->z, way_nodes[i].x, way_nodes[i].z);
-        lengths[i] = -1;
-        if (cell < 0 || (way_cells[i] != cell && way_cells[i ^ 1] != cell))
-            continue;
-        // (tested: not tested again below)
-        length = distance[i];
-        distance[i] = -1;
-        if (length < near)
-            continue;
-        if (nearest < 0 || length < distance_nearest)
-        {
-            nearest = i;
-            distance_nearest = length;
-        }
-        // (kept by distance, the nearest first)
-        for (j = room_count; j > 0 && room_distance[j - 1] > length; --j)
-        {
-            room[j] = room[j - 1];
-            room_distance[j] = room_distance[j - 1];
-        }
-        room[j] = i;
-        room_distance[j] = length;
-        if (room_count < GUARD_WAY_ROOM_RAYS)
-            ++room_count;
-    }
-    for (j = 0; j < room_count; ++j)
-        if (is_clear(p, &way_nodes[room[j]], false, true))
-        {
-            lengths[room[j]] = room_distance[j];
-            ++seen;
-        }
-    // The room has points but none is seen (a tank, a stall between): the nearest one, the furniture is gone around on the
-    // way (see go_to_way()). The rays toward the points of the other rooms found nothing (walls) and cost 4 ms per way: 2
-    // ways in a frame made a frame of 36 ms in the bottling room
-    if (seen == 0 && nearest >= 0)
-    {
-        lengths[nearest] = distance_nearest;
-        return;
-    }
-    // None (a room without a doorway, the openings of the bottling room, or between 2 cells): the nearest other points, a few
-    // of them (the rays toward the 26 points cost 10 ms)
-    for (tested = 0; seen == 0 && tested < GUARD_WAY_FALLBACK_RAYS; ++tested)
-    {
-        best = -1;
-        for (i = 0; i < way_node_count; ++i)
-            if (distance[i] >= 0 && (best < 0 || distance[i] < distance[best]))
-                best = i;
-        if (best < 0)
-            break;
-        length = distance[best];
-        distance[best] = -1;
-        if (length >= near && is_clear(p, &way_nodes[best], false, true))
-        {
-            lengths[best] = length;
-            ++seen;
-        }
-    }
-}
-
-/** @brief The way to a point: the point itself when no wall is between (at the height of his waist), else the first point
- *  of the shortest way through the doorways (several rooms: Dijkstra on the sides of the doorways), else the old way
- *  through one doorway (way_to_near(): the stalls). Computed again every GUARD_WAY_PERIOD or when the point moved (the
- *  rays of the way at each frame for each guard who hunted the agent slowed the game down)
- */
-static void                         way_to_inner(jo_entity * const e, const jo_fixed x, const jo_fixed z, jo_fixed * const wx,
-                                           jo_fixed * const wz, const int elapsed)
-{
-    guard                           *g;
-    jo_pos3D_fixed                  a;
-    jo_pos3D_fixed                  b;
-    int                             from_start[GUARD_WAY_NODES];
-    int                             to_end[GUARD_WAY_NODES];
-    int                             best[GUARD_WAY_NODES];
-    int                             first[GUARD_WAY_NODES];
-    int                             way[GUARD_WAY_NODES];
-    int                             n;
-    bool                            done[GUARD_WAY_NODES];
-    int                             total;
-    int                             i;
-    int                             j;
-    int                             k;
-
-    g = (guard *)e->data;
-    g->way_timer -= elapsed;
-    // (the same way: the time is not over, the point didn't move, the next point not reached; or the ways of this frame
-    // are already computed: the next point of the last way one more frame, if it is not reached)
-    if (frame_counter != way_budget_frame)
-    {
-        way_budget_frame = frame_counter;
-        way_budget_used = 0;
-    }
-    if ((g->way_timer > 0 && way_length(x, z, g->way_target_x, g->way_target_z) < 32 &&
-         way_length(e->position.x, e->position.z, g->way_x, g->way_z) >= 20) ||
-        (way_budget_used >= GUARD_WAY_BUDGET && g->way_valid && way_length(e->position.x, e->position.z, g->way_x, g->way_z) >= 20))
-    {
-        *wx = g->way_x;
-        *wz = g->way_z;
-        return;
-    }
-    // (no way yet and the ways of this frame computed: toward the point itself for one frame, the guards alerted together)
-    if (way_budget_used >= GUARD_WAY_BUDGET)
-    {
-        *wx = x;
-        *wz = z;
-        return;
-    }
-    ++way_budget_used;
-    // (a part of the period depends on his position: the guards alerted together don't compute their ways in the same frame)
-    g->way_timer = GUARD_WAY_PERIOD - ((int)(e->position.x >> 16) & 127);
-    g->way_target_x = x;
-    g->way_target_z = z;
-    *wx = x;
-    *wz = z;
-    a.x = e->position.x;
-    a.y = e->position.y - jo_int2fixed(GUARD_SIZE(50));
-    a.z = e->position.z;
-    b.x = x;
-    // (at the height of the agent when the point is near him, the agent on another floor: the rays from the point toward the
-    // doorways went under the floor, nothing seen, the rays toward all the doorways for all the guards. Else at the height of
-    // the guard: his place, his patrol)
-    b.y = way_length(x, z, player_x, player_z) < 64 ? player_y - jo_int2fixed(GUARD_SIZE(50)) : a.y;
-    b.z = z;
-    if (!is_clear(&a, &b, false, true))
-    {
-        if (way_node_count < 0)
-            way_build();
-        // The points of the doorways seen from him (not the one where he is) and from the point: the rays only toward the
-        // points in his room (and in the room of the point), all of them when there is none (a room without a door: the
-        // openings of the bottling room). A ray through the rooms costs about 0.4 ms
-        way_seen(&a, from_start, 0);
-        if (!way_end_valid || guard_vblank_count() - way_end_vblank >= GUARD_WAY_PERIOD * 60 / 1000 ||
-            way_length(x, z, way_end_x, way_end_z) >= 8 || b.y != way_end_y)
-        {
-            way_seen(&b, way_end_lengths, 0);
-            way_end_x = x;
-            way_end_y = b.y;
-            way_end_z = z;
-            way_end_vblank = guard_vblank_count();
-            way_end_valid = true;
-        }
-        for (i = 0; i < way_node_count; ++i)
-        {
-            to_end[i] = way_end_lengths[i];
-            best[i] = from_start[i] >= 0 ? from_start[i] : 0x7fffffff;
-            first[i] = -1;
-            done[i] = false;
-        }
-        // Dijkstra from him (the nodes reached first: their first point of the way)
-        for (;;)
-        {
-            k = -1;
-            for (i = 0; i < way_node_count; ++i)
-                if (!done[i] && best[i] != 0x7fffffff && (k < 0 || best[i] < best[k]))
-                    k = i;
-            if (k < 0)
-                break;
-            done[k] = true;
-            for (j = 0; j < way_node_count; ++j)
-                if (!done[j] && way_lengths[k][j] != GUARD_WAY_NONE && best[k] + way_lengths[k][j] < best[j])
-                {
-                    best[j] = best[k] + way_lengths[k][j];
-                    first[j] = k;
-                }
-        }
-        total = 0x7fffffff;
-        k = -1;
-        for (i = 0; i < way_node_count; ++i)
-            if (to_end[i] >= 0 && best[i] != 0x7fffffff && best[i] + to_end[i] < total)
-            {
-                total = best[i] + to_end[i];
-                k = i;
-            }
-        if (k >= 0)
-        {
-            // The points of the way, from its last one back (first[]: the point before each one, -1: seen from him)
-            for (n = 0; k >= 0 && n < GUARD_WAY_NODES; k = first[k])
-                way[n++] = k;
-            // (the first one where he doesn't stand yet: nearer than 20, he reached it)
-            if (n > 0 && from_start[way[n - 1]] < 20)
-                --n;
-            // His next point; the one after it instead when he sees it (one ray): the side of a doorway left out, the
-            // shortest way went back through it, the guard of the lower floor stayed at the foot of the stairs (2 cells: the
-            // stairs, no doorway between them)
-            k = n > 0 ? way[n - 1] : -1;
-            if (n > 1 && is_clear(&a, &way_nodes[way[n - 2]], false, true))
-                k = way[n - 2];
-            *wx = k >= 0 ? way_nodes[k].x : x;
-            *wz = k >= 0 ? way_nodes[k].z : z;
-        }
-        else
-            way_to_near(e, x, z, wx, wz);
-    }
-    g->way_x = *wx;
-    g->way_z = *wz;
-    g->way_valid = true;
-}
-
-
 static void                         way_to(jo_entity * const e, const jo_fixed x, const jo_fixed z, jo_fixed * const wx,
                                            jo_fixed * const wz, const int elapsed)
 {
-    way_to_inner(e, x, z, wx, wz, elapsed);
+    guard                           *g;
+    jo_pos3D_fixed                  to;
+
+    g = (guard *)e->data;
+    if (!ways_built)
+        way_build();
+    to.x = x;
+    to.z = z;
+    // (at the height of the agent when the point is near him, the agent on another floor: the rays from the point toward the
+    // doorways went under the floor. Else at the height of the guard: his place, his patrol)
+    to.y = way_length(x, z, player_x, player_z) < GUARD_WAY_AGENT_NEAR ? player_y : e->position.y;
+    if (!jo_path_follow(&g->path, &e->position, &to, elapsed, wx, wz))
+    {
+        way_to_near(e, x, z, wx, wz);
+        g->path.x = *wx;
+        g->path.z = *wz;
+    }
 }
 
 static bool                         go_to_way(jo_entity * const e, const jo_fixed tx, const jo_fixed tz, const bool run, const int elapsed)
@@ -1105,26 +827,19 @@ static void                         shoot_agent_inner(jo_entity * const e, const
         jo_sound                    *shot;
 
         shot = &guard_shots[jo_random(GUARD_SHOT_SOUNDS) - 1];
-        sound_from(shot, e->position.x, e->position.z, GUARD_SHOT_VOLUME, GUARD_SOUND_RANGE);
+        jo_audio_set_sound_position(shot, e->position.x, e->position.z, GUARD_SHOT_VOLUME, GUARD_SOUND_RANGE);
         // (never silent: a shot is heard in the whole level)
         shot->volume = (unsigned char)JO_MAX(shot->volume, 25);
-        play_sound(shot, CHANNEL_GUARD_SHOT_FIRST, CHANNEL_GUARD_SHOT_COUNT, &guard_shot_channel);
+        jo_audio_play_sound_on_next_channel(shot, CHANNEL_GUARD_SHOT_FIRST, CHANNEL_GUARD_SHOT_COUNT, &guard_shot_channel);
     }
     // A pane of a window between him and the agent (he sees him through it): the bullet breaks it, it stops there
     player_eye(&target);
-    dir.x = target.x - muzzle.x;
-    dir.y = target.y - muzzle.y;
-    dir.z = target.z - muzzle.z;
-    length = jo_int2fixed((int)jo_sqrt((unsigned int)(jo_fixed2int(dir.x) * jo_fixed2int(dir.x) + jo_fixed2int(dir.y) * jo_fixed2int(dir.y) +
-                                                        jo_fixed2int(dir.z) * jo_fixed2int(dir.z))));
-    if (length >= JO_FIXED_1)
+    length = jo_vector_fixed_direction(&muzzle, &target, &dir);
+    if (length != 0)
     {
         jo_entity                   *glass;
         jo_pos3D_fixed              normal;
 
-        dir.x = jo_fixed_div(dir.x, length);
-        dir.y = jo_fixed_div(dir.y, length);
-        dir.z = jo_fixed_div(dir.z, length);
         glass = JO_NULL;
         if (doors_glass_ray_hit(&muzzle, &dir, length, &normal, &glass) >= 0 && glass != JO_NULL)
         {
@@ -1151,16 +866,8 @@ static void                         shoot_agent_inner(jo_entity * const e, const
     target.x += jo_int2fixed(jo_random(2) == 2 ? 16 + (jo_random(30) - 1) : -16 - (jo_random(30) - 1));
     target.y += jo_int2fixed((jo_random(60) - 1) - 20);
     target.z += jo_int2fixed((jo_random(50) - 1) - 25);
-    dir.x = target.x - muzzle.x;
-    dir.y = target.y - muzzle.y;
-    dir.z = target.z - muzzle.z;
-    length = jo_int2fixed((int)jo_sqrt((unsigned int)(jo_fixed2int(dir.x) * jo_fixed2int(dir.x) + jo_fixed2int(dir.y) * jo_fixed2int(dir.y) +
-                                                        jo_fixed2int(dir.z) * jo_fixed2int(dir.z))));
-    if (length < JO_FIXED_1)
+    if ((length = jo_vector_fixed_direction(&muzzle, &target, &dir)) == 0)
         return;
-    dir.x = jo_fixed_div(dir.x, length);
-    dir.y = jo_fixed_div(dir.y, length);
-    dir.z = jo_fixed_div(dir.z, length);
     shoot_ray(&muzzle, &dir, 0, e);
 }
 
@@ -1254,7 +961,7 @@ static void                         person_spawn(jo_entity * const e, const bool
     guard                           *g;
 
     // (a new level: the ways between its rooms are computed again, see way_to())
-    way_node_count = -1;
+    ways_built = false;
 #ifdef DEMO_NO_GUARDS
     // (tests: a level without guards, to look at the rooms in peace)
     if (!scientist)
@@ -1297,8 +1004,7 @@ static void                         person_spawn(jo_entity * const e, const bool
         g->face = 0;
     g->far_distance = e->far_distance;
     // (his way computed at his first move, see way_to())
-    g->way_timer = 0;
-    g->way_valid = false;
+    jo_path_follower_reset(&g->path);
 }
 
 static void                         guard_spawn(jo_entity * const e)
@@ -1319,7 +1025,7 @@ static void                         guard_cry(const jo_entity * const e, jo_soun
     // (a copy played at another rate: the same samples, another voice)
     cry = *sound;
     cry.sample_rate = (unsigned short)(sound->sample_rate * (100 - GUARD_CRY_PITCH_RANGE + jo_random(2 * GUARD_CRY_PITCH_RANGE + 1) - 1) / 100);
-    sound_from(&cry, e->position.x, e->position.z, GUARD_VOICE_VOLUME, GUARD_SOUND_RANGE);
+    jo_audio_set_sound_position(&cry, e->position.x, e->position.z, GUARD_VOICE_VOLUME, GUARD_SOUND_RANGE);
     jo_audio_stop_channel(GUARD_VOICE_CHANNEL);
     jo_audio_play_sound_on_channel(&cry, GUARD_VOICE_CHANNEL);
     // (his cry: the scientists around raise their hands)
@@ -1518,8 +1224,8 @@ static void                         guard_death(jo_entity * const e, jo_entity *
         int                         k;
 
         for (k = 0; k < CAP_MAX; ++k)
-            if (caps[k].used && caps[k].owner == e)
-                caps[k].used = false;
+            if (cap_array[k].data == e)
+                cap_array[k].life = 0;
     }
     // (killed by an explosion: he falls; shot, guards_shot() chooses the fall after this)
     jo_actor_restart(e, death_animation(false), g->crouched ? GUARD_KNEEL_DEATH_BLEND : 60);
@@ -1595,11 +1301,11 @@ static void                         next_search_point(const jo_entity * const e,
     int                             k;
     int                             length;
 
-    if (way_node_count < 0)
+    if (!ways_built)
         way_build();
-    for (k = 0; k < way_node_count; ++k)
-        points[k] = way_nodes[k];
-    count = way_node_count + doors_doorways(&points[way_node_count], 8, true);
+    for (k = 0; k < jo_path_count(); ++k)
+        points[k] = *jo_path_get_point(k);
+    count = jo_path_count() + doors_doorways(&points[jo_path_count()], 8, true);
     for (k = 0, n = 0; k < count; ++k)
     {
         length = way_length(e->position.x, e->position.z, points[k].x, points[k].z);
@@ -1923,7 +1629,7 @@ static void                         persons_load_update(void)
     unsigned int                    vblank;
     int                             fields;
 
-    vblank = guard_vblank_count();
+    vblank = jo_core_get_vblank_count();
     fields = (int)(vblank - last_vblank);
     last_vblank = vblank;
     if (fields >= 3 && fields < 30)
@@ -2303,29 +2009,28 @@ void                                guards_bench_gather(const jo_fixed x, const 
 static void                         add_blood(const jo_pos3D_fixed * const p, const jo_pos3D_fixed * const dir)
 {
     int                             k;
-    blood_drop                      *b;
+    jo_particle                     *b;
 
     for (k = 0; k < 3; ++k)
     {
-        b = &blood[next_blood];
-        next_blood = (next_blood + 1) % BLOOD_MAX;
+        b = jo_particle_add(&blood);
         b->position = *p;
         // (along the bullet, a little up and aside)
         b->speed.x = dir->x * (40 + (jo_random(60) - 1)) + jo_int2fixed((jo_random(61) - 1) - 30);
         b->speed.y = dir->y * 40 - jo_int2fixed(30 + (jo_random(40) - 1));
         b->speed.z = dir->z * (40 + (jo_random(60) - 1)) + jo_int2fixed((jo_random(61) - 1) - 30);
-        b->time = BLOOD_TIME - (jo_random(120) - 1);
+        b->life = BLOOD_TIME - (jo_random(120) - 1);
     }
 }
 
 /** @brief The cap flies off the head (along the bullet, up), spins, falls on the floor */
 static void                         knock_cap(const jo_entity * const e, const jo_pos3D_fixed * const dir, const jo_pos3D_fixed * const from)
 {
-    falling_cap                     *c;
+    jo_particle                     *c;
     int                             floor;
 
-    c = &caps[next_cap];
-    next_cap = (next_cap + 1) % CAP_MAX;
+    cap_models[caps.next] = ((const jo_actor *)e->data)->model;
+    c = jo_particle_add(&caps);
     // (from its place on his head: over his feet standing, else where it was drawn, see guard_bone())
     if (from != JO_NULL)
         c->position = *from;
@@ -2337,13 +2042,13 @@ static void                         knock_cap(const jo_entity * const e, const j
     c->speed.x = dir->x * 140;
     c->speed.y = -jo_int2fixed(160);
     c->speed.z = dir->z * 140;
-    c->yaw = e->yaw;
-    c->spin = 0;
-    c->spin_speed = 500 + (jo_random(300) - 1);
-    c->floor = jo_cells_floor(e->position.x, e->position.y, e->position.z, 8, &floor) ? jo_int2fixed(floor) : e->position.y;
-    c->model = ((const jo_actor *)e->data)->model;
-    c->owner = e;
-    c->used = true;
+    c->yaw = (short)e->yaw;
+    c->spin_pitch = (short)(500 + (jo_random(300) - 1));
+    // (on the floor: the half height of the cap)
+    c->floor = (jo_cells_floor(e->position.x, e->position.y, e->position.z, 8, &floor) ? jo_int2fixed(floor) : e->position.y) -
+               jo_int2fixed(CAP_FLOOR_HEIGHT);
+    c->life = CAP_FALL_TIME;
+    c->data = e;
 }
 
 jo_fixed                            guards_cap_ray_hit(const jo_pos3D_fixed * const origin, const jo_pos3D_fixed * const dir, const jo_fixed max_t,
@@ -2485,19 +2190,7 @@ bool                                guards_shot(jo_entity * const e, const jo_po
     return (true);
 }
 
-/** @brief The entities the auto aim can choose (the guards, the explosive barrels), in their order: the classes of the
- *  entities don't change after the loading of the level (about 300 entities, 30 of them)
- */
-#define AUTO_AIM_MAX_TARGETS                (256)
-static unsigned short               auto_aim_targets[AUTO_AIM_MAX_TARGETS];
-/** @brief Number of targets, -1: more than AUTO_AIM_MAX_TARGETS (all the entities are looked at) */
-static int                          auto_aim_target_count;
-/** @brief The entities of the list: the first one, their number, the generation of the cells (a level loaded) */
-static jo_entity                    *auto_aim_first_entity = JO_NULL;
-static int                          auto_aim_entity_count = -1;
-static unsigned short               auto_aim_generation;
-
-/** @brief Check if the class of an entity can be a target of the auto aim (see guards_auto_aim()) */
+/** @brief Check if an entity can be a target of the auto aim: the guards, the explosive barrels (see guards_auto_aim()) */
 static bool                         is_auto_aim_class(const jo_entity * const e)
 {
     if (e->cls == &guard_class)
@@ -2505,151 +2198,44 @@ static bool                         is_auto_aim_class(const jo_entity * const e)
     return (e->cls != JO_NULL && e->cls->name != JO_NULL && e->cls->name[0] == 'e' && jo_strcmp(e->cls->name, "explosive") == 0);
 }
 
-/** @brief The list of the targets of the auto aim, made again after the loading of a level */
-static void                         update_auto_aim_targets(void)
+/** @brief The shape of a target of the auto aim now: a guard (his chest, standing or on one knee: the head is aimed in the
+ *  aiming mode), an explosive barrel (a little over its lid or under it, not on its sides: the barrels near the guards)
+ */
+static bool                         auto_aim_target(const jo_entity * const e, jo_auto_aim_target * const target)
 {
-    jo_entity                       *e;
-    int                             k;
+    const guard                     *g;
 
-    if (jo_entity_get(0) == auto_aim_first_entity && jo_entity_count() == auto_aim_entity_count &&
-        jo_cells_generation() == auto_aim_generation)
-        return;
-    auto_aim_first_entity = jo_entity_get(0);
-    auto_aim_entity_count = jo_entity_count();
-    auto_aim_generation = jo_cells_generation();
-    auto_aim_target_count = 0;
-    for (k = 0; (e = jo_entity_get(k)) != JO_NULL; ++k)
-        if (is_auto_aim_class(e))
-        {
-            if (auto_aim_target_count == AUTO_AIM_MAX_TARGETS)
-            {
-                auto_aim_target_count = -1;
-                return;
-            }
-            auto_aim_targets[auto_aim_target_count++] = (unsigned short)k;
-        }
+    if (e->cls == &guard_class && e->data != JO_NULL)
+    {
+        g = (const guard *)e->data;
+        if (g->state == GUARD_DEAD)
+            return (false);
+        target->radius = GUARD_RADIUS;
+        target->top = g->crouched ? GUARD_SIZE(80) : GUARD_CAP_TOP;
+        target->margin_side = AUTO_AIM_MARGIN;
+        target->margin_height = AUTO_AIM_MARGIN;
+        target->aim_height = g->crouched ? GUARD_CHEST_HEIGHT - GUARD_KNEEL_DROP : GUARD_CHEST_HEIGHT;
+        target->keep_aim = false;
+        return (true);
+    }
+    if (e->cls != JO_NULL && e->cls->name != JO_NULL && e->cls->name[0] == 'e' && (e->flags & JO_ENTITY_FLAG_SOLID) &&
+        e->health > 0 && jo_strcmp(e->cls->name, "explosive") == 0)
+    {
+        // (the shot that already hits a barrel stays where the agent aimed)
+        target->radius = e->radius;
+        target->top = e->height;
+        target->margin_side = 0;
+        target->margin_height = AUTO_AIM_BARREL_MARGIN;
+        target->aim_height = e->height / 2;
+        target->keep_aim = true;
+        return (true);
+    }
+    return (false);
 }
 
 bool                                guards_auto_aim(const jo_pos3D_fixed * const eye, jo_pos3D_fixed * const dir)
 {
-    jo_entity                       *e;
-    guard                           *g;
-    jo_pos3D_fixed                  chest;
-    jo_pos3D_fixed                  best_dir;
-    int                             hx;
-    int                             hz;
-    int                             hlen;
-    int                             tx;
-    int                             tz;
-    int                             ty;
-    int                             forward;
-    int                             lateral;
-    int                             allowed;
-    int                             score;
-    int                             best_score;
-    int                             length;
-    int                             ray_y;
-    int                             feet;
-    int                             k;
-    bool                            found;
-
-    // The direction of the shot on the ground (x 1024)
-    hx = jo_fixed2int(dir->x * 1024);
-    hz = jo_fixed2int(dir->z * 1024);
-    hlen = (int)jo_sqrt((unsigned int)(hx * hx + hz * hz));
-    if (hlen < 64)
-        return (false);
-    found = false;
-    best_score = 0x7fffffff;
-    update_auto_aim_targets();
-    // (the list of the targets, else all the entities)
-    for (k = 0; (e = jo_entity_get(auto_aim_target_count < 0 ? k : k < auto_aim_target_count ? auto_aim_targets[k] : -1)) != JO_NULL; ++k)
-    {
-        int                         radius;
-        int                         top;
-        int                         margin_side;
-        int                         margin_height;
-        int                         target_height;
-
-        if (e->flags & (JO_ENTITY_FLAG_DEAD | JO_ENTITY_FLAG_HIDDEN))
-            continue;
-        if (e->cls == &guard_class && e->data != JO_NULL)
-        {
-            g = (guard *)e->data;
-            if (g->state == GUARD_DEAD)
-                continue;
-            radius = GUARD_RADIUS;
-            top = g->crouched ? GUARD_SIZE(80) : GUARD_CAP_TOP;
-            margin_side = AUTO_AIM_MARGIN;
-            margin_height = AUTO_AIM_MARGIN;
-            target_height = g->crouched ? GUARD_CHEST_HEIGHT - GUARD_KNEEL_DROP : GUARD_CHEST_HEIGHT;
-        }
-        else if (e->cls != JO_NULL && e->cls->name != JO_NULL && e->cls->name[0] == 'e' && (e->flags & JO_ENTITY_FLAG_SOLID) &&
-                 e->health > 0 && jo_strcmp(e->cls->name, "explosive") == 0)
-        {
-            // An explosive barrel: a little over its lid or under it (not on its sides: the barrels near the guards)
-            radius = e->radius;
-            top = e->height;
-            margin_side = 0;
-            margin_height = AUTO_AIM_BARREL_MARGIN;
-            target_height = e->height / 2;
-        }
-        else
-            continue;
-        if (distance_to_agent(e) > AUTO_AIM_DISTANCE)
-            continue;
-        // (world units: in front of the agent, the distance from the line of the shot on the ground)
-        tx = jo_fixed2int(e->position.x - eye->x);
-        tz = jo_fixed2int(e->position.z - eye->z);
-        // (the divisions by the division unit, see jo_int_div(): about 30 candidates per shot)
-        forward = jo_int_div(tx * hx + tz * hz, hlen);
-        if (forward < radius)
-            continue;
-        lateral = jo_int_div(JO_ABS(tx * hz - tz * hx), hlen);
-        allowed = radius + margin_side;
-        if (lateral > allowed)
-            continue;
-        // (the height of the shot over him: within the vertical tolerance)
-        ray_y = jo_fixed2int(eye->y) + jo_int_div(jo_fixed2int(dir->y * forward) * 1024, hlen);
-        feet = jo_fixed2int(e->position.y);
-        // (the shot at most the margin over his head or under his feet)
-        if (ray_y > feet + margin_height || ray_y < feet - top - margin_height)
-            continue;
-        chest = e->position;
-        chest.y -= jo_int2fixed(target_height);
-        if (!is_line_clear(eye, &chest))
-            continue;
-        // The shot already hits a barrel: it stays where the agent aimed (a guard: his chest, standing or on one knee; the
-        // head is aimed in the aiming mode)
-        if (e->cls != &guard_class && lateral <= radius && ray_y <= feet && ray_y >= feet - top)
-        {
-            if (lateral < best_score)
-            {
-                best_score = lateral;
-                best_dir = *dir;
-                found = true;
-            }
-            continue;
-        }
-        // (the nearest to the line of the shot, relative to the tolerance)
-        score = jo_int_div(lateral * 1024, JO_MAX(allowed, 1));
-        if (found && score >= best_score)
-            continue;
-        tx = jo_fixed2int(chest.x - eye->x);
-        ty = jo_fixed2int(chest.y - eye->y);
-        tz = jo_fixed2int(chest.z - eye->z);
-        length = (int)jo_sqrt((unsigned int)(tx * tx + ty * ty + tz * tz));
-        if (length < 1)
-            continue;
-        best_dir.x = (chest.x - eye->x) / length;
-        best_dir.y = (chest.y - eye->y) / length;
-        best_dir.z = (chest.z - eye->z) / length;
-        best_score = score;
-        found = true;
-    }
-    if (found)
-        *dir = best_dir;
-    return (found);
+    return (jo_entities_auto_aim(eye, dir, AUTO_AIM_DISTANCE, is_auto_aim_class, auto_aim_target, is_line_clear));
 }
 
 /** @brief A shot passes near a guard: the bullet, from eye along dir (length: where it stopped), at most GUARD_BULLET_NEAR from
@@ -2731,56 +2317,16 @@ void                                guards_hear_shot(const jo_pos3D_fixed * cons
 void                                guards_update_blood(const int elapsed)
 {
     int                             k;
-    blood_drop                      *b;
 
     persons_load_update();
 
 
-    for (k = 0; k < BLOOD_MAX; ++k)
-    {
-        b = &blood[k];
-        if (b->time <= 0)
-            continue;
-        b->time -= elapsed;
-        b->position.x += b->speed.x / 1000 * elapsed;
-        b->position.y += b->speed.y / 1000 * elapsed;
-        b->position.z += b->speed.z / 1000 * elapsed;
-        // (gravity: 400 units per second per second)
-        b->speed.y += jo_int2fixed(400) / 1000 * elapsed;
-    }
+    jo_particles_update(&blood, elapsed);
     for (k = 0; k < GUARD_FLASH_MAX; ++k)
         if (flash_time[k] > 0)
             flash_time[k] -= elapsed;
-    // The falling caps (lying on the floor: on their side, they stay)
-    for (k = 0; k < CAP_MAX; ++k)
-    {
-        falling_cap                 *c;
-
-        c = &caps[k];
-        if (!c->used)
-            continue;
-        if (c->spin_speed == 0)
-        {
-            // (on the floor: it goes after a while, like the bodies)
-            c->on_floor += elapsed;
-            if (c->on_floor >= CAP_FLOOR_TIME)
-                c->used = false;
-            continue;
-        }
-        c->position.x += c->speed.x / 1000 * elapsed;
-        c->position.y += c->speed.y / 1000 * elapsed;
-        c->position.z += c->speed.z / 1000 * elapsed;
-        c->speed.y += jo_int2fixed(500) / 1000 * elapsed;
-        c->spin = (c->spin + c->spin_speed * elapsed / 1000) % 360;
-        // (on the floor: the half height of the cap)
-        if (c->position.y >= c->floor - jo_int2fixed(3))
-        {
-            c->position.y = c->floor - jo_int2fixed(3);
-            c->spin = 90;
-            c->spin_speed = 0;
-            c->on_floor = 0;
-        }
-    }
+    // The falling caps (lying on the floor: on their side, they stay a while)
+    jo_particles_update(&caps, elapsed);
     // The agent walks over a dropped rifle: he takes it
     for (k = 0; k < DROP_MAX; ++k)
     {
@@ -2797,24 +2343,24 @@ void                                guards_draw_blood(void)
 {
     int                             k;
     int                             bias;
-    blood_drop                      *b;
+    const jo_particle               *b;
 
     // The falling caps: the model of the cap (or the model of the guard with all its bones hidden but the cap), turned
     // around the middle of the cap
     for (k = 0; k < CAP_MAX && (cap_bone >= 0 || cap_model != JO_NULL); ++k)
     {
-        if (!caps[k].used || caps[k].model == JO_NULL)
+        if (!jo_particle_is_alive(&cap_array[k]) || cap_models[k] == JO_NULL)
             continue;
-        bias = jo_cells_depth_bias_at(caps[k].position.x, caps[k].position.y, caps[k].position.z);
+        bias = jo_cells_depth_bias_at(cap_array[k].position.x, cap_array[k].position.y, cap_array[k].position.z);
         if (bias < 0)
             continue;
         jo_3d_push_matrix();
         {
             jo_3d_set_depth_bias(WORLD_DEPTH_BIAS + bias);
             jo_3d_select_window(jo_cells_window_of(bias));
-            jo_3d_translate_matrix_fixed(caps[k].position.x, caps[k].position.y, caps[k].position.z);
-            jo_3d_rotate_matrix_y(caps[k].yaw);
-            jo_3d_rotate_matrix_x(caps[k].spin);
+            jo_3d_translate_matrix_fixed(cap_array[k].position.x, cap_array[k].position.y, cap_array[k].position.z);
+            jo_3d_rotate_matrix_y(cap_array[k].yaw);
+            jo_3d_rotate_matrix_x(cap_array[k].pitch);
             // (the middle of the cap at its position: GUARD_CAP_CENTER was 10 units too low, the cap on the floor was
             // drawn 7 units under the floor, never seen)
             if (cap_middle.y != 0)
@@ -2826,7 +2372,7 @@ void                                guards_draw_blood(void)
             else
             {
                 jo_3d_model_set_hidden_bones(~(1u << cap_bone));
-                jo_3d_model_draw_pose(caps[k].model, JO_NULL, JO_NULL, JO_NULL);
+                jo_3d_model_draw_pose(cap_models[k], JO_NULL, JO_NULL, JO_NULL);
                 jo_3d_model_set_hidden_bones(0);
             }
         }
@@ -2879,8 +2425,8 @@ void                                guards_draw_blood(void)
     }
     for (k = 0; k < BLOOD_MAX; ++k)
     {
-        b = &blood[k];
-        if (b->time <= 0)
+        b = &blood_array[k];
+        if (!jo_particle_is_alive(b))
             continue;
         bias = jo_cells_depth_bias_at(b->position.x, b->position.y, b->position.z);
         if (bias < 0)

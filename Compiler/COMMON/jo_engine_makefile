@@ -211,7 +211,7 @@ endif
 endif
 
 # Levels (.JOL files, see Documentation/level_format.md)
-SRCS += $(JO_ENGINE_SRC_DIR)/level.c $(JO_ENGINE_SRC_DIR)/entity.c $(JO_ENGINE_SRC_DIR)/cell.c $(JO_ENGINE_SRC_DIR)/weapon.c $(JO_ENGINE_SRC_DIR)/vehicle.c
+SRCS += $(JO_ENGINE_SRC_DIR)/level.c $(JO_ENGINE_SRC_DIR)/entity.c $(JO_ENGINE_SRC_DIR)/cell.c $(JO_ENGINE_SRC_DIR)/path.c $(JO_ENGINE_SRC_DIR)/decal.c $(JO_ENGINE_SRC_DIR)/particle.c $(JO_ENGINE_SRC_DIR)/weapon.c $(JO_ENGINE_SRC_DIR)/vehicle.c
 
 ifeq (1,${JO_COMPILE_WITH_FS_MODULE})
 	CCFLAGS += -DJO_COMPILE_WITH_FS_SUPPORT

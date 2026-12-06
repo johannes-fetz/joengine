@@ -739,6 +739,23 @@ void            jo_vector_fixed_normalize(const jo_vector_fixed * const a, jo_ve
     result->z = jo_fixed_div(a->z, length);
 }
 
+jo_fixed        jo_vector_fixed_direction(const jo_pos3D_fixed * const from, const jo_pos3D_fixed * const to, jo_pos3D_fixed * const dir)
+{
+    const jo_fixed  dx = to->x - from->x;
+    const jo_fixed  dy = to->y - from->y;
+    const jo_fixed  dz = to->z - from->z;
+    jo_fixed        length;
+
+    length = jo_int2fixed((int)jo_sqrt((unsigned int)(jo_fixed2int(dx) * jo_fixed2int(dx) + jo_fixed2int(dy) * jo_fixed2int(dy) +
+                                                      jo_fixed2int(dz) * jo_fixed2int(dz))));
+    if (length < JO_FIXED_1)
+        return (0);
+    dir->x = jo_fixed_div(dx, length);
+    dir->y = jo_fixed_div(dy, length);
+    dir->z = jo_fixed_div(dz, length);
+    return (length);
+}
+
 void            jo_vectorf_compute_bezier_point(const float t, jo_vectorf p0, jo_vectorf p1, jo_vectorf p2, jo_vectorf p3, jo_vectorf *result)
 {
     jo_vector_fixed f0;

@@ -153,6 +153,52 @@ bool                                jo_cells_floor(const jo_fixed x, const jo_fi
  */
 bool                                jo_cells_is_walkable(const jo_fixed x, const jo_fixed y, const jo_fixed z, const int radius, const int step);
 
+/** @brief A move blocked: jo_cells_walker_move() tries the half of it, the quarter, ... this many times (the edge of a
+ *  cell: the top of stairs, a little higher than a step from the floor of the next cell) */
+# define JO_CELLS_MOVE_HALVINGS             (3)
+
+/** @brief Someone who walks on the floors of the cells: the player of a first person game, an enemy (see
+ *  jo_cells_walker_move(), jo_cells_walker_fall())
+ */
+typedef struct
+{
+    jo_pos3D_fixed                  position;       // The feet (Saturn Y: down positive, Q16.16)
+    int                             radius;         // The circle that stays in the cells (world units)
+    int                             step;           // The highest step he walks up (world units)
+    int                             fall_speed;     // Falling (units per second, down positive), 0 on the floor
+    bool                            in_air;         // Falling: no move on the ground (see jo_cells_walker_move())
+}                                   jo_cells_walker;
+
+/** @brief The obstacles of the game at a position (closed doors, solid entities): the walls of the cells are tested
+ *  before (jo_cells_is_walkable())
+ *  @param walker Walker (his position now: a door that closes on him, he can leave it)
+ *  @param x Position tested (world, Q16.16)
+ *  @param z Position tested
+ *  @return true if he can stand there
+ */
+typedef bool                        (*jo_cells_free_function)(const jo_cells_walker * const walker, const jo_fixed x, const jo_fixed z);
+
+/** @brief Move a walker on the floors of the cells, sliding along the walls: the whole move, else the half, the quarter...
+ *  of it (JO_CELLS_MOVE_HALVINGS), else along X then along Z. Inside a solid (landed on an entity): he walks out, but not
+ *  through the walls. No move in the air (jo_cells_walker_fall())
+ *  @param walker Walker
+ *  @param dx Move (world, Q16.16)
+ *  @param dz Move
+ *  @param is_free The obstacles of the game, JO_NULL: the walls only
+ */
+void                                jo_cells_walker_move(jo_cells_walker * const walker, const jo_fixed dx, const jo_fixed dz,
+                                                         const jo_cells_free_function is_free);
+
+/** @brief Gravity on a walker: he stands on the floor of his cell, follows it down a step (stairs, a slope) and falls when
+ *  it is lower (a hole, a ledge)
+ *  @param walker Walker (in_air and fall_speed kept from a frame to the next)
+ *  @param gravity Gravity (units per second per second)
+ *  @param max_speed Fastest fall (units per second)
+ *  @param frames_per_second Frames of the game per second (one call per frame)
+ */
+void                                jo_cells_walker_fall(jo_cells_walker * const walker, const int gravity, const int max_speed,
+                                                         const int frames_per_second);
+
 /** @brief Draw the cells seen from the camera (the camera matrix is the current matrix, see jo_3d_set_depth_bias())
  *  @param camera Position of the camera (world)
  *  @return Number of cells drawn
@@ -365,6 +411,13 @@ unsigned short                      jo_cells_generation(void);
  */
 bool                                jo_cells_ray_hit(const jo_pos3D_fixed * const origin, const jo_pos3D_fixed * const dir, const jo_fixed max_t,
                                                      jo_fixed * const t, jo_pos3D_fixed * const normal);
+
+/** @brief Check if no wall of the cells is between 2 points (a line of sight, see jo_cells_ray_hit())
+ *  @param a Point (world)
+ *  @param b Point (world)
+ *  @return true if nothing is between them (or they are nearer than 1 unit)
+ */
+bool                                jo_cells_is_line_clear(const jo_pos3D_fixed * const a, const jo_pos3D_fixed * const b);
 
 /** @brief The models of the cells are lit by the point lights (see jo/light.h): their meshes are added, and with shadows
  *  the walls of the cells stop the light (it goes through the doors)

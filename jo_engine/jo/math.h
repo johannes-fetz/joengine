@@ -961,6 +961,16 @@ jo_fixed                        jo_fixed_sqrt(jo_fixed value);
  */
 unsigned int                    jo_sqrt(unsigned int value);
 
+/** @brief Distance on a plane without a square root: the longest axis plus 3/8 of the other one (an octagon, within 6 %)
+ *  @param dx Difference on an axis, positive (JO_ABS())
+ *  @param dz Difference on the other axis, positive
+ *  @return Distance (the unit of dx and dz)
+ */
+static  __jo_force_inline int   jo_distance_2d_approx(const int dx, const int dz)
+{
+    return (dx > dz ? dx + ((dz * 3) >> 3) : dz + ((dx * 3) >> 3));
+}
+
 /** @brief Fast Square root using floating number
  *  @param value Value
  *  @return Sqrt(value)
@@ -1650,6 +1660,24 @@ jo_fixed jo_vector_fixed_length(const jo_vector_fixed * const a);
  *  @remarks You can pass a address for result parameter. Its length must fit in a jo_fixed (see jo_vector_fixed_length())
  */
 void    jo_vector_fixed_normalize(const jo_vector_fixed * const a, jo_vector_fixed * const result);
+
+/** @brief Direction and distance from a point to another, for a ray (jo_cells_ray_hit(), jo_entities_ray_hit())
+ *  @param from Point
+ *  @param to Point
+ *  @param dir The direction from from to to, length 1 (output, when the result is not 0)
+ *  @return Distance in whole units (Q16.16), 0 when the points are nearer than 1 unit (dir not written)
+ *  @remarks The squares of the whole units are summed (up to 26 000 units apart), the direction to 1/65536: cheaper than
+ *  jo_vector_fixed_normalize() (no 64 bits sum), the precision of a ray
+ */
+jo_fixed jo_vector_fixed_direction(const jo_pos3D_fixed * const from, const jo_pos3D_fixed * const to, jo_pos3D_fixed * const dir);
+
+/** @brief Check if nothing is between 2 points: a line of sight, a way (the walls: jo_cells_is_line_clear(), and the
+ *  obstacles of the game, see jo_path_build(), jo_entities_auto_aim())
+ *  @param a Point
+ *  @param b Point
+ *  @return true if nothing is between
+ */
+typedef bool    (*jo_line_clear_function)(const jo_pos3D_fixed * const a, const jo_pos3D_fixed * const b);
 
 /** @brief Add 2 vectors4 (using fixed numbers)
  *  @param a First vector4
