@@ -105,6 +105,45 @@ static char                 *__jo_format_unsigned(unsigned int value, const unsi
     return (end);
 }
 
+/** @brief Decimals of a jo_fixed written by %k without a precision, and at most (16 bits of fraction: about 5 digits) */
+# define JO_SPRINTF_FIXED_DECIMALS          (3)
+# define JO_SPRINTF_FIXED_MAX_DECIMALS      (5)
+
+/** @brief Write a jo_fixed without its sign (%k), rounded to its decimals, at the end of a buffer
+ *  @param value Absolute value (16.16)
+ *  @param decimals Decimals (negative: JO_SPRINTF_FIXED_DECIMALS)
+ *  @param end End of the buffer (12 characters before it at least)
+ *  @return The first character
+ */
+static __attribute__((noinline, cold)) char *jo_format_fixed(const unsigned int value, int decimals, char *end)
+{
+    static const unsigned int   powers_of_10[JO_SPRINTF_FIXED_MAX_DECIMALS + 1] = { 1, 10, 100, 1000, 10000, 100000 };
+    unsigned int                integer;
+    unsigned int                fraction;
+    register int                i;
+
+    if (decimals < 0)
+        decimals = JO_SPRINTF_FIXED_DECIMALS;
+    else if (decimals > JO_SPRINTF_FIXED_MAX_DECIMALS)
+        decimals = JO_SPRINTF_FIXED_MAX_DECIMALS;
+    integer = (unsigned int)JO_DIV_BY_65536(value);
+    fraction = (unsigned int)JO_DIV_BY_65536((unsigned long long)(value & (JO_FIXED_1 - 1)) * powers_of_10[decimals] +
+                                             JO_FIXED_1_DIV_2);
+    if (fraction >= powers_of_10[decimals])
+    {
+        fraction -= powers_of_10[decimals];
+        ++integer;
+    }
+    for (i = decimals; i > 0; --i)
+    {
+        *--end = (char)('0' + fraction % 10u);
+        fraction /= 10u;
+    }
+    if (decimals > 0)
+        *--end = '.';
+    return (__jo_format_unsigned(integer, 10, "0123456789", end));
+}
+
 /** @brief A value of 64 bits of the arguments (%lld, %jd...), read in a function of its own: with a long long in
  *  jo_vsnprintf(), GCC kept its other values on the stack (the conversions were 12 % slower)
  *  @param args Arguments
@@ -278,6 +317,13 @@ int                         jo_vsnprintf(char * const str, const unsigned int si
                 break;
             case 'p':
                 text = __jo_format_unsigned(va_arg(ap, unsigned int), 16, "0123456789ABCDEF", number + sizeof(number));
+                break;
+            case 'k':
+                // (a jo_fixed: its precision is its decimals, not a minimum of digits)
+                value = va_arg(ap, int);
+                sign = value < 0 ? '-' : plus;
+                text = jo_format_fixed(value < 0 ? 0u - (unsigned int)value : (unsigned int)value, precision, number + sizeof(number));
+                precision = -1;
                 break;
             case 'c':
                 number[0] = (char)va_arg(ap, int);

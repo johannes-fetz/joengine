@@ -77,8 +77,6 @@
 /** @brief Audio ring buffer in sound RAM (with the audio module: the place it gives, see jo_video_queue_audio()) */
 # define JO_VIDEO_PCM_ADDR                  ((unsigned char *)(JO_SOUND_RAM + 0x20000))
 # define JO_VIDEO_PCM_SIZE                  (4096L * 16)
-/** @brief Buffer for the movie file */
-# define JO_VIDEO_BUFFER_SIZE               (1024L * 100)
 /** @brief Maximum strip count in a frame */
 # define JO_VIDEO_MAX_STRIPS                (4)
 /** @brief Size of a codebook (256 entries of 2x2 pixels) */

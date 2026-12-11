@@ -69,6 +69,9 @@
 # define JO_SLAVE_WAKE_UP                   (*(volatile unsigned short *)0x21000000)
 /** @brief Any value can be written to wake up the slave CPU */
 # define JO_SLAVE_WAKE_UP_VALUE             (0xffff)
+/** @brief The wake-up written again by the master CPU that waits, every 16 reads of the end of the jobs (a pause each,
+ *  see jo_core_wait_for_slave_jobs()) */
+# define JO_SLAVE_WAKE_UP_POLLS_MASK        (15)
 /** @brief Maximum wait loop count for the slave CPU startup */
 # define JO_SLAVE_START_TIMEOUT             (0x100000)
 /** @brief Starts of the slave CPU tried (on a real console the command of the SMPC was sometimes lost or late at the
@@ -436,8 +439,10 @@ static __attribute__((noinline)) void jo_core_wait_for_slave_jobs(unsigned int a
         do
         {
             // Repeat the wake-up in case it arrived just before the slave CPU entered SLEEP.
-            if ((polls++ & 63) == 63)
+            if ((polls++ & JO_SLAVE_WAKE_UP_POLLS_MASK) == JO_SLAVE_WAKE_UP_POLLS_MASK)
                 JO_SLAVE_WAKE_UP = JO_SLAVE_WAKE_UP_VALUE;
+            // (a pause without bus access between two reads of the word: the slave CPU takes the bus for its job)
+            jo_cpu_pause();
             done = JO_SLAVE_USER_DONE;
         }
         while ((int)(done - added) < 0);

@@ -44,6 +44,14 @@ extern "C" {
 
 #ifdef JO_COMPILE_WITH_VIDEO_SUPPORT
 
+#ifndef JO_VIDEO_BUFFER_SIZE
+/** @brief Bytes of the movie file kept in the work RAM while it plays (jo_malloc() by jo_video_open_file()): a game can
+ *  give its own in its makefile (CCFLAGS += -DJO_VIDEO_BUFFER_SIZE=65536). It holds the biggest chunk of the movie (a
+ *  frame, or its sound) and 2 KB more (a sector of the CD); bigger: fewer reads of the CD
+ */
+# define JO_VIDEO_BUFFER_SIZE               (1024L * 100)
+#endif
+
 /*
 ** TYPEDEFS
 */

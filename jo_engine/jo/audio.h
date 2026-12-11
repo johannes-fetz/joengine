@@ -138,6 +138,7 @@ bool	jo_audio_is_cd_playing(void);
 
 /** @brief Set the audio volume
  *  @param vol Volume level from 0 to 127
+ *  @remarks The master volume of the sound chip has 16 levels: vol / 8 (0 to 7 give the level 0, 120 to 127 the level 15)
  */
 void	jo_audio_set_volume(const unsigned char vol);
 

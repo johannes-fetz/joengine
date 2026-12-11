@@ -82,7 +82,7 @@ void            load_blop_sound(void)
 		Some command line:
 
 		ffmpeg -i A.WAV -f s16be -ar 44100 A.PCM => JoSoundMono16Bit
-		ffmpeg -i A.MP3 -f s8 -ac 1 -ar 8000 A.PCM => JoSoundStereo8Bit
+		ffmpeg -i A.MP3 -f s8 -ac 1 -ar 8000 A.PCM => JoSoundMono8Bit
 	*/
     jo_audio_load_pcm("A.PCM", JoSoundMono16Bit, &blop);
     /* After loading our file we have to set the sampling rate (8000 to 44100 kHz, the -ar option) */

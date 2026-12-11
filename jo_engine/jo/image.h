@@ -54,6 +54,8 @@ void	jo_replace_color(const jo_img * const img, const jo_color src_color, const 
 #ifdef JO_COMPILE_WITH_FS_SUPPORT
 
 /** @brief Load a BIN image
+ *  @remarks The BIN format: the width and the height (16 bits each), then the colors of the pixels row after row (16 bits
+ *  each, the format of jo_color), all in little endian (the bytes swapped at the loading)
  *  @param img Image (set data to NULL for dynamic allocation)
  *  @param sub_dir Sub directory name (use JO_ROOT_DIR if the file is on the root directory)
  *  @param filename Filename (upper case and shorter as possible like "A.BIN")
