@@ -106,6 +106,21 @@ void	jo_core_init(const jo_color back_color);
  */
 void	jo_core_run(void);
 
+/** @brief Run one frame of jo_core_run(): the callbacks (jo_core_add_callback(), the slave callbacks), then the sprites
+ *  and the 3D sent to the VDP1 and the wait for the VBLANK
+ *  @remarks For a game with its own main loop (a port of a game of another platform): instead of jo_core_run()
+ *  @code
+ *  while (game_running())
+ *  {
+ *      game_update_and_draw();
+ *      jo_core_run_frame();
+ *  }
+ *  @endcode
+ *  @remarks The same frame as jo_core_run() (its rate: JO_FRAMERATE, the pads read, the VDP2 changes of the frame with its
+ *  image): jo_core_run() calls it in a loop. Never in a callback
+ */
+void	jo_core_run_frame(void);
+
 /** @brief Add a callback during VBLANK interruption
  *  @param callback Function name with no parameters and no return value
  *  @return VBLANK Event Id (useful for jo_core_remove_vblank_callback())
@@ -119,6 +134,9 @@ void    jo_core_remove_vblank_callback(const int vblank_event_id);
 
 /** @brief Add a callback in the game loop on main CPU
  *  @param callback Function name with no parameters and no return value
+ *  @remarks The callbacks run in the order they were added, once per frame. A frame of jo_core_run(): the storyboards, the
+ *  start of the callbacks of the slave CPU, the music and the reads of the CD in the background, the callbacks of the
+ *  master CPU, the wait for the slave CPU, then the end of the frame (the VDP1 draws the commands, the VBLANK)
  *  @warning Must be called before jo_core_run()
  *  @return Event Id (useful for jo_core_remove_callback())
  */

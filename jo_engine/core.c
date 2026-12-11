@@ -1588,38 +1588,36 @@ static void                                 jo_core_check_system_keys(void)
         JO_ZERO(__jo_core_reset_keys_frames);
 }
 
-void			        jo_core_run(void)
+/** @brief A frame of jo_core_run(): the callbacks, then the image sent and the wait for the VBLANK */
+static  __jo_force_inline void  jo_core_frame(void)
 {
-    jo_profile_begin(JO_PROFILE_FRAME);
-    for (;;)
-    {
 #ifdef JO_COMPILE_WITH_DUAL_CPU_SUPPORT
-        bool slave_callbacks_started;
+    bool slave_callbacks_started;
 #endif
-        // The callbacks of a frame: their VDP2 scroll and rotation parameters are applied with its image (see
-        // __jo_vdp2_end_frame())
-        __jo_core_frame_open = true;
+    // The callbacks of a frame: their VDP2 scroll and rotation parameters are applied with its image (see
+    // __jo_vdp2_end_frame())
+    __jo_core_frame_open = true;
 #ifdef JO_TEST_PCPROF_FRAME
-        {
-            static int pcprof_frame;
+    {
+        static int pcprof_frame;
 # ifndef JO_TEST_PCPROF_MASTER
 #  define JO_TEST_PCPROF_MASTER 0x002E0000
 # endif
 # ifndef JO_TEST_PCPROF_SLAVE
 #  define JO_TEST_PCPROF_SLAVE  0x002F0000
 # endif
-            if (++pcprof_frame == JO_TEST_PCPROF_FRAME)
-                jo_profile_sampling_start((unsigned int *)JO_TEST_PCPROF_MASTER,
+        if (++pcprof_frame == JO_TEST_PCPROF_FRAME)
+            jo_profile_sampling_start((unsigned int *)JO_TEST_PCPROF_MASTER,
 # ifdef JO_COMPILE_WITH_DUAL_CPU_SUPPORT
-                                          (unsigned int *)JO_TEST_PCPROF_SLAVE);
+                                      (unsigned int *)JO_TEST_PCPROF_SLAVE);
 # else
-                                          JO_NULL);
+                                      JO_NULL);
 # endif
-        }
+    }
 #endif
 
 #ifdef JO_COMPILE_WITH_3D_SUPPORT
-        __jo_3d_reset_matrix();
+    __jo_3d_reset_matrix();
 #endif
 
 #ifdef JO_COMPILE_WITH_CONSOLE_SUPPORT
@@ -1628,52 +1626,72 @@ void			        jo_core_run(void)
 #endif
 
 #ifdef JO_COMPILE_WITH_STORYBOARD_SUPPORT
-        if (__storyboards.count)
-            jo_execute_storyboards();
+    if (__storyboards.count)
+        jo_execute_storyboards();
 #endif
 
 #ifdef JO_COMPILE_WITH_DUAL_CPU_SUPPORT
-        slave_callbacks_started = __slave_callbacks.count != 0;
-        if (slave_callbacks_started)
-        {
-            *(volatile bool *)JO_CACHE_THROUGH(&__jo_slave_callbacks_running) = true;
-            jo_core_exec_on_slave(jo_slave_callbacks);
-        }
-#endif
-        jo_core_check_system_keys();
-#ifdef JO_DEBUG
-        jo_core_check_null_access();
-        jo_core_check_held_error();
-#endif
-        if (__jo_core_tunes_update != JO_NULL)
-            __jo_core_tunes_update();
-#ifdef JO_COMPILE_WITH_FS_SUPPORT
-        if (__jo_core_music_update != JO_NULL)
-            __jo_core_music_update();
-        if (__jo_fs_background_job_count)
-            jo_fs_do_background_jobs();
-#endif
-        jo_profile_begin(JO_PROFILE_CALLBACKS);
-        __jo_dispatch_events(&__callbacks);
-        jo_profile_end(JO_PROFILE_CALLBACKS);
-#ifdef JO_COMPILE_WITH_DUAL_CPU_SUPPORT
-        if (slave_callbacks_started)
-        {
-            jo_core_wait_for_slave();
-            __jo_slave_callbacks_done();
-        }
-#endif
-
-        __jo_core_frame_open = false;
-        __jo_core_synch();
-        __jo_gouraud_shading_runtime_index = -1;
-#ifdef JO_COMPILE_WITH_PROFILER_SUPPORT
-        jo_profile_end(JO_PROFILE_FRAME);
-        jo_profile_begin(JO_PROFILE_FRAME);
-        __jo_profile_end_frame();
-#endif
+    slave_callbacks_started = __slave_callbacks.count != 0;
+    if (slave_callbacks_started)
+    {
+        *(volatile bool *)JO_CACHE_THROUGH(&__jo_slave_callbacks_running) = true;
+        jo_core_exec_on_slave(jo_slave_callbacks);
     }
+#endif
+    jo_core_check_system_keys();
+#ifdef JO_DEBUG
+    jo_core_check_null_access();
+    jo_core_check_held_error();
+#endif
+    if (__jo_core_tunes_update != JO_NULL)
+        __jo_core_tunes_update();
+#ifdef JO_COMPILE_WITH_FS_SUPPORT
+    if (__jo_core_music_update != JO_NULL)
+        __jo_core_music_update();
+    if (__jo_fs_background_job_count)
+        jo_fs_do_background_jobs();
+#endif
+    jo_profile_begin(JO_PROFILE_CALLBACKS);
+    __jo_dispatch_events(&__callbacks);
+    jo_profile_end(JO_PROFILE_CALLBACKS);
+#ifdef JO_COMPILE_WITH_DUAL_CPU_SUPPORT
+    if (slave_callbacks_started)
+    {
+        jo_core_wait_for_slave();
+        __jo_slave_callbacks_done();
+    }
+#endif
+
+    __jo_core_frame_open = false;
+    __jo_core_synch();
+    __jo_gouraud_shading_runtime_index = -1;
+#ifdef JO_COMPILE_WITH_PROFILER_SUPPORT
+    jo_profile_end(JO_PROFILE_FRAME);
+    jo_profile_begin(JO_PROFILE_FRAME);
+    __jo_profile_end_frame();
+#endif
+}
+
+void			        jo_core_run(void)
+{
+    jo_profile_begin(JO_PROFILE_FRAME);
+    for (;;)
+        jo_core_frame();
     jo_goto_boot_menu();
+}
+
+void			        jo_core_run_frame(void)
+{
+#ifdef JO_COMPILE_WITH_PROFILER_SUPPORT
+    static bool         started = false;
+
+    if (!started)
+    {
+        started = true;
+        jo_profile_begin(JO_PROFILE_FRAME);
+    }
+#endif
+    jo_core_frame();
 }
 
 #ifdef JO_DEBUG
