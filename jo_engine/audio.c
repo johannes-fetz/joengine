@@ -2037,8 +2037,13 @@ _Static_assert(JO_AUDIO_MUSIC_BUFFER_SIZE >= 16384 && (JO_AUDIO_MUSIC_BUFFER_SIZ
 # define JO_AUDIO_MUSIC_SECTOR_SIZE         (2048)
 /** @brief Biggest block of an IMA ADPCM file */
 # define JO_AUDIO_MUSIC_MAX_BLOCK           (4096)
-/** @brief Tries of the reads done while a file is loaded (the buffer of the music below a quarter) */
-# define JO_AUDIO_MUSIC_URGENT_TIMEOUT      (0x200000)
+/** @brief The reads done while a file is loaded (the buffer of the music below a quarter): the VBLANKs they wait for a
+ *  sector at most (a count of tries waited seconds on a console when the drive gave nothing: the game was a slideshow).
+ *  More than a seek and than JO_CD_LOST_CHECK of fs.c (a lost read is started again in this time) */
+# define JO_AUDIO_MUSIC_URGENT_VBLANKS      (30)
+/** @brief After such a read that got nothing, the VBLANKs the file has the drive for itself (otherwise each poll of the
+ *  file read started the music again, then the file again: neither got a sector) */
+# define JO_AUDIO_MUSIC_URGENT_BACKOFF      (60)
 /** @brief No limit to the samples decoded (see jo_audio_music_decode()) */
 # define JO_AUDIO_MUSIC_NO_QUOTA            (0xFFFFFFFF)
 
@@ -2085,6 +2090,8 @@ static struct
     volatile bool                   ended;
     unsigned char                   volume;
     bool                            starting;       // Read without stopping the game, then played (jo_audio_music_start())
+    bool                            urgent_failed;  // An urgent read got nothing at urgent_vblank (JO_AUDIO_MUSIC_URGENT_BACKOFF)
+    unsigned int                    urgent_vblank;
     bool                            priming;        // Its first samples decoded (jo_audio_music_start())
     unsigned int                    file_size;
     const char                      *filename;
@@ -2583,6 +2590,22 @@ static void                         jo_audio_music_vblank(void)
 /** @brief Put the sectors of the file in the buffer
  *  @param urgent Wait for the drive until the buffer is three quarters full (a file is loaded: the drive goes back to it after)
  */
+/** @brief A read of jo_audio_music_fill() got no sector
+ *  @param urgent The read is urgent (it waits for the sectors)
+ *  @param waited VBLANK of the start of the wait
+ *  @return true if it waits again
+ */
+static bool                         jo_audio_music_keep_waiting(const bool urgent, const unsigned int waited)
+{
+    if (!urgent)
+        return (false);
+    if (jo_core_get_vblank_count() - waited <= JO_AUDIO_MUSIC_URGENT_VBLANKS)
+        return (true);
+    __jo_audio_music.urgent_failed = true;
+    __jo_audio_music.urgent_vblank = jo_core_get_vblank_count();
+    return (false);
+}
+
 static void                         jo_audio_music_fill(const bool urgent)
 {
     unsigned int                    sector;
@@ -2591,12 +2614,12 @@ static void                         jo_audio_music_fill(const bool urgent)
     unsigned int                    from;
     unsigned int                    to;
     unsigned int                    position;
-    unsigned int                    timeout;
+    unsigned int                    waited;
     unsigned int                    count;
     unsigned char                   *src;
     int                             n;
 
-    JO_ZERO(timeout);
+    waited = jo_core_get_vblank_count();
     for (;;)
     {
         // (the start of the file read before its header: not played again from the start of its samples yet)
@@ -2635,11 +2658,11 @@ static void                         jo_audio_music_fill(const bool urgent)
         {
             if ((n = __jo_fs_stream_take(__jo_audio_music.buffer + position, (int)count)) <= 0)
             {
-                if (!urgent || ++timeout > JO_AUDIO_MUSIC_URGENT_TIMEOUT)
+                if (!jo_audio_music_keep_waiting(urgent, waited))
                     return;
                 continue;
             }
-            JO_ZERO(timeout);
+            waited = jo_core_get_vblank_count();
             __asm__ volatile ("" : : : "memory");
             __jo_audio_music.in += (unsigned int)n * JO_AUDIO_MUSIC_SECTOR_SIZE;
             __jo_audio_music.cursor += (unsigned int)n * JO_AUDIO_MUSIC_SECTOR_SIZE;
@@ -2648,11 +2671,11 @@ static void                         jo_audio_music_fill(const bool urgent)
         }
         if ((n = __jo_fs_stream_take(__jo_audio_music_sector, 1)) <= 0)
         {
-            if (!urgent || ++timeout > JO_AUDIO_MUSIC_URGENT_TIMEOUT)
+            if (!jo_audio_music_keep_waiting(urgent, waited))
                 return;
             continue;
         }
-        JO_ZERO(timeout);
+        waited = jo_core_get_vblank_count();
         to = __jo_audio_music.data_end - sector * JO_AUDIO_MUSIC_SECTOR_SIZE;
         if (to > JO_AUDIO_MUSIC_SECTOR_SIZE)
             to = JO_AUDIO_MUSIC_SECTOR_SIZE;
@@ -2779,6 +2802,12 @@ static void                         jo_audio_music_update(void)
 /** @brief The reads of the music while a file is loaded: only when its buffer is below a quarter */
 static void                         jo_audio_music_service(void)
 {
+    if (__jo_audio_music.urgent_failed)
+    {
+        if (jo_core_get_vblank_count() - __jo_audio_music.urgent_vblank <= JO_AUDIO_MUSIC_URGENT_BACKOFF)
+            return;
+        __jo_audio_music.urgent_failed = false;
+    }
     if (__jo_audio_music.playing && !__jo_audio_music.paused && !__jo_audio_music.end_of_data &&
         __jo_audio_music.in - __jo_audio_music.out < JO_AUDIO_MUSIC_BUFFER_SIZE / 4)
         jo_audio_music_fill(true);
