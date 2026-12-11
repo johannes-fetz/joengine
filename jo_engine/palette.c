@@ -47,8 +47,7 @@
 #include "jo/vdp2_malloc.h"
 #include "jo/vdp2.h"
 #include "internal/vdp2.h"
-
-extern int          __jo_current_palette_id;
+#include "internal/vdp2_malloc.h"
 
 void                jo_create_palette(jo_palette * const output)
 {
@@ -62,6 +61,11 @@ void                jo_create_palette(jo_palette * const output)
     output->data = jo_vdp2_malloc_autosize(JO_VDP2_RAM_COLOR);
     // (the color RAM full: no id, the sprites used another palette)
     output->id = output->data != JO_NULL ? __jo_current_palette_id : -1;
+}
+
+void                jo_palette_free_from(const int palette_id)
+{
+    __jo_vdp2_free_palettes_from(palette_id);
 }
 
 #ifdef JO_COMPILE_WITH_FS_SUPPORT
@@ -154,6 +158,21 @@ jo_color    jo_get_palette_register(const unsigned short palette_index)
         return (0);
 #endif
     return *(((jo_color *)(JO_VDP2_CRAM)) + palette_index);
+}
+
+void        jo_palette_set_color_24_bits(const jo_palette * const palette, const int index, const unsigned char r,
+                                         const unsigned char g, const unsigned char b)
+{
+#ifdef JO_DEBUG
+    if (jo_vdp2_get_color_ram_mode() != JO_VDP2_COLOR_RAM_1024_24_BITS)
+    {
+        jo_core_error("the color RAM is not in the mode of 24 bits");
+        return;
+    }
+    if (__JO_INDEX_IS_WRONG(palette->id, JO_PALETTE_MAX / 2, "palette id") || __JO_INDEX_IS_WRONG(index, JO_PALETTE_MAX_COLORS + 1, "color index"))
+        return;
+#endif
+    ((volatile unsigned int *)JO_VDP2_CRAM)[JO_MULT_BY_256(palette->id) + index] = JO_COLOR_24_BITS(r, g, b);
 }
 
 /*

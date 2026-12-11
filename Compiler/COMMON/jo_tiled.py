@@ -2,8 +2,9 @@
 (.JTM), shown on a scroll screen of the VDP2 by jo_tilemap_show_layer() (jo/tilemap.h).
 
 Command line:
-  python3 jo_tiled.py MAP.tmx OUT.JTM [--layers NAME,NAME...]
+  python3 jo_tiled.py MAP.tmx OUT.JTM [--layers NAME,NAME...] [--colors16]
       the tile layers of the map (all the visible ones, or the ones named), in their order
+      --colors16: tiles of 16 colors (half the VRAM), each tile in one of 16 palettes of 15 colors
   python3 jo_tiled.py info FILE.JTM
       the content of a .JTM file
 
@@ -13,22 +14,27 @@ Rules:
     same tiles are written once
   - one palette for the map: 255 colors at most (more are reduced), the index 0 is transparent (the pixels with an alpha
     under 128, or of the color "trans" of a tileset)
+  - --colors16: the tiles share 16 palettes of 15 colors (the index 0 of each one is transparent); a tile of more than 15
+    colors is reduced, and the colors of all the tiles too when 16 palettes are not enough
   - the attribute of a tile (0 to 255, for the collisions): its property "attribute" (int), or 1 for its property
     "solid" (bool) set; jo_tilemap_get_attribute()
   - the layer data: CSV, base64 (not compressed, zlib, gzip, zstd with the module zstandard), XML; infinite maps too
 
 Format (big endian):
    0  "JTM1"
-   4  u8 tile size (8 or 16), u8 layer count, u16 flags (1: attributes)
+   4  u8 tile size (8 or 16), u8 layer count, u16 flags (1: attributes, 2: tiles of 16 colors)
    8  u16 width, u16 height (tiles)
   12  u16 tile count (the tile 0 is empty: transparent), u16 color count (colors 1 to count, the index 0 is transparent)
   16  u32 offset of the colors (count x u16, Saturn RGB555 with the bit 15)
   20  u32 offset of the tiles (count x size x size bytes: the 8 x 8 cells of the VDP2, 64 bytes each, rows of 8 pixels;
-      a tile of 16 x 16: its 4 cells top left, top right, bottom left, bottom right)
+      a tile of 16 x 16: its 4 cells top left, top right, bottom left, bottom right). Tiles of 16 colors: cells of 32
+      bytes, 2 pixels in a byte (the left one in the high bits), the colors of the palette 16 x P + 1 to 16 x P + 15 of
+      the tile shown as its indexes 1 to 15
   24  u32 offset of the layers (count x 32 bytes: name (16 bytes, 0 terminated), u32 offset of its tiles (width x height
       x u16, row after row, 0: no tile), u32 offset of its attributes (width x height x u8, 0: none), 8 bytes reserved)
   28  u32 file size
-  32  u16 background color of the map (Saturn RGB555, 0: none), 14 bytes reserved
+  32  u16 background color of the map (Saturn RGB555, 0: none), 2 bytes reserved
+  36  u32 offset of the palettes of the tiles (tiles of 16 colors: count x u8, 0 to 15; else 0), 8 bytes reserved
 """
 import base64
 import gzip
@@ -47,6 +53,14 @@ TILE_SIZES = (CELL, 2 * CELL)
 MAX_COLORS = 255
 ALPHA_SOLID = 128
 FLAG_ATTRIBUTES = 1
+FLAG_16_COLORS = 2
+PALETTES_16 = 16
+COLORS_16 = 16
+# The colors of a palette of 16 colors (its index 0 is transparent)
+SOLID_COLORS_16 = COLORS_16 - 1
+# The colors of all the tiles reduced step by step when 16 palettes are not enough
+REDUCED_COLORS_16 = (192, 128, 96, 64, 48, 32, 24, SOLID_COLORS_16)
+NIBBLE_BITS = 4
 # The tiles of a map in one bank of the VRAM (128 KB): the character numbers of the VDP2 (12 bits, 32 bytes each)
 VRAM_BANK_SIZE = 0x20000
 MAX_MAP_SIZE = 0xFFFF
@@ -216,30 +230,93 @@ def tile_pixels(image):
     return tuple(p if p[3] >= ALPHA_SOLID else None for p in pixels_of(image))
 
 
-def build_palette(tiles):
-    """The colors of the tiles: 255 at most (reduced by the median cut of PIL over all the tiles when there are more)"""
-    colors = {}
-    for pixels in tiles:
-        for p in pixels:
-            if p is not None:
-                colors[p[:3]] = colors.get(p[:3], 0) + 1
-    if len(colors) <= MAX_COLORS:
-        order = sorted(colors)
-        return order, {c: k + 1 for k, c in enumerate(order)}
+def median_cut(tiles, count):
+    """The colors of the tiles reduced to count (the median cut of PIL, the colors weighted by their pixels): the colors
+    kept, and each color of the tiles -> the index of its color kept"""
     from PIL import Image
-    # (the colors weighted by their pixels: the median cut of all the pixels of the tiles, then each color mapped)
     every = [p[:3] for pixels in tiles for p in pixels if p is not None]
     sample = Image.new('RGB', (len(every), 1))
     sample.putdata(every)
-    reduced = sample.quantize(colors=MAX_COLORS, method=Image.Quantize.MEDIANCUT)
-    pal = reduced.getpalette()[:3 * MAX_COLORS]
+    reduced = sample.quantize(colors=count, method=Image.Quantize.MEDIANCUT)
+    pal = reduced.getpalette()[:3 * count]
     order = [tuple(pal[3 * k:3 * k + 3]) for k in range(len(pal) // 3)]
-    flat = list(colors)
+    flat = sorted(set(every))
     strip = Image.new('RGB', (len(flat), 1))
     strip.putdata(flat)
     index = pixels_of(strip.quantize(palette=reduced, dither=Image.Dither.NONE))
+    return order, {c: index[k] for k, c in enumerate(flat)}
+
+
+def build_palette(tiles):
+    """The colors of the tiles: 255 at most (reduced by the median cut of PIL over all the tiles when there are more)"""
+    colors = {p[:3] for pixels in tiles for p in pixels if p is not None}
+    if len(colors) <= MAX_COLORS:
+        order = sorted(colors)
+        return order, {c: k + 1 for k, c in enumerate(order)}
+    order, index = median_cut(tiles, MAX_COLORS)
     print('jo_tiled: %d colors reduced to %d' % (len(colors), len(order)))
-    return order, {c: index[k] + 1 for k, c in enumerate(flat)}
+    return order, {c: k + 1 for c, k in index.items()}
+
+
+def recolor(pixels, mapping):
+    """A tile with its colors replaced"""
+    return tuple(None if p is None else mapping[p[:3]] + (p[3],) for p in pixels)
+
+
+def pack_palettes_16(color_sets):
+    """The tiles in 16 palettes of 15 colors at most: each tile in the palette that grows the least (the tiles of the
+    most colors first); None if 16 palettes are not enough"""
+    palettes = []
+    owner = [0] * len(color_sets)
+    for k in sorted(range(len(color_sets)), key=lambda i: -len(color_sets[i])):
+        best = None
+        for p, pal in enumerate(palettes):
+            grown = len(pal | color_sets[k])
+            if grown <= SOLID_COLORS_16 and (best is None or grown - len(pal) < best[0]):
+                best = (grown - len(pal), p)
+        if best is None:
+            if len(palettes) == PALETTES_16:
+                return None
+            palettes.append(set())
+            best = (0, len(palettes) - 1)
+        palettes[best[1]] |= color_sets[k]
+        owner[k] = best[1]
+    return palettes, owner
+
+
+def build_palettes_16(tiles):
+    """The 16 palettes of the tiles of 16 colors: the colors (cram index - 1 -> color, the index 0 of each palette
+    unused), the palette of each tile, the tiles (their colors reduced when needed)"""
+    reduced_tiles = 0
+    out = []
+    for pixels in tiles:
+        if len({p[:3] for p in pixels if p is not None}) > SOLID_COLORS_16:
+            order, index = median_cut([pixels], SOLID_COLORS_16)
+            pixels = recolor(pixels, {c: order[k] for c, k in index.items()})
+            reduced_tiles += 1
+        out.append(pixels)
+    if reduced_tiles:
+        print('jo_tiled: %d tiles of more than %d colors reduced' % (reduced_tiles, SOLID_COLORS_16))
+    work = out
+    steps = iter(REDUCED_COLORS_16)
+    while True:
+        packed = pack_palettes_16([{p[:3] for p in pixels if p is not None} for pixels in work])
+        if packed is not None:
+            break
+        count = next(steps)
+        order, index = median_cut(out, count)
+        work = [recolor(pixels, {c: order[k] for c, k in index.items()}) for pixels in out]
+        print('jo_tiled: %d palettes of %d colors not enough, the colors reduced to %d' % (PALETTES_16, SOLID_COLORS_16, count))
+    palettes, owner = packed
+    colors = [(0, 0, 0)] * (len(palettes) * COLORS_16 - 1)
+    lookups = []
+    for p, pal in enumerate(palettes):
+        lookup = {}
+        for k, c in enumerate(sorted(pal)):
+            lookup[c] = k + 1
+            colors[p * COLORS_16 + k] = c
+        lookups.append(lookup)
+    return colors, owner, work, lookups
 
 
 def cells_of(pixels, size, lookup):
@@ -254,7 +331,13 @@ def cells_of(pixels, size, lookup):
     return bytes(out)
 
 
-def convert(path, only_layers=None):
+def cells_16_of(pixels, size, lookup):
+    """The bytes of a tile of 16 colors: its cells, 2 pixels in a byte (the left one in the high bits)"""
+    one = cells_of(pixels, size, lookup)
+    return bytes((one[k] << NIBBLE_BITS) | one[k + 1] for k in range(0, len(one), 2))
+
+
+def convert(path, only_layers=None, colors_16=False):
     root = ET.parse(path).getroot()
     if root.tag != 'map':
         fail('%s is not a Tiled map' % path)
@@ -321,17 +404,25 @@ def convert(path, only_layers=None):
         layer_tiles.append(tiles)
         layer_attrs.append(attrs)
     count = len(images) + 1
-    bytes_per_tile = size * size
+    bytes_per_tile = size * size // 2 if colors_16 else size * size
     if count * bytes_per_tile > VRAM_BANK_SIZE:
         fail('%d tiles: %d at most in a bank of the VRAM (%d KB)' % (count, VRAM_BANK_SIZE // bytes_per_tile,
                                                                   VRAM_BANK_SIZE // 1024))
-    order, lookup = build_palette(images)
     background = root.get('backgroundcolor')
-    return {
-        'size': size, 'width': width, 'height': height, 'colors': order, 'background': background,
-        'tiles': [bytes(bytes_per_tile)] + [cells_of(p, size, lookup) for p in images],
+    m = {
+        'size': size, 'width': width, 'height': height, 'background': background, 'tile_palettes': None,
         'layers': [(l.get('name', 'layer'), t, a) for l, t, a in zip(layers, layer_tiles, layer_attrs)],
     }
+    if colors_16:
+        colors, owner, images, lookups = build_palettes_16(images)
+        m['colors'] = colors
+        m['tile_palettes'] = [0] + owner
+        m['tiles'] = [bytes(bytes_per_tile)] + [cells_16_of(p, size, lookups[owner[k]]) for k, p in enumerate(images)]
+    else:
+        order, lookup = build_palette(images)
+        m['colors'] = order
+        m['tiles'] = [bytes(bytes_per_tile)] + [cells_of(p, size, lookup) for p in images]
+    return m
 
 
 def align(n):
@@ -346,6 +437,10 @@ def write_jtm(path, m):
     o = align(o + 2 * len(m['colors']))
     tiles_at = o
     o += sum(len(t) for t in m['tiles'])
+    palettes_at = 0
+    if m['tile_palettes'] is not None:
+        palettes_at = o
+        o += len(m['tile_palettes'])
     layers_at = align(o)
     o = layers_at + LAYER_RECORD_SIZE * len(layers)
     blobs = []
@@ -365,14 +460,17 @@ def write_jtm(path, m):
     size = align(o)
     out = bytearray(size)
     bg = saturn_color(*parse_color(m['background'])) if m['background'] else 0
-    struct.pack_into('>4sBBHHHHHIIIIH', out, 0, MAGIC, m['size'], len(layers), FLAG_ATTRIBUTES if has_attrs else 0,
-                     m['width'], m['height'], len(m['tiles']), len(m['colors']), colors_at, tiles_at, layers_at, size, bg)
+    flags = (FLAG_ATTRIBUTES if has_attrs else 0) | (FLAG_16_COLORS if palettes_at else 0)
+    struct.pack_into('>4sBBHHHHHIIIIHxxI', out, 0, MAGIC, m['size'], len(layers), flags, m['width'], m['height'],
+                     len(m['tiles']), len(m['colors']), colors_at, tiles_at, layers_at, size, bg, palettes_at)
     for k, c in enumerate(m['colors']):
         struct.pack_into('>H', out, colors_at + 2 * k, saturn_color(*c))
     o = tiles_at
     for t in m['tiles']:
         out[o:o + len(t)] = t
         o += len(t)
+    if palettes_at:
+        out[palettes_at:palettes_at + len(m['tile_palettes'])] = bytes(m['tile_palettes'])
     for k, (name, t_at, a_at) in enumerate(records):
         rec = layers_at + LAYER_RECORD_SIZE * k
         out[rec:rec + LAYER_NAME_SIZE] = name.encode('ascii', 'replace')[:LAYER_NAME_SIZE - 1].ljust(LAYER_NAME_SIZE, b'\0')
@@ -388,8 +486,10 @@ def info(path):
     if d[:4] != MAGIC:
         fail('%s is not a .JTM file' % path)
     size, nl, flags, w, h, tiles, colors, _, _, layers_at, total = struct.unpack_from('>BBHHHHHIIII', d, 4)
-    print('%s: %d x %d tiles of %d x %d, %d layers, %d tiles (%d KB of VRAM), %d colors, %d bytes' % (
-        os.path.basename(path), w, h, size, size, nl, tiles, tiles * size * size // 1024, colors, total))
+    colors_16 = flags & FLAG_16_COLORS
+    print('%s: %d x %d tiles of %d x %d%s, %d layers, %d tiles (%d KB of VRAM), %d colors, %d bytes' % (
+        os.path.basename(path), w, h, size, size, ' (16 colors)' if colors_16 else '', nl, tiles,
+        tiles * size * size // (2 if colors_16 else 1) // 1024, colors, total))
     for k in range(nl):
         rec = layers_at + LAYER_RECORD_SIZE * k
         name = d[rec:rec + LAYER_NAME_SIZE].split(b'\0')[0].decode('ascii', 'replace')
@@ -403,6 +503,7 @@ def main(argv):
         return
     rest = list(argv[1:])
     only = None
+    colors_16 = '--colors16' in rest
     if '--layers' in rest:
         k = rest.index('--layers')
         only = rest[k + 1].split(',')
@@ -411,7 +512,7 @@ def main(argv):
     if len(args) != 2:
         print(__doc__)
         sys.exit(1)
-    m = convert(args[0], only)
+    m = convert(args[0], only, colors_16)
     out = write_jtm(args[1], m)
     print('%s: %d x %d tiles of %d x %d, %d layers, %d tiles, %d colors, %d bytes' % (
         args[1], m['width'], m['height'], m['size'], m['size'], len(m['layers']), len(m['tiles']), len(m['colors']), len(out)))

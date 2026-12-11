@@ -686,6 +686,7 @@ typedef struct
     unsigned char                   char_size;      // 0: 1x1 cell, 1: 2x2 cells
     unsigned char                   plane_size;     // 0: 1x1 page, 1: 2x1 pages, 3: 2x2 pages
     unsigned short                  pattern;        // JO_VDP2_PATTERN_xxx
+    unsigned char                   palette;        // Supplementary palette number of the 16 colors characters (x 256 colors)
     unsigned int                    cell;           // Character data VRAM offset
     unsigned int                    map[4];         // Plane VRAM offsets
     unsigned int                    bitmap_addr;    // Bitmap VRAM offset
@@ -775,6 +776,8 @@ static unsigned short               __jo_vdp2_special_blend_screens = 0;
 # define JO_VDP2_PNCN_SPECIAL_PRIORITY      (1 << 9)
 /** @brief PNCN: special color calculation bit of the characters (1 word pattern names) */
 # define JO_VDP2_PNCN_SPECIAL_BLEND         (1 << 8)
+/** @brief PNCN: supplementary palette number (the upper 3 bits of the palette of the 16 colors characters) */
+# define JO_VDP2_PNCN_PALETTE_SHIFT         (5)
 
 /** @brief Update the pattern name control register of a screen
  *  @param n Screen (JO_VDP2_SCREEN_xxx)
@@ -790,6 +793,7 @@ static void                         jo_vdp2_update_pattern_register(const int n)
 
     s = &__jo_vdp2_screens[n];
     jo_vdp2_shadow_set(regs[n], (s->pattern & (JO_VDP2_PATTERN_1WORD | JO_VDP2_PATTERN_12BIT)) | jo_vdp2_supplementary_character(s) |
+                                (s->palette << JO_VDP2_PNCN_PALETTE_SHIFT) |
                                 ((__jo_vdp2_special_priority_screens & __jo_bits[n]) ? JO_VDP2_PNCN_SPECIAL_PRIORITY : 0) |
                                 ((__jo_vdp2_special_blend_screens & __jo_bits[n]) ? JO_VDP2_PNCN_SPECIAL_BLEND : 0));
 }
@@ -4182,8 +4186,57 @@ void			                jo_vdp2_set_nbg3_8bits_image(jo_img_8bits *img, int palet
     }
 }
 
-bool                            __jo_vdp2_set_tile_screen(const jo_scroll_screen screen, const unsigned int cell_size,
-                                                          unsigned char ** const cell, unsigned short ** const map)
+/** @brief The blocks of a scroll screen in tiles (see __jo_vdp2_set_tile_screen())
+ *  @param screen JO_NBG0_SCREEN (without jo_printf()) to JO_NBG3_SCREEN
+ *  @param n Output: JO_VDP2_SCREEN_xxx
+ *  @param cells Output: its cells
+ *  @param maps Output: its map
+ *  @param cell_usage Output: the usage of its cells
+ *  @param map_usage Output: the usage of its map
+ *  @return false if the screen has no tiles
+ */
+static bool                     jo_vdp2_tile_screen_blocks(const jo_scroll_screen screen, int * const n, unsigned char *** const cells,
+                                                           unsigned short *** const maps, jo_vdp2_ram_usage * const cell_usage,
+                                                           jo_vdp2_ram_usage * const map_usage)
+{
+    switch (screen)
+    {
+#ifndef JO_COMPILE_WITH_PRINTF_SUPPORT
+        case JO_NBG0_SCREEN:
+            *n = JO_VDP2_SCREEN_NBG0;
+            *cells = &nbg0_cell;
+            *maps = &nbg0_map;
+            *cell_usage = JO_VDP2_RAM_CELL_NBG0;
+            *map_usage = JO_VDP2_RAM_MAP_NBG0;
+            return (true);
+#endif
+        case JO_NBG1_SCREEN:
+            *n = JO_VDP2_SCREEN_NBG1;
+            *cells = &nbg1_cell;
+            *maps = &nbg1_map;
+            *cell_usage = JO_VDP2_RAM_CELL_NBG1;
+            *map_usage = JO_VDP2_RAM_MAP_NBG1;
+            return (true);
+        case JO_NBG2_SCREEN:
+            *n = JO_VDP2_SCREEN_NBG2;
+            *cells = &nbg2_cell;
+            *maps = &nbg2_map;
+            *cell_usage = JO_VDP2_RAM_CELL_NBG2;
+            *map_usage = JO_VDP2_RAM_MAP_NBG2;
+            return (true);
+        case JO_NBG3_SCREEN:
+            *n = JO_VDP2_SCREEN_NBG3;
+            *cells = &nbg3_cell;
+            *maps = &nbg3_map;
+            *cell_usage = JO_VDP2_RAM_CELL_NBG3;
+            *map_usage = JO_VDP2_RAM_MAP_NBG3;
+            return (true);
+        default:
+            return (false);
+    }
+}
+
+void                            __jo_vdp2_free_tile_screen(const jo_scroll_screen screen)
 {
     unsigned char               **cells;
     unsigned short              **maps;
@@ -4191,49 +4244,44 @@ bool                            __jo_vdp2_set_tile_screen(const jo_scroll_screen
     jo_vdp2_ram_usage           map_usage;
     int                         n;
 
-    switch (screen)
+    if (!jo_vdp2_tile_screen_blocks(screen, &n, &cells, &maps, &cell_usage, &map_usage))
+        return;
+    JO_REMOVE_FLAG(screen_flags, screen);
+    jo_vdp2_set_displayed_screens(screen_flags);
+    if (*cells != JO_NULL)
     {
-#ifndef JO_COMPILE_WITH_PRINTF_SUPPORT
-        case JO_NBG0_SCREEN:
-            n = JO_VDP2_SCREEN_NBG0;
-            cells = &nbg0_cell;
-            maps = &nbg0_map;
-            cell_usage = JO_VDP2_RAM_CELL_NBG0;
-            map_usage = JO_VDP2_RAM_MAP_NBG0;
-            break;
-#endif
-        case JO_NBG1_SCREEN:
-            __jo_switch_to_8bits_mode();
-            n = JO_VDP2_SCREEN_NBG1;
-            cells = &nbg1_cell;
-            maps = &nbg1_map;
-            cell_usage = JO_VDP2_RAM_CELL_NBG1;
-            map_usage = JO_VDP2_RAM_MAP_NBG1;
-            break;
-        case JO_NBG2_SCREEN:
-            n = JO_VDP2_SCREEN_NBG2;
-            cells = &nbg2_cell;
-            maps = &nbg2_map;
-            cell_usage = JO_VDP2_RAM_CELL_NBG2;
-            map_usage = JO_VDP2_RAM_MAP_NBG2;
-            break;
-        case JO_NBG3_SCREEN:
-            n = JO_VDP2_SCREEN_NBG3;
-            cells = &nbg3_cell;
-            maps = &nbg3_map;
-            cell_usage = JO_VDP2_RAM_CELL_NBG3;
-            map_usage = JO_VDP2_RAM_MAP_NBG3;
-            break;
-        default:
-            return (false);
+        jo_vdp2_free(*cells);
+        *cells = JO_NULL;
     }
+    if (*maps != JO_NULL)
+    {
+        jo_vdp2_free(*maps);
+        *maps = JO_NULL;
+    }
+}
+
+bool                            __jo_vdp2_set_tile_screen(const jo_scroll_screen screen, const unsigned int cell_size,
+                                                          const int palette_16_colors, unsigned char ** const cell,
+                                                          unsigned short ** const map)
+{
+    unsigned char               **cells;
+    unsigned short              **maps;
+    jo_vdp2_ram_usage           cell_usage;
+    jo_vdp2_ram_usage           map_usage;
+    int                         n;
+
+    if (!jo_vdp2_tile_screen_blocks(screen, &n, &cells, &maps, &cell_usage, &map_usage))
+        return (false);
+    if (n == JO_VDP2_SCREEN_NBG1)
+        __jo_switch_to_8bits_mode();
     if (*cells != JO_NULL)
     {
         jo_vdp2_free(*cells);
         *cells = JO_NULL;
     }
     jo_vdp2_set_plane_size(n, 0);
-    jo_vdp2_set_character_mode(n, JO_VDP2_COLOR_256, 0);
+    __jo_vdp2_screens[n].palette = (unsigned char)(palette_16_colors < 0 ? 0 : palette_16_colors);
+    jo_vdp2_set_character_mode(n, palette_16_colors < 0 ? JO_VDP2_COLOR_256 : JO_VDP2_COLOR_16, 0);
     if (*maps == JO_NULL)
         *maps = (unsigned short *)jo_vdp2_malloc(map_usage, JO_VDP2_MAP_SIZE);
     // (the characters of the 4 screens spread over the banks, each bank read 4 times at most in T0 to T3: NBG0 and NBG1 in
@@ -4521,6 +4569,11 @@ void        jo_set_displayed_screens(const jo_scroll_screen scroll_screen_flags)
     jo_vdp2_set_displayed_screens(screen_flags);
 }
 
+jo_scroll_screen    jo_get_displayed_screens(void)
+{
+    return ((jo_scroll_screen)screen_flags);
+}
+
 void        jo_disable_all_screens_transparency(void)
 {
     // Color calculation ratio mode, top image ratio
@@ -4794,7 +4847,20 @@ void                            jo_fade_screens(const jo_scroll_screen screens, 
 # define JO_VDP2_CCCTL_BLUR_SHIFT           (12)
 # define JO_VDP2_CCCTL_BLUR_MASK            (0xF000)
 /** @brief RAMCTL: color RAM mode bits */
-# define JO_VDP2_RAMCTL_CRAM_MODE_MASK      (3 << 12)
+# define JO_VDP2_RAMCTL_CRAM_MODE_SHIFT     (12)
+# define JO_VDP2_RAMCTL_CRAM_MODE_MASK      (3 << JO_VDP2_RAMCTL_CRAM_MODE_SHIFT)
+/** @brief Colors of the color RAM in the modes of 1024 colors */
+# define JO_VDP2_CRAM_1024_COLORS           (1024)
+/** @brief A color of 24 bits: its bit of color calculation */
+# define JO_VDP2_COLOR_24_MSB               (0x80000000)
+/** @brief A color of 15 bits: green and blue */
+# define JO_VDP2_COLOR_15_GREEN_SHIFT       (5)
+# define JO_VDP2_COLOR_15_BLUE_SHIFT        (10)
+/** @brief A component of 5 bits in 8 bits (31: 255), and back */
+# define JO_VDP2_5_TO_8_BITS(C)             (((C) << 3) | ((C) >> 2))
+# define JO_VDP2_8_TO_5_BITS(C)             ((C) >> 3)
+/** @brief The color RAM mode chosen by the game (the blur takes the mode 0 while it is enabled) */
+static jo_vdp2_color_ram_mode           __jo_vdp2_color_ram_mode = JO_VDP2_COLOR_RAM_2048;
 /** @brief SFPRMD and SFCCMD: special function by dot (special function codes) */
 # define JO_VDP2_SPECIAL_BY_DOT             (2)
 /** @brief Screens with special functions: NBG0 to NBG3 and RBG0 */
@@ -5014,8 +5080,9 @@ bool                                    jo_vdp2_enable_blur(const jo_scroll_scre
 {
     unsigned short                      source;
 
-    // (no blur in the 640 and 704 pixels modes: the color RAM keeps its 2048 colors)
-    if (__jo_screen.hires)
+    // (no blur in the 640 and 704 pixels modes: the color RAM keeps its mode; nor with the colors of 24 bits: the mode 0
+    // reads them as colors of 15 bits)
+    if (__jo_screen.hires || __jo_vdp2_color_ram_mode == JO_VDP2_COLOR_RAM_1024_24_BITS)
         return (false);
     switch (screen)
     {
@@ -5035,7 +5102,71 @@ bool                                    jo_vdp2_enable_blur(const jo_scroll_scre
 void                                    jo_vdp2_disable_blur(void)
 {
     JO_VDP2_SET_BITS(JO_VDP2_CCCTL, JO_VDP2_CCCTL_BLUR_MASK, 0);
-    JO_VDP2_SET_BITS(JO_VDP2_RAMCTL, JO_VDP2_RAMCTL_CRAM_MODE_MASK, JO_VDP2_RAMCTL_CRAM_MODE_1);
+    JO_VDP2_SET_BITS(JO_VDP2_RAMCTL, JO_VDP2_RAMCTL_CRAM_MODE_MASK, (unsigned int)__jo_vdp2_color_ram_mode << JO_VDP2_RAMCTL_CRAM_MODE_SHIFT);
+}
+
+/** @brief The colors of 15 bits of the color RAM written again as colors of 24 bits (the color n of 15 bits is the word n,
+ *  the color n of 24 bits the words 2n and 2n + 1: from the last color, each one read before it is written over)
+ */
+static void                             jo_vdp2_color_ram_to_24_bits(void)
+{
+    volatile unsigned short             *colors;
+    volatile unsigned int               *colors_24;
+    unsigned int                        c;
+    register int                        i;
+
+    colors = (volatile unsigned short *)JO_VDP2_CRAM;
+    colors_24 = (volatile unsigned int *)JO_VDP2_CRAM;
+    for (i = JO_VDP2_CRAM_1024_COLORS - 1; i >= 0; --i)
+    {
+        c = colors[i];
+        colors_24[i] = ((c & JO_COLOR_SATURN_MSB) ? JO_VDP2_COLOR_24_MSB : 0) |
+                       JO_COLOR_24_BITS(JO_VDP2_5_TO_8_BITS(JO_COLOR_SATURN_GET_R(c)), JO_VDP2_5_TO_8_BITS(JO_COLOR_SATURN_GET_G(c)),
+                                        JO_VDP2_5_TO_8_BITS(JO_COLOR_SATURN_GET_B(c)));
+    }
+}
+
+/** @brief The colors of 24 bits of the color RAM written again as colors of 15 bits (from the first color) */
+static void                             jo_vdp2_color_ram_to_15_bits(void)
+{
+    volatile unsigned short             *colors;
+    volatile unsigned int               *colors_24;
+    unsigned int                        c;
+    register int                        i;
+
+    colors = (volatile unsigned short *)JO_VDP2_CRAM;
+    colors_24 = (volatile unsigned int *)JO_VDP2_CRAM;
+    for (JO_ZERO(i); i < JO_VDP2_CRAM_1024_COLORS; ++i)
+    {
+        c = colors_24[i];
+        colors[i] = (unsigned short)(((c & JO_VDP2_COLOR_24_MSB) ? JO_COLOR_SATURN_MSB : 0) |
+                                     (JO_VDP2_8_TO_5_BITS((c >> JO_COLOR_24_BITS_BLUE_SHIFT) & JO_COLOR_24_BITS_MASK) << JO_VDP2_COLOR_15_BLUE_SHIFT) |
+                                     (JO_VDP2_8_TO_5_BITS((c >> JO_COLOR_24_BITS_GREEN_SHIFT) & JO_COLOR_24_BITS_MASK) << JO_VDP2_COLOR_15_GREEN_SHIFT) |
+                                     JO_VDP2_8_TO_5_BITS(c & JO_COLOR_24_BITS_MASK));
+    }
+}
+
+bool                                    jo_vdp2_set_color_ram_mode(const jo_vdp2_color_ram_mode mode)
+{
+    if (mode == __jo_vdp2_color_ram_mode)
+        return (true);
+    // (the palettes after the first half, not displayed with 1024 colors; the blur, that holds the mode 0)
+    if ((mode != JO_VDP2_COLOR_RAM_2048 && __jo_current_palette_id >= JO_PALETTE_MAX / 2) ||
+        (JO_VDP2_GET(JO_VDP2_CCCTL) & JO_VDP2_CCCTL_BLUR))
+        return (false);
+    if (mode == JO_VDP2_COLOR_RAM_1024_24_BITS)
+        jo_vdp2_color_ram_to_24_bits();
+    else if (__jo_vdp2_color_ram_mode == JO_VDP2_COLOR_RAM_1024_24_BITS)
+        jo_vdp2_color_ram_to_15_bits();
+    __jo_vdp2_color_ram_mode = mode;
+    __jo_vdp2_palette_count = mode == JO_VDP2_COLOR_RAM_2048 ? JO_PALETTE_MAX : JO_PALETTE_MAX / 2;
+    JO_VDP2_SET_BITS(JO_VDP2_RAMCTL, JO_VDP2_RAMCTL_CRAM_MODE_MASK, (unsigned int)mode << JO_VDP2_RAMCTL_CRAM_MODE_SHIFT);
+    return (true);
+}
+
+jo_vdp2_color_ram_mode                  jo_vdp2_get_color_ram_mode(void)
+{
+    return (__jo_vdp2_color_ram_mode);
 }
 
 void                                    jo_vdp2_set_special_colors(const unsigned char codes)

@@ -828,7 +828,16 @@ static bool                         jo_glow_build_vram(void)
     return (true);
 }
 
-/** @brief A block of the color RAM for the palettes (once: the color RAM is not freed)
+/** @brief Forget the block of the color RAM when it is freed (see __jo_vdp2_palettes_freed): created again by the next glow
+ *  @param palette_id First palette freed
+ */
+static void                         jo_glow_palettes_freed(const int palette_id)
+{
+    if (__jo_glow_cram_block >= palette_id)
+        __jo_glow_cram_block = -1;
+}
+
+/** @brief A block of the color RAM for the palettes (once, until jo_palette_free_from() frees it)
  *  @return false if the color RAM is full
  */
 static bool                         jo_glow_alloc_palettes(void)
@@ -846,6 +855,7 @@ static bool                         jo_glow_alloc_palettes(void)
     // (a palette of the engine starts at the second color of a block: the palettes 1 to 15 of 16 colors of the block)
     index = ((unsigned int)p - JO_VDP2_CRAM) / sizeof(unsigned short);
     __jo_glow_cram_block = (int)(index >> 8);
+    __jo_vdp2_palettes_freed = jo_glow_palettes_freed;
     __jo_glow_palettes = (volatile unsigned short *)(JO_VDP2_CRAM + (__jo_glow_cram_block << 8) * sizeof(unsigned short));
     for (i = 16; i < 256; ++i)
         __jo_glow_palettes[i] = 0;

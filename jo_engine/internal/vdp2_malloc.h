@@ -72,6 +72,24 @@ void                            *__jo_vdp2_malloc_b_banks(void);
  */
 void                            *__jo_vdp2_malloc_near(const jo_vdp2_ram_usage usage, const unsigned int n, const void * const near);
 
+/** @brief Free the palettes of the color RAM from a palette (see jo_palette_free_from())
+ *  @param palette_id The first palette freed (the first one of the game at least)
+ */
+void                            __jo_vdp2_free_palettes_from(int palette_id);
+
+/** @brief Called when palettes are freed, JO_NULL: none. Set by the modules that keep a block of the color RAM they
+ *  created, when they create it (the glows of the 3D)
+ *  @param palette_id First palette freed
+ */
+extern void                     (*__jo_vdp2_palettes_freed)(const int palette_id);
+
+/** @brief The last palette created (see jo_create_palette()) */
+extern int                      __jo_current_palette_id;
+
+/** @brief The palettes of 256 colors of the color RAM mode (see jo_vdp2_set_color_ram_mode()): jo_create_palette() gives
+ *  no more */
+extern int                      __jo_vdp2_palette_count;
+
 /** @brief The screens displayed by the VDP2 (JO_NBG0_SCREEN...: the bank B0 takes the blocks of the full banks only without
  *  the rotation screen, see jo_vdp2_malloc()) */
 extern unsigned int             __jo_vdp2_displayed_screens;

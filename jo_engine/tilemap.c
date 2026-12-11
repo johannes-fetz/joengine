@@ -54,6 +54,8 @@
 # define JO_TILEMAP_HEADER_SIZE             (48)
 # define JO_TILEMAP_TILE_SIZE_AT            (4)
 # define JO_TILEMAP_LAYER_COUNT_AT          (5)
+# define JO_TILEMAP_FLAGS_AT                (6)
+# define JO_TILEMAP_FLAG_16_COLORS          (2)
 # define JO_TILEMAP_WIDTH_AT                (8)
 # define JO_TILEMAP_HEIGHT_AT               (10)
 # define JO_TILEMAP_TILE_COUNT_AT           (12)
@@ -63,6 +65,7 @@
 # define JO_TILEMAP_LAYERS_AT               (24)
 # define JO_TILEMAP_SIZE_AT                 (28)
 # define JO_TILEMAP_BACKGROUND_AT           (32)
+# define JO_TILEMAP_TILE_PALETTES_AT        (36)
 # define JO_TILEMAP_LAYER_RECORD_SIZE       (32)
 # define JO_TILEMAP_LAYER_NAME_SIZE         (16)
 # define JO_TILEMAP_LAYER_TILES_AT          (16)
@@ -74,11 +77,13 @@
 
 /*
 ** The map of the screen: 64 x 64 cells of 8 x 8 pixels (512 x 512 pixels), pattern names of 1 word with character
-** numbers of 12 bits (units of 32 bytes: 2 for a cell of 256 colors) from the start of the bank of the cells
+** numbers of 12 bits (units of 32 bytes: 2 for a cell of 256 colors, 1 for a cell of 16 colors) from the start of the
+** bank of the cells, and 4 bits of palette (the palette of 256 colors of the map, or the palette of 16 colors of the tile)
 */
 # define JO_TILEMAP_CELL                    (8)
 # define JO_TILEMAP_WINDOW_CELLS            (64)
 # define JO_TILEMAP_CHARACTERS_PER_CELL     (2)
+# define JO_TILEMAP_16_COLORS_CHARACTERS_PER_CELL (1)
 /** @brief The cells of a tile of 16 x 16 pixels */
 # define JO_TILEMAP_BIG_TILE_CELLS          (4)
 # define JO_TILEMAP_MAX_CHARACTER           (4096)
@@ -138,6 +143,8 @@ bool                    jo_tilemap_load_from_memory(const void * const data, con
     map->height = (unsigned short)jo_tilemap_u16(p + JO_TILEMAP_HEIGHT_AT);
     map->tile_count = (unsigned short)jo_tilemap_u16(p + JO_TILEMAP_TILE_COUNT_AT);
     map->background = (jo_color)jo_tilemap_u16(p + JO_TILEMAP_BACKGROUND_AT);
+    map->tile_palettes = (jo_tilemap_u16(p + JO_TILEMAP_FLAGS_AT) & JO_TILEMAP_FLAG_16_COLORS) ?
+                         p + jo_tilemap_u32(p + JO_TILEMAP_TILE_PALETTES_AT) : JO_NULL;
     colors = jo_tilemap_u16(p + JO_TILEMAP_COLOR_COUNT_AT);
     for (JO_ZERO(i); i < colors && i < JO_PALETTE_MAX_COLORS; ++i)
         map->palette.data[i] = (jo_color)jo_tilemap_u16(p + jo_tilemap_u32(p + JO_TILEMAP_COLORS_AT) + JO_MULT_BY_2(i));
@@ -202,56 +209,104 @@ int                     jo_tilemap_find_layer(const jo_tilemap * const map, cons
  *  @param tx Column
  *  @param ty Row
  */
+/** @brief The column (or the row) of the map shown at a column (or a row) of tiles of a layer
+ *  @param t Column (or row) of the layer
+ *  @param size Width (or height) of the map in tiles
+ *  @param repeat The map again out of it
+ *  @return Column (or row) of the map, -1: none
+ */
+static  __jo_force_inline int   jo_tilemap_wrap(int t, const int size, const bool repeat)
+{
+    if (t >= 0 && t < size)
+        return (t);
+    if (!repeat)
+        return (-1);
+    t %= size;
+    return (t < 0 ? t + size : t);
+}
+
 static  __jo_force_inline unsigned int  jo_tilemap_tile_at(const jo_tilemap_layer * const view, int tx, int ty)
 {
     const jo_tilemap    *map;
 
     map = view->map;
-    if (tx < 0 || ty < 0 || tx >= map->width || ty >= map->height)
-    {
-        if (!view->repeat)
-            return (0);
-        tx %= map->width;
-        ty %= map->height;
-        if (tx < 0)
-            tx += map->width;
-        if (ty < 0)
-            ty += map->height;
-    }
+    tx = jo_tilemap_wrap(tx, map->width, view->repeat);
+    ty = jo_tilemap_wrap(ty, map->height, view->repeat);
+    if (tx < 0 || ty < 0)
+        return (0);
     return (view->tiles[ty * map->width + tx]);
 }
 
-/** @brief Write a tile of the layer in the map of the screen (its place in the window: its column and its row modulo the
- *  window)
+/** @brief The pattern name of the first cell of a tile
  *  @param view The layer shown
- *  @param tx Column of the tile in the map
- *  @param ty Row of the tile in the map
+ *  @param tile Tile
+ *  @return Pattern name (its next cells: + view->cell_characters each)
  */
+static  __jo_force_inline unsigned int  jo_tilemap_tile_name(const jo_tilemap_layer * const view, const unsigned int tile)
+{
+    unsigned int                name;
+
+    name = view->first_cell + tile * view->tile_characters;
+    if (view->map->tile_palettes != JO_NULL)
+        name |= (unsigned int)view->map->tile_palettes[tile] << JO_TILEMAP_PALETTE_SHIFT;
+    return (name);
+}
+
 #ifdef JO_COMPILE_WITH_TATE_SUPPORT
 
-/** @brief Bytes of a cell of 8 x 8 pixels of 256 colors */
-# define JO_TILEMAP_CELL_BYTES              (JO_TILEMAP_CELL * JO_TILEMAP_CELL)
+/** @brief Pixels of a cell: 8 x 8 */
+# define JO_TILEMAP_CELL_PIXELS             (JO_TILEMAP_CELL * JO_TILEMAP_CELL)
+/** @brief Bytes of a character (a cell of 16 colors: 1, of 256 colors: 2) */
+# define JO_TILEMAP_CHARACTER_BYTES         (32)
+# define JO_TILEMAP_NIBBLE_BITS             (4)
+# define JO_TILEMAP_NIBBLE_MASK             (0xF)
+
+/** @brief A pixel of a cell
+ *  @param cell The cell
+ *  @param i Pixel (row x 8 + column)
+ *  @param colors_16 Cell of 16 colors (2 pixels in a byte, the left one in the high bits)
+ *  @return Color index
+ */
+static  __jo_force_inline unsigned int  jo_tilemap_cell_pixel(const unsigned char * const cell, const int i, const bool colors_16)
+{
+    if (!colors_16)
+        return (cell[i]);
+    return ((i & 1) ? cell[JO_DIV_BY_2(i)] & JO_TILEMAP_NIBBLE_MASK : cell[JO_DIV_BY_2(i)] >> JO_TILEMAP_NIBBLE_BITS);
+}
 
 /** @brief Copy the tiles of a map to the VRAM, each cell turned for the vertical screen (see jo_tate_set())
- *  @param src The cells of the tiles (64 bytes each)
+ *  @param src The cells of the tiles
  *  @param dst VRAM
  *  @param bytes Size
+ *  @param colors_16 Cells of 16 colors (32 bytes each), else of 256 colors (64 bytes each)
  */
-static void                     jo_tilemap_tate_copy(const unsigned char *src, unsigned char *dst, const unsigned int bytes)
+static void                     jo_tilemap_tate_copy(const unsigned char *src, unsigned char *dst, const unsigned int bytes,
+                                                     const bool colors_16)
 {
-    unsigned char               turned[JO_TILEMAP_CELL_BYTES] __attribute__((aligned(4)));
+    unsigned char               turned[JO_TILEMAP_CELL_PIXELS] __attribute__((aligned(4)));
     const unsigned char         *end;
+    unsigned int                cell_bytes;
+    unsigned int                pixel;
     register int                x;
     register int                y;
 
-    for (end = src + bytes; src < end; src += JO_TILEMAP_CELL_BYTES, dst += JO_TILEMAP_CELL_BYTES)
+    cell_bytes = colors_16 ? JO_TILEMAP_CHARACTER_BYTES : JO_TILEMAP_CELL_PIXELS;
+    for (end = src + bytes; src < end; src += cell_bytes, dst += cell_bytes)
     {
+        if (colors_16)
+            jo_memset(turned, 0, cell_bytes);
         // (turned to the left: the pixel (x, y) shows the pixel (y, 7 - x) of the cell; to the right: (7 - y, x))
         for (JO_ZERO(y); y < JO_TILEMAP_CELL; ++y)
             for (JO_ZERO(x); x < JO_TILEMAP_CELL; ++x)
-                turned[y * JO_TILEMAP_CELL + x] = __jo_tate == JO_TATE_LEFT ?
-                    src[(JO_TILEMAP_CELL - 1 - x) * JO_TILEMAP_CELL + y] : src[x * JO_TILEMAP_CELL + JO_TILEMAP_CELL - 1 - y];
-        jo_memcpy(dst, turned, JO_TILEMAP_CELL_BYTES);
+            {
+                pixel = jo_tilemap_cell_pixel(src, __jo_tate == JO_TATE_LEFT ? (JO_TILEMAP_CELL - 1 - x) * JO_TILEMAP_CELL + y :
+                                              x * JO_TILEMAP_CELL + JO_TILEMAP_CELL - 1 - y, colors_16);
+                if (!colors_16)
+                    turned[y * JO_TILEMAP_CELL + x] = (unsigned char)pixel;
+                else
+                    turned[JO_DIV_BY_2(y * JO_TILEMAP_CELL + x)] |= (unsigned char)((x & 1) ? pixel : pixel << JO_TILEMAP_NIBBLE_BITS);
+            }
+        jo_memcpy(dst, turned, cell_bytes);
     }
 }
 
@@ -277,24 +332,32 @@ static  __jo_force_inline void  jo_tilemap_tate_write_cell(const jo_tilemap_laye
 
 #endif
 
+/** @brief Write a tile of the layer in the map of the screen (its place in the window: its column and its row modulo the
+ *  window)
+ *  @param view The layer shown
+ *  @param tx Column of the tile in the map
+ *  @param ty Row of the tile in the map
+ */
 static void                     jo_tilemap_write_tile(const jo_tilemap_layer * const view, const int tx, const int ty)
 {
     unsigned short              *cell;
     unsigned int                name;
+    unsigned int                next;
 
+    name = jo_tilemap_tile_name(view, jo_tilemap_tile_at(view, tx, ty));
+    next = view->cell_characters;
 #ifdef JO_COMPILE_WITH_TATE_SUPPORT
     if (__jo_tate != JO_TATE_OFF)
     {
         if (view->map->tile_size == JO_TILEMAP_SMALL_TILE)
         {
-            jo_tilemap_tate_write_cell(view, tx, ty, view->first_cell + jo_tilemap_tile_at(view, tx, ty) * JO_TILEMAP_CHARACTERS_PER_CELL);
+            jo_tilemap_tate_write_cell(view, tx, ty, name);
             return;
         }
-        name = view->first_cell + jo_tilemap_tile_at(view, tx, ty) * JO_TILEMAP_BIG_TILE_CELLS * JO_TILEMAP_CHARACTERS_PER_CELL;
         jo_tilemap_tate_write_cell(view, JO_MULT_BY_2(tx), JO_MULT_BY_2(ty), name);
-        jo_tilemap_tate_write_cell(view, JO_MULT_BY_2(tx) + 1, JO_MULT_BY_2(ty), name + JO_TILEMAP_CHARACTERS_PER_CELL);
-        jo_tilemap_tate_write_cell(view, JO_MULT_BY_2(tx), JO_MULT_BY_2(ty) + 1, name + 2 * JO_TILEMAP_CHARACTERS_PER_CELL);
-        jo_tilemap_tate_write_cell(view, JO_MULT_BY_2(tx) + 1, JO_MULT_BY_2(ty) + 1, name + 3 * JO_TILEMAP_CHARACTERS_PER_CELL);
+        jo_tilemap_tate_write_cell(view, JO_MULT_BY_2(tx) + 1, JO_MULT_BY_2(ty), name + next);
+        jo_tilemap_tate_write_cell(view, JO_MULT_BY_2(tx), JO_MULT_BY_2(ty) + 1, name + 2 * next);
+        jo_tilemap_tate_write_cell(view, JO_MULT_BY_2(tx) + 1, JO_MULT_BY_2(ty) + 1, name + 3 * next);
         return;
     }
 #endif
@@ -302,17 +365,16 @@ static void                     jo_tilemap_write_tile(const jo_tilemap_layer * c
     {
         cell = view->vram_map + JO_MOD_POW2(ty, JO_TILEMAP_WINDOW_CELLS) * JO_TILEMAP_WINDOW_CELLS +
                JO_MOD_POW2(tx, JO_TILEMAP_WINDOW_CELLS);
-        *cell = (unsigned short)(view->first_cell + jo_tilemap_tile_at(view, tx, ty) * JO_TILEMAP_CHARACTERS_PER_CELL);
+        *cell = (unsigned short)name;
         return;
     }
     // (a tile of 16 x 16: its 4 cells, top left, top right, bottom left, bottom right)
     cell = view->vram_map + JO_MULT_BY_2(JO_MOD_POW2(ty, JO_TILEMAP_WINDOW_CELLS / 2)) * JO_TILEMAP_WINDOW_CELLS +
            JO_MULT_BY_2(JO_MOD_POW2(tx, JO_TILEMAP_WINDOW_CELLS / 2));
-    name = view->first_cell + jo_tilemap_tile_at(view, tx, ty) * JO_TILEMAP_BIG_TILE_CELLS * JO_TILEMAP_CHARACTERS_PER_CELL;
     cell[0] = (unsigned short)name;
-    cell[1] = (unsigned short)(name + JO_TILEMAP_CHARACTERS_PER_CELL);
-    cell[JO_TILEMAP_WINDOW_CELLS] = (unsigned short)(name + 2 * JO_TILEMAP_CHARACTERS_PER_CELL);
-    cell[JO_TILEMAP_WINDOW_CELLS + 1] = (unsigned short)(name + 3 * JO_TILEMAP_CHARACTERS_PER_CELL);
+    cell[1] = (unsigned short)(name + next);
+    cell[JO_TILEMAP_WINDOW_CELLS] = (unsigned short)(name + 2 * next);
+    cell[JO_TILEMAP_WINDOW_CELLS + 1] = (unsigned short)(name + 3 * next);
 }
 
 static void                     jo_tilemap_write_column(const jo_tilemap_layer * const view, const int tx)
@@ -378,6 +440,7 @@ bool                            jo_tilemap_show_layer(const jo_tilemap * const m
     unsigned int                bytes;
     unsigned int                first;
     int                         window;
+    bool                        colors_16;
 
 #ifdef JO_DEBUG
     if (map == JO_NULL || map->data == JO_NULL || view == JO_NULL)
@@ -390,8 +453,11 @@ bool                            jo_tilemap_show_layer(const jo_tilemap * const m
 #endif
     if (layer < 0 || layer >= map->layer_count)
         return (false);
+    colors_16 = map->tile_palettes != JO_NULL;
     bytes = (unsigned int)map->tile_count * map->tile_size * map->tile_size;
-    if (!__jo_vdp2_set_tile_screen(screen, bytes, &cell, &view->vram_map))
+    if (colors_16)
+        bytes = JO_DIV_BY_2(bytes);
+    if (!__jo_vdp2_set_tile_screen(screen, bytes, colors_16 ? map->palette.id : -1, &cell, &view->vram_map))
         return (false);
     first = JO_VDP2_CELL_TO_MAP_OFFSET(cell);
     if (first + JO_DIV_BY_32(bytes) > JO_TILEMAP_MAX_CHARACTER)
@@ -403,14 +469,19 @@ bool                            jo_tilemap_show_layer(const jo_tilemap * const m
     }
 #ifdef JO_COMPILE_WITH_TATE_SUPPORT
     if (__jo_tate != JO_TATE_OFF)
-        jo_tilemap_tate_copy(map->data + jo_tilemap_u32(map->data + JO_TILEMAP_TILES_AT), cell, bytes);
+        jo_tilemap_tate_copy(map->data + jo_tilemap_u32(map->data + JO_TILEMAP_TILES_AT), cell, bytes, colors_16);
     else
 #endif
     jo_dma_copy(map->data + jo_tilemap_u32(map->data + JO_TILEMAP_TILES_AT), cell, bytes);
     rec = jo_tilemap_layer_record(map, layer);
     view->map = map;
     view->tiles = (const unsigned short *)(map->data + jo_tilemap_u32(rec + JO_TILEMAP_LAYER_TILES_AT));
-    view->first_cell = (unsigned short)(first | ((unsigned int)map->palette.id << JO_TILEMAP_PALETTE_SHIFT));
+    // (16 colors: the palette of 256 colors of the map is the supplementary palette of the screen, the pattern names
+    // hold the palette of 16 colors of each tile)
+    view->first_cell = (unsigned short)(colors_16 ? first : first | ((unsigned int)map->palette.id << JO_TILEMAP_PALETTE_SHIFT));
+    view->cell_characters = (unsigned char)(colors_16 ? JO_TILEMAP_16_COLORS_CHARACTERS_PER_CELL : JO_TILEMAP_CHARACTERS_PER_CELL);
+    view->tile_characters = (unsigned char)(map->tile_size == JO_TILEMAP_SMALL_TILE ? view->cell_characters :
+                                            JO_TILEMAP_BIG_TILE_CELLS * view->cell_characters);
     view->screen = screen;
     view->repeat = repeat;
     view->written = false;
@@ -426,6 +497,15 @@ bool                            jo_tilemap_show_layer(const jo_tilemap * const m
                                   ((jo_tate_get() == JO_TATE_OFF ? JO_TV_HEIGHT : JO_TV_WIDTH) >> map->tile_shift) + JO_TILEMAP_MARGIN));
     jo_tilemap_move_layer(view, 0, 0);
     return (true);
+}
+
+void                            jo_tilemap_hide_layer(jo_tilemap_layer * const view)
+{
+    if (view->map == JO_NULL)
+        return;
+    __jo_vdp2_free_tile_screen(view->screen);
+    view->map = JO_NULL;
+    view->written = false;
 }
 
 void                            jo_tilemap_move_layer(jo_tilemap_layer * const view, const int x, const int y)
@@ -493,6 +573,68 @@ unsigned char                   jo_tilemap_get_attribute(const jo_tilemap * cons
     if (at == 0)
         return (0);
     return (map->data[at + ty * map->width + tx]);
+}
+
+bool                            jo_tilemap_set_tile(const jo_tilemap * const map, const int layer, const int x, const int y,
+                                                    const int tile, const jo_tilemap_layer * const view)
+{
+    int                         tx;
+    int                         ty;
+    register int                c;
+    register int                r;
+
+#ifdef JO_DEBUG
+    if (map == JO_NULL || map->data == JO_NULL)
+    {
+        jo_core_error("map is null");
+        return (false);
+    }
+#endif
+    tx = x >> map->tile_shift;
+    ty = y >> map->tile_shift;
+    if (layer < 0 || layer >= map->layer_count || x < 0 || y < 0 || tx >= map->width || ty >= map->height ||
+        tile < 0 || tile >= map->tile_count)
+        return (false);
+    ((unsigned short *)(map->data + jo_tilemap_u32(jo_tilemap_layer_record(map, layer) + JO_TILEMAP_LAYER_TILES_AT)))
+        [ty * map->width + tx] = (unsigned short)tile;
+    if (view == JO_NULL || !view->written || view->map != map ||
+        view->tiles != (const unsigned short *)(map->data + jo_tilemap_u32(jo_tilemap_layer_record(map, layer) + JO_TILEMAP_LAYER_TILES_AT)))
+        return (true);
+    // (the tile in the window of the screen: once, or at each copy of the map that the window holds with repeat)
+    for (r = view->top; r < view->top + view->rows; ++r)
+    {
+        if (jo_tilemap_wrap(r, map->height, view->repeat) != ty)
+            continue;
+        for (c = view->left; c < view->left + view->columns; ++c)
+            if (jo_tilemap_wrap(c, map->width, view->repeat) == tx)
+                jo_tilemap_write_tile(view, c, r);
+    }
+    return (true);
+}
+
+bool                            jo_tilemap_set_attribute(const jo_tilemap * const map, const int layer, const int x, const int y,
+                                                         const unsigned char attribute)
+{
+    unsigned int                at;
+    int                         tx;
+    int                         ty;
+
+#ifdef JO_DEBUG
+    if (map == JO_NULL || map->data == JO_NULL)
+    {
+        jo_core_error("map is null");
+        return (false);
+    }
+#endif
+    tx = x >> map->tile_shift;
+    ty = y >> map->tile_shift;
+    if (layer < 0 || layer >= map->layer_count || x < 0 || y < 0 || tx >= map->width || ty >= map->height)
+        return (false);
+    at = jo_tilemap_u32(jo_tilemap_layer_record(map, layer) + JO_TILEMAP_LAYER_ATTRIBUTES_AT);
+    if (at == 0)
+        return (false);
+    ((unsigned char *)map->data)[at + ty * map->width + tx] = attribute;
+    return (true);
 }
 
 /*

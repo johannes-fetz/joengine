@@ -118,17 +118,26 @@ void            *__jo_vdp2_nbg1_draw_address(void * const p);
  */
 void            __jo_vdp2_set_colors(const unsigned int index, const jo_color * const colors, const int count);
 
-/** @brief A scroll screen in cells of 256 colors for a tile map (Internal usage, see jo_tilemap_show_layer()): its
+/** @brief A scroll screen in cells of 256 or 16 colors for a tile map (Internal usage, see jo_tilemap_show_layer()): its
  *  cells and its map (64 x 64 entries of 1 word, character numbers of 12 bits) in the VRAM, the screen displayed
  *  @param screen JO_NBG1_SCREEN, JO_NBG2_SCREEN or JO_NBG3_SCREEN (NBG1: its bitmap freed), JO_NBG0_SCREEN without the text
  *  of jo_printf() (JO_COMPILE_WITH_PRINTF_MODULE = 0)
  *  @param cell_size Size of the cells (bytes)
+ *  @param palette_16_colors -1: cells of 256 colors, else cells of 16 colors whose 16 palettes are the palette of 256
+ *  colors of this id (the 4 bits of palette of a pattern name: one of them)
  *  @param cell The cells (VRAM)
  *  @param map The map (VRAM)
  *  @return false if the screen is not one of them or if the VRAM is full
  */
 bool            __jo_vdp2_set_tile_screen(const jo_scroll_screen screen, const unsigned int cell_size,
-                                          unsigned char ** const cell, unsigned short ** const map);
+                                          const int palette_16_colors, unsigned char ** const cell,
+                                          unsigned short ** const map);
+
+/** @brief Hide a scroll screen in tiles and free its cells and its map in the VRAM (Internal usage, see
+ *  jo_tilemap_hide_layer())
+ *  @param screen JO_NBG0_SCREEN (without jo_printf()) to JO_NBG3_SCREEN
+ */
+void            __jo_vdp2_free_tile_screen(const jo_scroll_screen screen);
 
 #endif /* !__JO_INTERNAL_VDP2_H__ */
 

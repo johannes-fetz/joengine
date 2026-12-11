@@ -58,10 +58,18 @@ typedef struct
 
 // CRAM
 # define CRAM_PALETTE_SIZE      (256)
-int                             __jo_current_palette_id = 0;
-// The first palette is reserved. The data of a palette starts at the second color of its block of 256: the index 0 of a
-// pixel is transparent, the pixel k shows the color data[k - 1] (the TGA files: their index + 1, see jo_tga_get_pixel())
-static jo_color                 *__jo_cram = ((jo_color *)JO_VDP2_CRAM) + CRAM_PALETTE_SIZE + 1;
+// The first palette holds the colors of jo_printf(): with the printf module, the palettes of the game start at the second
+// one. The data of a palette starts at the second color of its block of 256: the index 0 of a pixel is transparent, the
+// pixel k shows the color data[k - 1] (the TGA files: their index + 1, see jo_tga_get_pixel())
+#ifdef JO_COMPILE_WITH_PRINTF_SUPPORT
+# define JO_VDP2_FIRST_PALETTE  (1)
+#else
+# define JO_VDP2_FIRST_PALETTE  (0)
+#endif
+int                             __jo_current_palette_id = JO_VDP2_FIRST_PALETTE - 1;
+int                             __jo_vdp2_palette_count = JO_PALETTE_MAX;
+void                            (*__jo_vdp2_palettes_freed)(const int palette_id) = JO_NULL;
+static jo_color                 *__jo_cram = ((jo_color *)JO_VDP2_CRAM) + JO_VDP2_FIRST_PALETTE * CRAM_PALETTE_SIZE + 1;
 // A0
 # define A0_SEGMENT_COUNT       (6)
 static unsigned char            *__jo_a0 = (unsigned char *)JO_VDP2_VRAM_A0;
@@ -223,6 +231,18 @@ static bool                     jo_vdp2_free_in(jo_vdp2_memory_segment * const s
         }
     }
     return (false);
+}
+
+void                            __jo_vdp2_free_palettes_from(int palette_id)
+{
+    if (palette_id < JO_VDP2_FIRST_PALETTE)
+        palette_id = JO_VDP2_FIRST_PALETTE;
+    if (palette_id > __jo_current_palette_id)
+        return;
+    __jo_current_palette_id = palette_id - 1;
+    __jo_cram = ((jo_color *)JO_VDP2_CRAM) + palette_id * CRAM_PALETTE_SIZE + 1;
+    if (__jo_vdp2_palettes_freed != JO_NULL)
+        __jo_vdp2_palettes_freed(palette_id);
 }
 
 void                            jo_vdp2_free(const void * const p)
@@ -425,8 +445,8 @@ void                            *jo_vdp2_malloc(const jo_vdp2_ram_usage usage, u
                 return (ptr);
             break;
         case JO_VDP2_RAM_COLOR:
-            // The color RAM has JO_PALETTE_MAX palettes of 256 colors
-            if ((__jo_current_palette_id + 1) >= JO_PALETTE_MAX)
+            // The color RAM has JO_PALETTE_MAX palettes of 256 colors (half of them in the modes of 1024 colors)
+            if ((__jo_current_palette_id + 1) >= __jo_vdp2_palette_count)
                 break;
             ++__jo_current_palette_id;
             ptr = __jo_cram;

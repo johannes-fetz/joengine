@@ -70,6 +70,12 @@ extern char		        __jo_sprintf_buf[JO_PRINTF_BUF_SIZE];
  */
 void            jo_set_displayed_screens(const jo_scroll_screen scroll_screen_flags);
 
+/** @brief The scroll screens displayed (see jo_set_displayed_screens()): one of them hidden,
+ *  jo_set_displayed_screens(jo_get_displayed_screens() & ~JO_NBG2_SCREEN)
+ *  @return Screens
+ */
+jo_scroll_screen    jo_get_displayed_screens(void);
+
 /** @brief Set default background color
  *  @param background_color Color
  */
@@ -977,8 +983,47 @@ void    jo_vdp2_disable_line_color(const jo_scroll_screen screens);
  */
 bool    jo_vdp2_enable_blur(const jo_scroll_screen screen);
 
-/** @brief No blur (see jo_vdp2_enable_blur()): the color RAM has 2048 colors again */
+/** @brief No blur (see jo_vdp2_enable_blur()): the color RAM has its mode again (2048 colors by default, see
+ *  jo_vdp2_set_color_ram_mode()) */
 void    jo_vdp2_disable_blur(void);
+
+/*
+** Color RAM: the colors of the palettes (the sprites and the scroll screens of 16 and 256 colors)
+*/
+
+/** @brief Mode of the color RAM (jo_vdp2_set_color_ram_mode()) */
+typedef enum
+{
+    /** @brief 1024 colors of 15 bits: 4 palettes of 256 colors. With JO_VDP2_BLEND_EXTENDED, 3 screens of palette
+     *  colors mixed together (in the other modes, the third one is not mixed) */
+    JO_VDP2_COLOR_RAM_1024 = 0,
+    /** @brief 2048 colors of 15 bits: 8 palettes of 256 colors (the mode by default) */
+    JO_VDP2_COLOR_RAM_2048 = 1,
+    /** @brief 1024 colors of 24 bits: 4 palettes of 256 colors of 16.7 million colors (smooth gradients: a sky, a fog, a
+     *  fade); their colors written by jo_palette_set_color_24_bits() */
+    JO_VDP2_COLOR_RAM_1024_24_BITS = 2
+}                       jo_vdp2_color_ram_mode;
+
+/** @brief Change the mode of the color RAM
+ *  @param mode Mode
+ *  @return false if a palette after the 4th one exists (the modes of 1024 colors: free it first, jo_palette_free_from()),
+ *  or while the blur is enabled (jo_vdp2_enable_blur(): it takes the mode JO_VDP2_COLOR_RAM_1024)
+ *  @remarks The colors already in the color RAM are kept: to JO_VDP2_COLOR_RAM_1024_24_BITS, each color of 15 bits
+ *  becomes a color of 24 bits (the same color), and back each one loses its 3 low bits. Call it during a loading: the
+ *  colors are written again (a frame with wrong colors)
+ *  @remarks Modes of 1024 colors: jo_create_palette() gives 4 palettes at most (3 with jo_printf(), that keeps the first
+ *  one)
+ *  @warning JO_VDP2_COLOR_RAM_1024_24_BITS: a color takes 4 bytes. palette->data, jo_palette_set_colors() and the
+ *  functions that write colors of 15 bits (jo_set_printf_palette_color(), jo_set_palette_register(), the light shades, the palettes loaded from a file
+ *  or an image) write the wrong places: load the palettes before, change their colors with jo_palette_set_color_24_bits()
+ *  (or go back to JO_VDP2_COLOR_RAM_2048 to load more). The blur is not available in this mode
+ */
+bool    jo_vdp2_set_color_ram_mode(const jo_vdp2_color_ram_mode mode);
+
+/** @brief The mode of the color RAM (see jo_vdp2_set_color_ram_mode())
+ *  @return Mode
+ */
+jo_vdp2_color_ram_mode    jo_vdp2_get_color_ram_mode(void);
 
 /*
 ** Sprites of the 640 and 704 pixels modes (8 bits per pixel: the color index of a sprite is also its priority or its

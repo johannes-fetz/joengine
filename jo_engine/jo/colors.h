@@ -109,6 +109,14 @@ extern "C" {
 */
 # define JO_COLOR_RGB(R,G,B)	    JO_COLOR_SATURN_RGB(JO_COLOR_SATURN(R), JO_COLOR_SATURN(G), JO_COLOR_SATURN(B))
 
+/** @brief A color of the color RAM of 24 bits (see jo_vdp2_set_color_ram_mode()): red, green, blue [0, 255] */
+# define JO_COLOR_24_BITS(R,G,B)        (((unsigned int)(B) << JO_COLOR_24_BITS_BLUE_SHIFT) | \
+                                         ((unsigned int)(G) << JO_COLOR_24_BITS_GREEN_SHIFT) | (unsigned int)(R))
+/** @brief The components of a color of 24 bits (see JO_COLOR_24_BITS()): red in the low byte */
+# define JO_COLOR_24_BITS_GREEN_SHIFT   (8)
+# define JO_COLOR_24_BITS_BLUE_SHIFT    (16)
+# define JO_COLOR_24_BITS_MASK          (0xFF)
+
 /** @brief A color between 2 colors (each component interpolated)
  *  @param a First color (t = 0)
  *  @param b Second color (t = 256)

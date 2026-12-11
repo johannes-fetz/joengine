@@ -54,6 +54,23 @@ extern "C" {
  */
 void                jo_create_palette(jo_palette * const output);
 
+/** @brief Free a palette and the palettes created after it (like the sprites: the color RAM is given in order, the next
+ *  jo_create_palette() takes its place)
+ *  @param palette_id Id of the palette (palette->id)
+ *  @remarks For a level loaded after another one: jo_palette_free_from() of the first palette of the level, then its new
+ *  palettes. The sprites, the 3D objects, the screens and the maps that use the palettes freed show the colors of the next
+ *  ones: free them too
+ *  @remarks The palette of the glow of the 3D is freed with them when it comes after: the next glow creates it again
+ */
+void                jo_palette_free_from(const int palette_id);
+
+/** @brief Free all the palettes of the game (see jo_palette_free_from())
+ */
+static  __jo_force_inline void      jo_palette_free_all(void)
+{
+    jo_palette_free_from(0);
+}
+
 #ifdef JO_COMPILE_WITH_FS_SUPPORT
 
 /** @brief Read the colors of a palette file ("JPL1", written by Compiler/COMMON/jo_sprite_pack.py, see
@@ -173,6 +190,17 @@ void                jo_set_palette_register(const unsigned short palette_index, 
  *  @return color Color
  */
 jo_color            jo_get_palette_register(const unsigned short palette_index);
+
+/** @brief Change a color of a palette in the color RAM of 24 bits (jo_vdp2_set_color_ram_mode(JO_VDP2_COLOR_RAM_1024_24_BITS))
+ *  @param palette Palette (jo_create_palette(): one of the first 4)
+ *  @param index Index of the color in the palette (1 to 255)
+ *  @param r Red (0 to 255)
+ *  @param g Green (0 to 255)
+ *  @param b Blue (0 to 255)
+ *  @remarks Written at once in the color RAM
+ */
+void                jo_palette_set_color_24_bits(const jo_palette * const palette, const int index, const unsigned char r,
+                                                 const unsigned char g, const unsigned char b);
 
 #ifdef JO_COMPILE_WITH_PRINTF_SUPPORT
 
