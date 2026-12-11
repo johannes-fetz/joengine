@@ -58,7 +58,8 @@ extern "C" {
   { SIZE, SIZE, 0 } \
 }
 
-/** @brief Cube vertice table */
+/** @brief Cube vertice table (its faces turned toward the inside, a room: jo_3d_turn_quads_inside_out() for a box seen
+ *  from the outside) */
 # define JO_3D_CUBE_VERTICES(SIZE) \
 { \
   { -SIZE, -SIZE, SIZE }, \
@@ -119,6 +120,14 @@ static  __jo_force_inline void      jo_3d_set_quad_vertices(jo_vertice * const v
     vertices[3].y = center->y - right->y + down->y;
     vertices[3].z = center->z - right->z + down->z;
 }
+
+/** @brief Turn quads to the other side (each quad: its vertices 0 and 1 swapped, and 2 and 3): the front face of each
+ *  one becomes its back face, its texture mirrored left to right (read in the same direction from the other side)
+ *  @param vertices The vertices of the quads (4 per quad, the table given to jo_3d_create_mesh_from_vertices())
+ *  @param quad_count Quad count
+ *  @remarks Before the mesh is created (it computes the normals of the polygons from the vertices)
+ */
+void                                jo_3d_turn_quads_inside_out(jo_vertice * const vertices, const unsigned int quad_count);
 
 /** @brief Default perspective angle in degree (see jo_3d_perspective_angle()) */
 # define JO_3D_DEFAULT_PERSPECTIVE_ANGLE    (90)
@@ -898,6 +907,14 @@ static  __jo_force_inline void      jo_3d_light_fixed(const jo_fixed x, const jo
  *  RGB frame buffer)
  */
 void                                jo_3d_set_palette_light(const int levels, const int stride);
+
+/** @brief The light of jo_3d_light() and the camera in the axes of the current matrix (an object placed by its translate
+ *  and rotate): to light an object by hand (see bump.h), or to know where it is seen from
+ *  @param light Output: toward the light (unit vector, the vector of jo_3d_light())
+ *  @param eye Output: position of the camera (units of the object)
+ *  @remarks After the translate and rotate of the object, before its draw
+ */
+void                                jo_3d_get_light_and_eye_in_object(jo_vector_fixed * const light, jo_vector_fixed * const eye);
 
 /** @brief Enable/Disable light on one polygon on the mesh
  *  @param mesh Address to a jo_3d_mesh allocated struct

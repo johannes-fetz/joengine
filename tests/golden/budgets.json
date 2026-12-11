@@ -181,6 +181,13 @@
    "rodata": 9584,
    "text": 77712
   },
+  "demo - 3D bump mapping [default]": {
+   "bin": 96765,
+   "bss": 418992,
+   "data": 493,
+   "rodata": 9772,
+   "text": 86304
+  },
   "demo - 3D camera [default]": {
    "bin": 83088,
    "bss": 416588,

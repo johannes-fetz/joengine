@@ -83,6 +83,7 @@
 #include "cell.h"
 #include "path.h"
 #include "decal.h"
+#include "bump.h"
 #include "particle.h"
 #include "weapon.h"
 #include "vehicle.h"

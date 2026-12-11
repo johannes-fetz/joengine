@@ -480,6 +480,82 @@ static void             t_colors(void)
     jo_palette_free_from(p.id);
 }
 
+/** @brief Bump mapping: a material of 2 entries (facing out, facing to the right) on a quad facing the light */
+# define T_BUMP_SIZE            (8)
+# define T_BUMP_FILE            (12 + 2 * 12 + T_BUMP_SIZE * T_BUMP_SIZE)
+
+static void             t_bump(void)
+{
+    static unsigned char file[T_BUMP_FILE];
+    static jo_vertice   quad[] = JO_3D_PLANE_VERTICES(16);
+    jo_bump_material    material;
+    jo_bump_material    flat;
+    jo_bump_mesh        bump;
+    jo_3d_mesh          *mesh;
+    jo_vector_fixed     light;
+    jo_vector_fixed     eye;
+    volatile unsigned short *colors;
+    int                 i;
+
+    jt_group("bump");
+    for (i = 0; i < T_BUMP_FILE; ++i)
+        file[i] = 0;
+    t_put_u32(file, 0x4A424D31);
+    file[5] = T_BUMP_SIZE;
+    file[7] = T_BUMP_SIZE;
+    file[8] = 2;
+    for (i = 0; i < 2; ++i)
+    {
+        file[12 + i * 12] = 200;
+        file[12 + i * 12 + 1] = 200;
+        file[12 + i * 12 + 2] = 200;
+    }
+    // (entry 1: out of the surface (0, 0, 1); entry 2: to the right (1, 0, 0))
+    file[12 + 8] = 0x40;
+    file[12 + 12 + 4] = 0x40;
+    for (i = 0; i < T_BUMP_SIZE * T_BUMP_SIZE; ++i)
+        file[12 + 2 * 12 + i] = (unsigned char)(1 + (i & 1));
+    JT_TRUE(jo_bump_load_from_memory(&material, file, T_BUMP_FILE));
+    JT_EQ(material.count, 2);
+    JT_EQ(material.bank_colors, 64);
+    JT_EQ(material.normal[0][2], JO_BUMP_NORMAL_ONE);
+    JT_EQ(material.normal[1][0], JO_BUMP_NORMAL_ONE);
+    jo_bump_material_flatten(&flat, &material);
+    JT_EQ(flat.normal[1][0], 0);
+    JT_EQ(flat.normal[1][2], JO_BUMP_NORMAL_ONE);
+    JT_EQ(flat.color[1][0], material.color[1][0]);
+    jo_3d_turn_quads_inside_out(quad, 1);
+    JT_EQ(quad[0].x, 16);
+    JT_EQ(quad[1].x, -16);
+    JT_EQ(quad[2].x, -16);
+    JT_EQ(quad[2].y, 16);
+    jo_3d_turn_quads_inside_out(quad, 1);
+    JT_EQ(quad[0].x, -16);
+    mesh = jo_3d_create_mesh_from_vertices(1, quad);
+    if (mesh == JO_NULL || material.sprite_id < 0)
+        return;
+    JT_TRUE(jo_bump_mesh_create(&bump, mesh, &material));
+    jo_3d_push_matrix();
+    {
+        // (the quad faces -Z: the light toward -Z lights the entry facing out, not the one facing to the right)
+        jo_3d_get_light_and_eye_in_object(&light, &eye);
+        jo_3d_light_fixed(0, 0, -JO_FIXED_1);
+        jo_bump_set_light(64, 192, 0, 4);
+        jo_bump_mesh_light(&bump);
+        colors = (volatile unsigned short *)JO_VDP2_CRAM + bump.first_palette * 256;
+        JT_TRUE(JO_COLOR_SATURN_GET_R(colors[1]) > JO_COLOR_SATURN_GET_R(colors[2]));
+        JT_EQ(mesh->data.attributes[0].color, bump.first_palette * 256);
+        JT_EQ(mesh->data.attributes[0].draw_mode & JO_VDP1_COLOR_MODE_MASK, JO_VDP1_COLOR_MODE_64_BANK);
+        jo_3d_light_fixed(light.x, light.y, light.z);
+        jo_bump_set_light(64, 224, 96, 4);
+    }
+    jo_3d_pop_matrix();
+    jo_palette_free_from(bump.first_palette);
+    jo_bump_mesh_free(&bump);
+    jo_3d_free_mesh(mesh);
+    jo_sprite_free_from(material.sprite_id);
+}
+
 /** @brief The points of the community (CD file names, palettes freed, tiles changed, jo_fixed written) */
 static void             t_community(void)
 {
@@ -563,6 +639,7 @@ void                    t_more(void)
     t_math_more();
     t_community();
     t_colors();
+    t_bump();
     t_list_more();
     t_gun_more();
     t_morph_more();

@@ -1697,6 +1697,35 @@ void                                        __jo_3d_light(const jo_pos3D_fixed *
     jo_3d_transform_vector(columns, (const jo_fixed *)light, (jo_fixed *)&__jo_3d_light_direction);
 }
 
+void                                        jo_3d_get_light_and_eye_in_object(jo_vector_fixed * const light, jo_vector_fixed * const eye)
+{
+    jo_fixed                                (*m)[3];
+    jo_fixed                                squared;
+    jo_fixed                                l[3];
+    jo_fixed                                e[3];
+    jo_vector_fixed                         direction;
+    register int                            i;
+
+    // (the row i of the matrix: the axis i of the object in the view; a vector of the view in the object: its products with
+    // the rows, divided by their squared length; the camera, at the origin of the view: minus the translation)
+    m = JO_3D_CURRENT_MATRIX;
+    for (JO_ZERO(i); i < 3; ++i)
+    {
+        squared = jo_fixed_dot(m[i], m[i]);
+        if (squared <= 0)
+            squared = JO_FIXED_1;
+        l[i] = jo_fixed_div(jo_fixed_dot(m[i], (const jo_fixed *)&__jo_3d_light_direction), squared);
+        e[i] = -jo_fixed_div(jo_fixed_dot(m[i], m[3]), squared);
+    }
+    direction.x = l[0];
+    direction.y = l[1];
+    direction.z = l[2];
+    jo_vector_fixed_normalize(&direction, light);
+    eye->x = e[0];
+    eye->y = e[1];
+    eye->z = e[2];
+}
+
 /*
 ** Polygons
 */
@@ -10220,6 +10249,25 @@ static jo_3d_mesh           *jo_3d_allocate_mesh(const unsigned int point_count,
         jo_3d_set_mesh_polygon_color(mesh, JO_COLOR_White, i);
     }
     return (mesh);
+}
+
+void                        jo_3d_turn_quads_inside_out(jo_vertice * const vertices, const unsigned int quad_count)
+{
+    jo_vertice              *quad;
+    jo_vertice              first;
+    jo_vertice              third;
+    unsigned int            i;
+
+    for (JO_ZERO(i); i < quad_count; ++i)
+    {
+        quad = vertices + i * JO_3D_QUAD_VERTEX_COUNT;
+        first = quad[0];
+        third = quad[2];
+        quad[0] = quad[1];
+        quad[1] = first;
+        quad[2] = quad[3];
+        quad[3] = third;
+    }
 }
 
 jo_3d_mesh                  *jo_3d_create_mesh_from_vertices_and_normals(const unsigned int quad_count, jo_vertice * const vertices, jo_vector * const normals)
