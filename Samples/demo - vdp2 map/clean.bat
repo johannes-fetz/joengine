@@ -1,4 +1,5 @@
 @ECHO Off
+SETLOCAL
 SET COMPILER_DIR=..\..\Compiler
 SET JO_ENGINE_SRC_DIR=../../jo_engine
 SET PATH=%COMPILER_DIR%\WINDOWS\Other Utilities;%PATH%
