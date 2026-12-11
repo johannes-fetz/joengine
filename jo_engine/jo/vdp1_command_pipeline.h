@@ -214,6 +214,8 @@ typedef struct
 # define JO_VDP1_POLYLINE                   ((int)(JO_VDP1_FUNCTION_POLYLINE | ((unsigned int)(JO_VDP1_END_CODE_DISABLE | JO_VDP1_TRANSPARENT_PIXEL_DISABLE) << 24)))
 /** @brief Flat color line */
 # define JO_VDP1_LINE                       ((int)(JO_VDP1_FUNCTION_LINE | ((unsigned int)(JO_VDP1_END_CODE_DISABLE | JO_VDP1_TRANSPARENT_PIXEL_DISABLE) << 24)))
+/** @brief Points of a polyline command of the VDP1 (closed) */
+# define JO_VDP1_POLYLINE_POINTS            (4)
 
 /** @brief Command bits of a direction attribute (drawing function and flip)
  *  @param DIRECTION JO_VDP1_SPRITE_NO_FLIP, JO_VDP1_POLYGON, etc

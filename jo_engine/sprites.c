@@ -926,16 +926,18 @@ void                    __jo_sprite_draw_4p_screen(const int sprite_id, const jo
 
 #endif
 
-/** @brief Prepare a flat polygon with the current sprite effects and clipping.
+/** @brief Prepare a flat polygon (or a polyline, a line) with the current sprite effects and clipping.
  *  @param attr Output VDP1 attributes
  *  @param color RGB color or color of the palette (written as it is in the command: CMDCOLR)
+ *  @param direction JO_VDP1_POLYGON, JO_VDP1_POLYLINE or JO_VDP1_LINE
  */
-static __jo_force_inline void jo_sprite_color_polygon_attributes(jo_vdp1_sprite_attribute * const attr, const jo_color color)
+static __jo_force_inline void jo_sprite_color_polygon_attributes(jo_vdp1_sprite_attribute * const attr, const jo_color color,
+                                                                 const int direction)
 {
     // (the draw mode of the flat polygons of the 3D meshes: color mode RGB, no end code, no transparent pixel; the color
     // is not a texel, the VDP1 writes it as it is in the RGB and in the 8 bits frame buffers)
-    attr->direction = JO_VDP1_DIRECTION_COMMAND(JO_VDP1_POLYGON);
-    attr->draw_mode = JO_VDP1_DIRECTION_DRAW_MODE(JO_VDP1_POLYGON) | JO_VDP1_COLOR_MODE_RGB |
+    attr->direction = JO_VDP1_DIRECTION_COMMAND(direction);
+    attr->draw_mode = JO_VDP1_DIRECTION_DRAW_MODE(direction) | JO_VDP1_COLOR_MODE_RGB |
                      __jo_sprite_attributes.effect | __jo_sprite_attributes.clipping;
     attr->color = color;
     // (the gouraud table of the sprites, see __jo_sprite_attributes_of_state())
@@ -952,7 +954,7 @@ static void             jo_sprite_draw_color_polygon(const jo_pos2D_fixed * cons
 {
     jo_vdp1_sprite_attribute attr;
 
-    jo_sprite_color_polygon_attributes(&attr, color);
+    jo_sprite_color_polygon_attributes(&attr, color, JO_VDP1_POLYGON);
     __jo_vdp1_draw_sprite_4p(points, z, &attr);
 }
 
@@ -971,7 +973,7 @@ void                    jo_sprite_draw_rectangle(const int x, const int y, const
     // From the top left of the screen to the center (like jo_sprite_draw3D2()); the corners are drawn: the last pixel
     left = x - __jo_tate_width_2();
     top = y - __jo_tate_height_2();
-    jo_sprite_color_polygon_attributes(&attr, color);
+    jo_sprite_color_polygon_attributes(&attr, color, JO_VDP1_POLYGON);
 #ifdef JO_COMPILE_WITH_TATE_SUPPORT
     // (the vertical screen: the 2 corners turned, the rectangle between them, see jo_tate_set())
     if (__jo_tate != JO_TATE_OFF)
@@ -989,6 +991,97 @@ void                    jo_sprite_draw_rectangle(const int x, const int y, const
     }
 #endif
     __jo_vdp1_draw_color_rectangle(left, top, left + width - 1, top + height - 1, jo_int2fixed(z), &attr);
+}
+
+/** @brief A point of the screen (from its top left) relative to its center, turned on the vertical screen
+ *  @param x Point (pixels)
+ *  @param y Point (pixels)
+ *  @param xy Output: x, y
+ */
+static __jo_force_inline void jo_sprite_screen_point(const int x, const int y, int * const xy)
+{
+    xy[0] = x - __jo_tate_width_2();
+    xy[1] = y - __jo_tate_height_2();
+    __jo_tate_turn(&xy[0], &xy[1]);
+}
+
+/** @brief A line between 2 points relative to the center of the screen (the 4 points of its command: a, b, b, a)
+ *  @param a First point
+ *  @param b Last point
+ *  @param z Depth (fixed point)
+ *  @param attr Attribute of a line
+ */
+static __jo_force_inline void jo_sprite_line_command(const int * const a, const int * const b, const jo_fixed z,
+                                                     const jo_vdp1_sprite_attribute * const attr)
+{
+    int                 xy[JO_VDP1_POLYLINE_POINTS * 2];
+
+    xy[0] = a[0];
+    xy[1] = a[1];
+    xy[2] = b[0];
+    xy[3] = b[1];
+    xy[4] = b[0];
+    xy[5] = b[1];
+    xy[6] = a[0];
+    xy[7] = a[1];
+    __jo_vdp1_draw_color_points(xy, z, attr);
+}
+
+void                    jo_sprite_draw_line(const int x0, const int y0, const int x1, const int y1, const jo_color color, const int z)
+{
+    jo_vdp1_sprite_attribute attr;
+    int                 a[2];
+    int                 b[2];
+
+    jo_sprite_color_polygon_attributes(&attr, color, JO_VDP1_LINE);
+    jo_sprite_screen_point(x0, y0, a);
+    jo_sprite_screen_point(x1, y1, b);
+    jo_sprite_line_command(a, b, jo_int2fixed(z), &attr);
+}
+
+void                    jo_sprite_draw_polyline(const jo_pos2D * const points, const int count, const bool closed,
+                                                const jo_color color, const int z)
+{
+    jo_vdp1_sprite_attribute attr;
+    int                 xy[JO_VDP1_POLYLINE_POINTS * 2];
+    int                 first[2];
+    int                 previous[2];
+    int                 current[2];
+    jo_fixed            depth;
+    register int        i;
+
+#ifdef JO_DEBUG
+    if (points == JO_NULL)
+    {
+        jo_core_error("points is null");
+        return;
+    }
+#endif
+    if (count < 2)
+        return;
+    depth = jo_int2fixed(z);
+    // (4 points closed: one command of the VDP1)
+    if (closed && count == JO_VDP1_POLYLINE_POINTS)
+    {
+        jo_sprite_color_polygon_attributes(&attr, color, JO_VDP1_POLYLINE);
+        for (JO_ZERO(i); i < JO_VDP1_POLYLINE_POINTS; ++i)
+            jo_sprite_screen_point(points[i].x, points[i].y, xy + JO_MULT_BY_2(i));
+        __jo_vdp1_draw_color_points(xy, depth, &attr);
+        return;
+    }
+    jo_sprite_color_polygon_attributes(&attr, color, JO_VDP1_LINE);
+    jo_sprite_screen_point(points[0].x, points[0].y, first);
+    previous[0] = first[0];
+    previous[1] = first[1];
+    for (i = 1; i < count; ++i)
+    {
+        jo_sprite_screen_point(points[i].x, points[i].y, current);
+        jo_sprite_line_command(previous, current, depth, &attr);
+        previous[0] = current[0];
+        previous[1] = current[1];
+    }
+    if (closed)
+        jo_sprite_line_command(previous, first, depth, &attr);
 }
 
 #ifdef JO_COMPILE_WITH_TATE_SUPPORT

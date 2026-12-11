@@ -166,6 +166,12 @@ bool                        __jo_vdp1_draw_sprite_hv(const jo_vdp1_sprite_positi
 bool                        __jo_vdp1_draw_sprite_4p(const jo_pos2D_fixed * const points, const jo_fixed z, const jo_vdp1_sprite_attribute * const attr);
 void                        __jo_vdp1_draw_color_rectangle(int left, int top, int right, int bottom, const jo_fixed z,
                                                            const jo_vdp1_sprite_attribute * const attr);
+/** @brief A command of one color on 4 points in pixels (a polygon, a polyline, or a line: its first 2 points)
+ *  @param xy x0, y0, x1, y1, x2, y2, x3, y3, relative to the center of the current window
+ *  @param z Depth
+ *  @param attr Attribute (its direction: the command)
+ */
+void                        __jo_vdp1_draw_color_points(const int * const xy, const jo_fixed z, const jo_vdp1_sprite_attribute * const attr);
 
 /** @brief Write the command of a sprite using 4 points in a command table of the caller (internal usage: the slave CPU, see
  *  jo_3d_slave_draw_standing_sprite())

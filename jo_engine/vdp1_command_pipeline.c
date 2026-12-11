@@ -2313,6 +2313,23 @@ void                                    __jo_vdp1_draw_color_rectangle(int left,
                            JO_VDP1_PACK((unsigned int)left + cx, (unsigned int)bottom + cy));
 }
 
+void                                    __jo_vdp1_draw_color_points(const int * const xy, const jo_fixed z,
+                                                                     const jo_vdp1_sprite_attribute * const attr)
+{
+    jo_vdp1_command                     *cmd;
+    unsigned int                        cx;
+    unsigned int                        cy;
+
+    if (!jo_vdp1_is_sprite_visible(z) || (cmd = jo_vdp1_new_command(z)) == JO_NULL)
+        return;
+    cx = (unsigned int)JO_FIXED_TO_INT(jo_vdp1_window_center_x());
+    cy = (unsigned int)JO_FIXED_TO_INT(jo_vdp1_window_center_y());
+    jo_vdp1_write_packed_4p(cmd, attr, JO_VDP1_PACK((unsigned int)xy[0] + cx, (unsigned int)xy[1] + cy),
+                           JO_VDP1_PACK((unsigned int)xy[2] + cx, (unsigned int)xy[3] + cy),
+                           JO_VDP1_PACK((unsigned int)xy[4] + cx, (unsigned int)xy[5] + cy),
+                           JO_VDP1_PACK((unsigned int)xy[6] + cx, (unsigned int)xy[7] + cy));
+}
+
 bool                                    __jo_vdp1_draw_sprite_4p(const jo_pos2D_fixed * const points, const jo_fixed z, const jo_vdp1_sprite_attribute * const attr)
 {
     jo_vdp1_command                     *cmd;

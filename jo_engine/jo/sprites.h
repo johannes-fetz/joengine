@@ -431,6 +431,25 @@ static  __jo_force_inline void	jo_sprite_disable_horizontal_flip(void)
     JO_REMOVE_FLAG(__jo_sprite_attributes.direction, 0x10);
 }
 
+/** @brief High speed shrink for every sprite displayed after this call (off by default)
+ *  @remarks A sprite drawn smaller than it is (jo_sprite_change_sprite_scale_fixed(), jo_sprite_draw_anchored_scaled_fixed()):
+ *  the VDP1 reads every other pixel of a line (the even ones) instead of all of them, the line takes about half the time
+ *  on a console. No change for the sprites drawn at their size or bigger. The cost: a detail of one pixel (a thin line, a
+ *  small text) can flicker or vanish when the sprite shrinks (see jo_3d_set_high_speed_shrink())
+ *  @remarks Mednafen draws the picture of the high speed shrink but not its gain: measure on a console
+ */
+static  __jo_force_inline void	jo_sprite_enable_high_speed_shrink(void)
+{
+    JO_ADD_FLAG(__jo_sprite_attributes.effect, JO_VDP1_HIGH_SPEED_SHRINK);
+}
+
+/** @brief Disable high speed shrink for every sprite displayed after this call
+ */
+static  __jo_force_inline void	jo_sprite_disable_high_speed_shrink(void)
+{
+    JO_REMOVE_FLAG(__jo_sprite_attributes.effect, JO_VDP1_HIGH_SPEED_SHRINK);
+}
+
 /*
 ███████╗ ██████╗ █████╗ ██╗     ███████╗
 ██╔════╝██╔════╝██╔══██╗██║     ██╔════╝
@@ -816,6 +835,38 @@ void        jo_sprite_draw_rectangle(const int x, const int y, const int width, 
  */
 void        jo_sprite_draw_color_4p_fixed(const jo_pos2D_fixed * const four_points, const jo_color color, const jo_fixed z,
                                           const bool centered_style_coordinates);
+
+/** @brief Draw a line of one color between 2 points (one command of the VDP1, 1 pixel thick)
+ *  @param x0 First point, from the left of the screen (pixels)
+ *  @param y0 First point, from the top of the screen (pixels)
+ *  @param x1 Last point (pixels)
+ *  @param y1 Last point (pixels)
+ *  @param color RGB color, or a color of the palette of the screen in the 8 bits modes (see jo_sprite_draw_rectangle())
+ *  @param z Depth (see jo_sprite_draw_rectangle())
+ *  @remarks Both ends are drawn. The effects of the sprites apply like on jo_sprite_draw_rectangle(): with
+ *  jo_sprite_enable_gouraud_shading(), the first 2 colors of jo_set_gouraud_shading_colors() at the first and the last
+ *  point (a line that fades out)
+ *  @remarks Cheap for the VDP1 (the pixels of the line only): a laser, a rope, a radar, a debug view of the hit boxes
+ */
+void        jo_sprite_draw_line(const int x0, const int y0, const int x1, const int y1, const jo_color color, const int z);
+
+/** @brief Draw lines of one color through points (1 pixel thick)
+ *  @param points The points, from the top left of the screen (pixels)
+ *  @param count Count of points (2 at least)
+ *  @param closed true: a line from the last point to the first one too (an outline)
+ *  @param color RGB color, or a color of the palette of the screen in the 8 bits modes (see jo_sprite_draw_rectangle())
+ *  @param z Depth of all the lines (see jo_sprite_draw_rectangle())
+ *  @remarks One command of the VDP1 per line; 4 points closed: one command for the 4 lines (a frame, a diamond). The
+ *  effects of the sprites apply (see jo_sprite_draw_line(); 4 points closed: the 4 colors of
+ *  jo_set_gouraud_shading_colors() on the 4 points)
+ *  @remarks The outline of a box around a sprite
+ *  @code
+ *  jo_pos2D box[4] = {{x, y}, {x + 31, y}, {x + 31, y + 31}, {x, y + 31}};
+ *  jo_sprite_draw_polyline(box, 4, true, JO_COLOR_Yellow, 400);
+ *  @endcode
+ */
+void        jo_sprite_draw_polyline(const jo_pos2D * const points, const int count, const bool closed,
+                                    const jo_color color, const int z);
 
 /*
  ██████╗██╗     ██╗██████╗ ██████╗ ██╗███╗   ██╗ ██████╗
