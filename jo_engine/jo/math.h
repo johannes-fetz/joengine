@@ -29,7 +29,6 @@
  *  @author Johannes Fetz
  *
  *  @brief Jo Engine Math tools
- *  @bug Possible issue with jo_sin() and jo_cos() with some angle.
  */
 
 #ifndef __JO_MATH_H__

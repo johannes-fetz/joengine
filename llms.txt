@@ -18,6 +18,8 @@ Key facts:
 - [FAQ](https://github.com/johannes-fetz/joengine/blob/master/FAQ.TXT): Memory, resolution, frame rate, CD audio, burning, porting from SGL
 - [Performance](https://github.com/johannes-fetz/joengine/blob/master/Documentation/performance.md): Making a game fast on the Saturn
 - [Memory](https://github.com/johannes-fetz/joengine/blob/master/Documentation/memory.md): Where the RAM goes, the low work RAM for jo_malloc(), the sizes of the engine tables
+- [VDP2 memory](https://github.com/johannes-fetz/joengine/blob/master/Documentation/vdp2_memory.md): The banks of the VRAM used by the engine, the modes of the color RAM
+- [3D axes and units](https://github.com/johannes-fetz/joengine/blob/master/Documentation/coordinates_3d.md): Y down, Z into the screen, the units, the angles
 - [3D model format](https://github.com/johannes-fetz/joengine/blob/master/Documentation/model_format.md): The `.JOM` format and its converter
 - [Level format](https://github.com/johannes-fetz/joengine/blob/master/Documentation/level_format.md): The `.JOL` format
 - [Water](https://github.com/johannes-fetz/joengine/blob/master/Documentation/water.md): The water surfaces of the engine
