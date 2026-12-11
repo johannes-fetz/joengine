@@ -42,6 +42,11 @@ extern "C" {
 #ifdef JO_COMPILE_WITH_FS_SUPPORT
 
 /*
+** The names of the files and of the directories of the CD: 12 characters at most ("LEVEL1.BIN", the dot included), the
+** case ignored ("level1.bin" finds LEVEL1.BIN). A longer name in cd/ is never found: the build warns about it
+*/
+
+/*
 ** MACROS
 */
 /** @brief Specify the root directory (on the CD) for jo_fs_read_file(), jo_map_load_from_file(), etc. */

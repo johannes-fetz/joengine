@@ -521,7 +521,8 @@ IPOBJ    = $(TARGET:.elf=.ip.o)
 IPFLAGS  = -DJO_IP_TITLE="\"$(JO_GAME_TITLE)\"" -DJO_IP_VERSION="\"$(JO_GAME_VERSION)\"" \
 	-DJO_IP_RELEASE_DATE="\"$(JO_GAME_RELEASE_DATE)\"" -DJO_IP_MAKER_ID="\"$(JO_GAME_MAKER_ID)\"" \
 	-DJO_IP_PRODUCT_NUMBER="\"$(JO_GAME_PRODUCT_NUMBER)\"" -DJO_IP_PERIPHERALS="\"$(JO_GAME_PERIPHERALS)\""
-LDFILE   = $(CMNDIR)/jo.linker
+# (a game can give its own linker script: LDFILE = my.linker in its makefile, before the include of this one)
+LDFILE   ?= $(CMNDIR)/jo.linker
 
 MKISOFS_FLAGS=-quiet -sysid "SEGA SATURN" -volid "SaturnApp" -volset "SaturnApp" \
 	-publisher "SEGA ENTERPRISES, LTD." -preparer "SEGA ENTERPRISES, LTD." -appid "SaturnApp" \
@@ -580,7 +581,18 @@ $(IPFILE): $(IPSRC) $(IPTEMPLATE) $(MAKEFILE)
 	$(CC) -m2 -c $(IPFLAGS) -Wa,-I$(CMNDIR) $(IPSRC) -o $(IPOBJ)
 	$(CONV) -O binary $(IPOBJ) $(IPFILE)
 
+# The names of the CD longer than 12 characters (see jo/fs.h): written on the disc, but never found by the engine. Only
+# functions of make, the same on every system: a name spelled one character a word, its 13th word means too long
+JO_FS_NAME_TOO_LONG_WORD = 13
+JO_FS_NAME_CHARACTERS = A B C D E F G H I J K L M N O P Q R S T U V W X Y Z a b c d e f g h i j k l m n o p q r s t u v w x y z \
+	0 1 2 3 4 5 6 7 8 9 . _ -
+jo_fs_spell = $(if $2,$(call jo_fs_spell,$(subst $(firstword $2),$(firstword $2) ,$1),$(wordlist 2,$(words $2),$2)),$1)
+jo_fs_tree = $(foreach f,$(wildcard $1/*),$(call jo_fs_tree,$f) $f)
+JO_FS_LONG_NAMES = $(strip $(foreach f,$(call jo_fs_tree,$(ASSETS_DIR)),\
+	$(if $(word $(JO_FS_NAME_TOO_LONG_WORD),$(call jo_fs_spell,$(notdir $f),$(JO_FS_NAME_CHARACTERS))),$(notdir $f))))
+
 $(TARGET2): $(TARGET1) $(IPFILE)
+	$(if $(JO_FS_LONG_NAMES),$(warning More than 12 characters, never found by jo_fs_read_file(): $(JO_FS_LONG_NAMES)))
 	$(CONV) -O binary $(TARGET) cd/0.bin
 	$(MKISOFS) $(MKISOFS_SORT) $(MKISOFS_FLAGS)
 

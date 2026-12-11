@@ -95,15 +95,31 @@
 # define JO_CD_HIRQ_CMOK                    (0x0001)
 # define JO_CD_HIRQ_DRDY                    (0x0002)
 # define JO_CD_HIRQ_ESEL                    (0x0040)
+# define JO_CD_HIRQ_EHST                    (0x0080)
 
 /** @brief Rejected command status */
 # define JO_CD_STATUS_REJECT                (0xff)
+/** @brief A command received but not done (CR1 high byte): it cannot run in the current state (a drive command while
+ *  the drive is busy, more sectors asked than the partition holds); its end flag never comes. Frequent with the optical
+ *  drive emulators (Satiator, Fenrir, Rhea...): the processor of the CD block talks with the emulated drive at each
+ *  sector and answers later */
+# define JO_CD_STATUS_WAIT                  (0x80)
+/** @brief A command answered WAIT is sent again this many times, JO_CD_WAIT_SPIN loops apart (about 5 ms in all) */
+# define JO_CD_WAIT_RETRIES                 (16)
+# define JO_CD_WAIT_SPIN                    (2000)
+/** @brief The commands that must be done (the selector, the play) are sent again while WAIT, this many VBLANKs at most */
+# define JO_CD_WAIT_PATIENCE                (30)
+/** @brief jo_cd_command(): still WAIT after JO_CD_WAIT_RETRIES (nothing done, try later) */
+# define JO_CD_WAITING                      (-2)
 /** @brief Drive status (CR1 high byte, bits 0-3) */
 # define JO_CD_STATUS_MASK                  (0x0f)
 /** @brief Get the drive status from the CR1 register value */
 # define JO_CD_STATUS(CR1)                  (((CR1) >> 8) & JO_CD_STATUS_MASK)
 /** @brief Get the current frame address from the CR3 and CR4 register values (Get status command) */
 # define JO_CD_STATUS_FAD(CR3, CR4)         ((((CR3) & 0xff) << 16) | (CR4))
+/** @brief Drive status: paused, in standby (the drive does not read) */
+# define JO_CD_STATUS_PAUSE                 (0x01)
+# define JO_CD_STATUS_STANDBY               (0x02)
 /** @brief Play mode: keep the current play mode */
 # define JO_CD_PLAY_MODE_NO_CHANGE          (0x7f)
 
@@ -245,6 +261,15 @@ static unsigned int             __jo_fs_dir_size = 0;
 static jo_fs_handle             __jo_fs_handles[JO_OPEN_MAX];
 /** @brief The current read of the drive belongs to the stream (__jo_fs_stream_read()) */
 static bool                     __jo_cd_stream_owner = false;
+/** @brief A read without a sector: after JO_CD_LOST_CHECK VBLANKs, started again if the drive does not read (paused or in
+ *  standby: its play was lost, as on some optical drive emulators, where the music got no sector and the reads of files
+ *  waited for it at each frame), after JO_CD_LOST_RETRY VBLANKs in any case (see jo_cd_read_lost()) */
+# define JO_CD_LOST_CHECK               (8)
+# define JO_CD_LOST_RETRY               (90)
+/** @brief The times the read of a file is started again before it fails (see jo_cd_read_sectors()) */
+# define JO_CD_READ_RESTARTS            (4)
+/** @brief The VBLANK of the start of the read of the stream or of its last sector taken */
+static unsigned int             __jo_cd_stream_vblank = 0;
 /** @brief Called by the reads of files while they wait for the drive (the music keeps its buffer filled) */
 void                            (*__jo_fs_stream_service)(void) = JO_NULL;
 static bool                     __jo_fs_stream_service_running = false;
@@ -258,29 +283,38 @@ extern void                     (*__jo_core_music_update)(void);
  *  @param cr4 Command register 4
  *  @param wait_flags HIRQ flags to wait for after the command (0: no wait)
  *  @param response Response registers (output, JO_NULL if not needed)
- *  @return 0 if succeed, -1 if timeout or rejected
+ *  @return 0 if succeed, -1 if timeout or rejected, JO_CD_WAITING if the CD block could not do it now
+ *  @remarks A command answered WAIT is sent again (JO_CD_WAIT_RETRIES); its flags are not waited for (they never come:
+ *  the reads waited a second for each one on the optical drive emulators)
  */
 static int                      jo_cd_command(const unsigned short cr1, const unsigned short cr2, const unsigned short cr3, const unsigned short cr4,
                                               const unsigned short wait_flags, jo_cd_response *response)
 {
     register unsigned int       timeout;
+    unsigned int                status;
+    int                         tries;
 
-    for (JO_ZERO(timeout); !(JO_CD_HIRQ & JO_CD_HIRQ_CMOK); ++timeout)
-        if (timeout > JO_CD_TIMEOUT)
-            return (-1);
-    JO_CD_HIRQ = ~(JO_CD_HIRQ_CMOK | wait_flags);
-    JO_CD_CR1 = cr1;
-    JO_CD_CR2 = cr2;
-    JO_CD_CR3 = cr3;
-    JO_CD_CR4 = cr4;
-    for (JO_ZERO(timeout); !(JO_CD_HIRQ & JO_CD_HIRQ_CMOK); ++timeout)
-        if (timeout > JO_CD_TIMEOUT)
-            return (-1);
-    if (wait_flags)
+    for (JO_ZERO(tries);; ++tries)
     {
-        for (JO_ZERO(timeout); (JO_CD_HIRQ & wait_flags) != wait_flags; ++timeout)
+        for (JO_ZERO(timeout); !(JO_CD_HIRQ & JO_CD_HIRQ_CMOK); ++timeout)
             if (timeout > JO_CD_TIMEOUT)
                 return (-1);
+        JO_CD_HIRQ = ~(JO_CD_HIRQ_CMOK | wait_flags);
+        JO_CD_CR1 = cr1;
+        JO_CD_CR2 = cr2;
+        JO_CD_CR3 = cr3;
+        JO_CD_CR4 = cr4;
+        for (JO_ZERO(timeout); !(JO_CD_HIRQ & JO_CD_HIRQ_CMOK); ++timeout)
+            if (timeout > JO_CD_TIMEOUT)
+                return (-1);
+        status = JO_CD_CR1 >> 8;
+        if (status == JO_CD_STATUS_REJECT)
+            return (-1);
+        if (!(status & JO_CD_STATUS_WAIT))
+            break;
+        if (tries >= JO_CD_WAIT_RETRIES)
+            return (JO_CD_WAITING);
+        jo_spin_wait(JO_CD_WAIT_SPIN);
     }
     if (response != JO_NULL)
     {
@@ -289,9 +323,29 @@ static int                      jo_cd_command(const unsigned short cr1, const un
         response->cr[2] = JO_CD_CR3;
         response->cr[3] = JO_CD_CR4;
     }
-    if ((JO_CD_CR1 >> 8) == JO_CD_STATUS_REJECT)
-        return (-1);
+    if (wait_flags)
+    {
+        for (JO_ZERO(timeout); (JO_CD_HIRQ & wait_flags) != wait_flags; ++timeout)
+            if (timeout > JO_CD_TIMEOUT)
+                return (-1);
+    }
     return (0);
+}
+
+/** @brief Send a command that must be done (jo_cd_command()), again while the CD block answers WAIT, JO_CD_WAIT_PATIENCE
+ *  VBLANKs at most
+ *  @return 0 if succeed, -1 if timeout or rejected, JO_CD_WAITING if still WAIT
+ */
+static int                      jo_cd_command_done(const unsigned short cr1, const unsigned short cr2, const unsigned short cr3, const unsigned short cr4,
+                                                   const unsigned short wait_flags)
+{
+    const unsigned int          start = jo_core_get_vblank_count();
+    int                         result;
+
+    while ((result = jo_cd_command(cr1, cr2, cr3, cr4, wait_flags, JO_NULL)) == JO_CD_WAITING &&
+           jo_core_get_vblank_count() - start <= JO_CD_WAIT_PATIENCE)
+        ;
+    return (result);
 }
 
 /** @brief End the current data transfer
@@ -302,12 +356,21 @@ static  __jo_force_inline int   jo_cd_end_transfer(void)
     return (jo_cd_command(JO_CD_CR1_VALUE(JO_CD_COMMAND_END_TRANSFER, 0), 0, 0, 0, 0, JO_NULL));
 }
 
+/** @brief End the transfer of sectors taken from the partition, once they are deleted (EHST: the count of the partition
+ *  is right again; asked before, it still held them and the next take asked too many: WAIT)
+ *  @return 0 if succeed, -1 if failed
+ */
+static  __jo_force_inline int   jo_cd_end_take(void)
+{
+    return (jo_cd_command(JO_CD_CR1_VALUE(JO_CD_COMMAND_END_TRANSFER, 0), 0, 0, 0, JO_CD_HIRQ_EHST, JO_NULL));
+}
+
 /** @brief Delete the sectors of the buffer partition
  *  @return 0 if succeed, -1 if failed
  */
 static  __jo_force_inline int   jo_cd_reset_partition(void)
 {
-    return (jo_cd_command(JO_CD_CR1_VALUE(JO_CD_COMMAND_RESET_SELECTOR, 0), 0, JO_CD_PARTITION << 8, 0, JO_CD_HIRQ_ESEL, JO_NULL));
+    return (jo_cd_command_done(JO_CD_CR1_VALUE(JO_CD_COMMAND_RESET_SELECTOR, 0), 0, JO_CD_PARTITION << 8, 0, JO_CD_HIRQ_ESEL));
 }
 
 /** @brief Get the number of sectors in the buffer partition
@@ -316,9 +379,10 @@ static  __jo_force_inline int   jo_cd_reset_partition(void)
 static int                      jo_cd_sector_count(void)
 {
     jo_cd_response              r;
+    int                         result;
 
-    if (jo_cd_command(JO_CD_CR1_VALUE(JO_CD_COMMAND_GET_SECTOR_NUMBER, 0), 0, JO_CD_PARTITION << 8, 0, 0, &r) < 0)
-        return (-1);
+    if ((result = jo_cd_command(JO_CD_CR1_VALUE(JO_CD_COMMAND_GET_SECTOR_NUMBER, 0), 0, JO_CD_PARTITION << 8, 0, 0, &r)) < 0)
+        return (result == JO_CD_WAITING ? 0 : -1);
     return (r.cr[3]);
 }
 
@@ -385,18 +449,37 @@ static int                      jo_cd_start_read(const unsigned int fad, const u
     if (jo_cd_reset_partition() < 0)
         return (-1);
     // Filter range, all the sectors go to the partition
-    jo_cd_command(JO_CD_CR1_VALUE(JO_CD_COMMAND_SET_FILTER_RANGE, JO_CD_POSITION_HIGH(fad)), JO_CD_POSITION_LOW(fad),
-                  (JO_CD_FILTER << 8) | JO_CD_POSITION_HIGH(count), JO_CD_POSITION_LOW(count), JO_CD_HIRQ_ESEL, JO_NULL);
-    jo_cd_command(JO_CD_CR1_VALUE(JO_CD_COMMAND_SET_FILTER_CONNECTION, JO_CD_FILTER_TRUE_CONNECTION), JO_CD_PARTITION << 8, JO_CD_FILTER << 8, 0, JO_CD_HIRQ_ESEL, JO_NULL);
-    jo_cd_command(JO_CD_CR1_VALUE(JO_CD_COMMAND_SET_DEVICE_CONNECTION, 0), 0, JO_CD_FILTER << 8, 0, JO_CD_HIRQ_ESEL, JO_NULL);
-    // Play from fad, count sectors (the end position is a sector count when the FAD flag is set)
-    if (jo_cd_command(JO_CD_CR1_VALUE(JO_CD_COMMAND_PLAY, JO_CD_POSITION_HIGH(JO_CD_POSITION_FAD(fad))), JO_CD_POSITION_LOW(fad),
-                      JO_CD_POSITION_HIGH(JO_CD_POSITION_FAD(count)), JO_CD_POSITION_LOW(count), 0, JO_NULL) < 0)
+    jo_cd_command_done(JO_CD_CR1_VALUE(JO_CD_COMMAND_SET_FILTER_RANGE, JO_CD_POSITION_HIGH(fad)), JO_CD_POSITION_LOW(fad),
+                       (JO_CD_FILTER << 8) | JO_CD_POSITION_HIGH(count), JO_CD_POSITION_LOW(count), JO_CD_HIRQ_ESEL);
+    jo_cd_command_done(JO_CD_CR1_VALUE(JO_CD_COMMAND_SET_FILTER_CONNECTION, JO_CD_FILTER_TRUE_CONNECTION), JO_CD_PARTITION << 8, JO_CD_FILTER << 8, 0, JO_CD_HIRQ_ESEL);
+    jo_cd_command_done(JO_CD_CR1_VALUE(JO_CD_COMMAND_SET_DEVICE_CONNECTION, 0), 0, JO_CD_FILTER << 8, 0, JO_CD_HIRQ_ESEL);
+    // Play from fad, count sectors (the end position is a sector count when the FAD flag is set); still WAIT: the read is
+    // lost, started again by jo_cd_read_lost()
+    if (jo_cd_command_done(JO_CD_CR1_VALUE(JO_CD_COMMAND_PLAY, JO_CD_POSITION_HIGH(JO_CD_POSITION_FAD(fad))), JO_CD_POSITION_LOW(fad),
+                           JO_CD_POSITION_HIGH(JO_CD_POSITION_FAD(count)), JO_CD_POSITION_LOW(count), 0) == -1)
         return (-1);
     __jo_cd_play_next_fad = fad;
     __jo_cd_play_end_fad = fad + count;
     __jo_cd_stream_owner = false;
     return (0);
+}
+
+/** @brief A read without a sector since the VBLANK given: its play was lost (see JO_CD_LOST_CHECK) */
+static bool                     jo_cd_read_lost(const unsigned int since)
+{
+    jo_cd_response              r;
+    unsigned int                waited;
+    unsigned int                status;
+
+    waited = jo_core_get_vblank_count() - since;
+    if (waited <= JO_CD_LOST_CHECK)
+        return (false);
+    if (waited > JO_CD_LOST_RETRY)
+        return (true);
+    if (jo_cd_command(JO_CD_CR1_VALUE(JO_CD_COMMAND_GET_STATUS, 0), 0, 0, 0, 0, &r) < 0)
+        return (false);
+    status = JO_CD_STATUS(r.cr[0]);
+    return (status == JO_CD_STATUS_PAUSE || status == JO_CD_STATUS_STANDBY);
 }
 
 /** @brief Statistics of the reads of the CD (see jo_fs_get_read_stats()) */
@@ -418,12 +501,14 @@ static int                      jo_cd_get_sectors(const unsigned int n, unsigned
     register unsigned int       w;
     register unsigned int       b;
     unsigned int                value;
+    int                         result;
 
     // Get then delete n sectors from partition 0
-    if (jo_cd_command(JO_CD_CR1_VALUE(JO_CD_COMMAND_GET_THEN_DELETE, 0), 0, JO_CD_PARTITION << 8, n, JO_CD_HIRQ_DRDY, JO_NULL) < 0)
+    if ((result = jo_cd_command(JO_CD_CR1_VALUE(JO_CD_COMMAND_GET_THEN_DELETE, 0), 0, JO_CD_PARTITION << 8, n, JO_CD_HIRQ_DRDY, JO_NULL)) < 0)
     {
-        jo_cd_stop_read();
-        return (-1);
+        if (result != JO_CD_WAITING)
+            jo_cd_stop_read();
+        return (result);
     }
     buf = *out;
     bytes = *out_bytes;
@@ -484,7 +569,7 @@ static int                      jo_cd_get_sectors(const unsigned int n, unsigned
             }
         }
     }
-    jo_cd_end_transfer();
+    jo_cd_end_take();
     *out = buf;
     *out_bytes = bytes;
     __jo_cd_play_next_fad += n;
@@ -505,7 +590,10 @@ static int                      jo_cd_read_sectors(const unsigned int fad, const
 {
     unsigned int                done;
     unsigned int                timeout;
+    unsigned int                progress;
+    unsigned int                restarts;
     int                         available;
+    int                         result;
     unsigned int                n;
     unsigned int                start;
 
@@ -533,6 +621,8 @@ static int                      jo_cd_read_sectors(const unsigned int fad, const
     }
     JO_ZERO(done);
     JO_ZERO(timeout);
+    JO_ZERO(restarts);
+    progress = jo_core_get_vblank_count();
     while (done < count)
     {
         if (__jo_fs_stream_service != JO_NULL && !__jo_fs_stream_service_running)
@@ -540,9 +630,12 @@ static int                      jo_cd_read_sectors(const unsigned int fad, const
             __jo_fs_stream_service_running = true;
             __jo_fs_stream_service();
             __jo_fs_stream_service_running = false;
-            if ((__jo_cd_stream_owner || __jo_cd_play_next_fad != fad + done) &&
-                jo_cd_start_read(fad + done, read_ahead_end - (fad + done)) < 0)
-                return (-1);
+            if (__jo_cd_stream_owner || __jo_cd_play_next_fad != fad + done)
+            {
+                if (jo_cd_start_read(fad + done, read_ahead_end - (fad + done)) < 0)
+                    return (-1);
+                progress = jo_core_get_vblank_count();
+            }
         }
         if ((available = jo_cd_sector_count()) < 0)
             return (-1);
@@ -553,14 +646,31 @@ static int                      jo_cd_read_sectors(const unsigned int fad, const
                 jo_cd_stop_read();
                 return (-1);
             }
+            if (jo_cd_read_lost(progress))
+            {
+                if (++restarts > JO_CD_READ_RESTARTS || jo_cd_start_read(fad + done, read_ahead_end - (fad + done)) < 0)
+                {
+                    jo_cd_stop_read();
+                    return (-1);
+                }
+                progress = jo_core_get_vblank_count();
+                JO_ZERO(timeout);
+            }
             continue;
         }
         JO_ZERO(timeout);
         n = (unsigned int)available;
         if (n > count - done)
             n = count - done;
-        if (jo_cd_get_sectors(n, &buf, &bytes) < 0)
+        if ((result = jo_cd_get_sectors(n, &buf, &bytes)) == JO_CD_WAITING &&
+            jo_core_get_vblank_count() - progress <= JO_CD_LOST_RETRY)
+            continue;
+        if (result < 0)
+        {
+            jo_cd_stop_read();
             return (-1);
+        }
+        progress = jo_core_get_vblank_count();
         done += n;
     }
     if (__jo_cd_play_next_fad >= __jo_cd_play_end_fad)
@@ -572,10 +682,6 @@ static int                      jo_cd_read_sectors(const unsigned int fad, const
     return (0);
 }
 
-/** @brief The VBLANKs without a sector in jo_cd_take_sectors(): the read is started again after (a lost command). A time,
- *  not a count of calls: jo_fs_wait_background_jobs() calls it in a loop, the 300 calls of the count before took less than
- *  the seek of the drive, the read was started again and again and the wait never ended */
-# define JO_CD_TAKE_RETRY               (300)
 /** @brief The VBLANK of the start of the read or of the last sector taken (see jo_cd_take_sectors()) */
 static unsigned int             __jo_cd_take_vblank = 0;
 
@@ -593,6 +699,7 @@ static int                      jo_cd_take_sectors(const unsigned int fad, unsig
                                                    unsigned int read_ahead_end)
 {
     int                         available;
+    int                         result;
     unsigned int                n;
 
     if (jo_cd_init() < 0)
@@ -619,7 +726,9 @@ static int                      jo_cd_take_sectors(const unsigned int fad, unsig
         dropped = __jo_cd_sector_buffer;
         JO_ZERO(__jo_cd_sector_buffer_dir_fad);
         JO_ZERO(none);
-        if (jo_cd_get_sectors(n, &dropped, &none) < 0)
+        if ((result = jo_cd_get_sectors(n, &dropped, &none)) == JO_CD_WAITING)
+            return (0);
+        if (result < 0)
             return (-1);
     }
     if (__jo_cd_stream_owner || fad != __jo_cd_play_next_fad || fad + count > __jo_cd_play_end_fad)
@@ -632,7 +741,9 @@ static int                      jo_cd_take_sectors(const unsigned int fad, unsig
         return (-1);
     if (available == 0)
     {
-        if (jo_core_get_vblank_count() - __jo_cd_take_vblank > JO_CD_TAKE_RETRY)
+        // (the read started again at the next call: a time, not a count of calls, jo_fs_wait_background_jobs() calls it
+        // in a loop)
+        if (jo_cd_read_lost(__jo_cd_take_vblank))
             jo_cd_stop_read();
         return (0);
     }
@@ -640,7 +751,9 @@ static int                      jo_cd_take_sectors(const unsigned int fad, unsig
     n = (unsigned int)available;
     if (n > count)
         n = count;
-    if (jo_cd_get_sectors(n, &buf, &bytes) < 0)
+    if ((result = jo_cd_get_sectors(n, &buf, &bytes)) == JO_CD_WAITING)
+        return (0);
+    if (result < 0)
         return (-1);
     __jo_fs_stat_bytes += n * JO_SECTOR_SIZE;
     if (__jo_cd_play_next_fad >= __jo_cd_play_end_fad)
@@ -821,7 +934,16 @@ static  __jo_force_inline const unsigned char   *jo_fs_record_at(const unsigned 
     return (record);
 }
 
-/** @brief Compare a name of the directory table with a file name
+/** @brief A letter of a file name in upper case (the names of the CD are in upper case)
+ *  @param c Character
+ *  @return The character, in upper case for a letter
+ */
+static  __jo_force_inline char  jo_fs_upper(const char c)
+{
+    return (c >= 'a' && c <= 'z' ? (char)(c - 'a' + 'A') : c);
+}
+
+/** @brief Compare a name of the directory table with a file name, the case ignored ("level.bin" is "LEVEL.BIN")
  *  @param name Name in the table (JO_FS_FILENAME_LENGTH characters: not terminated at this length)
  *  @param filename File name
  *  @return true if they are the same
@@ -834,7 +956,7 @@ static bool                     jo_fs_name_is(const char * const name, const cha
     {
         const char c = name[j];
 
-        if (c != filename[j])
+        if (jo_fs_upper(c) != jo_fs_upper(filename[j]))
             return (false);
         if (c == '\0')
             return (true);
@@ -1046,12 +1168,14 @@ int                             __jo_fs_stream_read(const unsigned int fad, cons
     if (jo_cd_init() < 0 || count == 0 || jo_cd_start_read(fad, count) < 0)
         return (-1);
     __jo_cd_stream_owner = true;
+    __jo_cd_stream_vblank = jo_core_get_vblank_count();
     return (0);
 }
 
 int                             __jo_fs_stream_take(void *buf, const int max_sectors)
 {
     int                         available;
+    int                         result;
     int                         n;
 
     if (!__jo_cd_stream_owner)
@@ -1060,14 +1184,26 @@ int                             __jo_fs_stream_take(void *buf, const int max_sec
         return (-1);
     n = available < max_sectors ? available : max_sectors;
     if (n <= 0)
-        return (0);
-    if (jo_cd_command(JO_CD_CR1_VALUE(JO_CD_COMMAND_GET_THEN_DELETE, 0), 0, JO_CD_PARTITION << 8, (unsigned short)n, JO_CD_HIRQ_DRDY, JO_NULL) < 0)
     {
+        if (available == 0 && __jo_cd_play_end_fad > __jo_cd_play_next_fad && jo_cd_read_lost(__jo_cd_stream_vblank))
+        {
+            if (jo_cd_start_read(__jo_cd_play_next_fad, __jo_cd_play_end_fad - __jo_cd_play_next_fad) < 0)
+                return (-1);
+            __jo_cd_stream_owner = true;
+            __jo_cd_stream_vblank = jo_core_get_vblank_count();
+        }
+        return (0);
+    }
+    __jo_cd_stream_vblank = jo_core_get_vblank_count();
+    if ((result = jo_cd_command(JO_CD_CR1_VALUE(JO_CD_COMMAND_GET_THEN_DELETE, 0), 0, JO_CD_PARTITION << 8, (unsigned short)n, JO_CD_HIRQ_DRDY, JO_NULL)) < 0)
+    {
+        if (result == JO_CD_WAITING)
+            return (0);
         jo_cd_stop_read();
         return (-1);
     }
     __jo_dma_read_port32(&JO_CD_DATA, buf, (unsigned int)n * JO_SECTOR_SIZE);
-    jo_cd_end_transfer();
+    jo_cd_end_take();
     __jo_cd_play_next_fad += (unsigned int)n;
     if (__jo_cd_play_next_fad >= __jo_cd_play_end_fad)
     {
