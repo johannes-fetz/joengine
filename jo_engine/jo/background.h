@@ -227,6 +227,28 @@ static  __jo_force_inline void                            jo_background_3d_plane
     jo_vdp2_set_rbg0_plane_b_8bits_image(img, palette_id, repeat, vertical_flip);
 }
 
+/** @brief Setup plane A with an image of 32768 colors (see jo_vdp2_set_rbg0_plane_a_16bits_image())
+ *  @param img Image of 32768 colors (jo_tga_loader()). (Width AND height must be a multiple of 8)
+ *  @param repeat Repeat the plane infinitely.
+ *  @param vertical_flip Flip image vertically
+ *  @warning Image need to be clockwised rotated (right) because of an optimisation
+ */
+static  __jo_force_inline void                            jo_background_3d_plane_a_16bits_img(const jo_img * const img, const bool repeat, const bool vertical_flip)
+{
+    jo_vdp2_set_rbg0_plane_a_16bits_image(img, repeat, vertical_flip);
+}
+
+/** @brief Setup plane B with an image of 32768 colors (see jo_vdp2_set_rbg0_plane_b_16bits_image())
+ *  @param img Image of 32768 colors (jo_tga_loader()). (Width AND height must be a multiple of 8)
+ *  @param repeat Repeat the plane infinitely.
+ *  @param vertical_flip Flip image vertically
+ *  @warning Image need to be clockwised rotated (right) because of an optimisation
+ */
+static  __jo_force_inline void                            jo_background_3d_plane_b_16bits_img(const jo_img * const img, const bool repeat, const bool vertical_flip)
+{
+    jo_vdp2_set_rbg0_plane_b_16bits_image(img, repeat, vertical_flip);
+}
+
 
 /** @brief Hide the farthest part of the 3D planes (the background color is visible instead)
  *  @param max_zoom_out Biggest reduction of the texture (0: no limit, 16: the plane stops where 16 texels are in 1 pixel)

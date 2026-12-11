@@ -8,7 +8,7 @@ or a screen that stays empty often come from here.
 
 | Bank | Address | Used by the engine for |
 |---|---|---|
-| A0 | 0x25E00000 | the bitmap of NBG1 (`jo_vdp2_set_nbg1_8bits_bitmap()`, the drawing functions of NBG1: 512 x 256 pixels, in 32768 colors it goes on over A1), the bitmap of NBG0, the cells of NBG0 and NBG1 in tiles (`jo_tilemap_show_layer()`), the cells of the rotation screen RBG0, the tables of line scroll |
+| A0 | 0x25E00000 | the bitmap of NBG1 (`jo_vdp2_set_nbg1_8bits_bitmap()`, the drawing functions of NBG1: 512 x 256 pixels, in 32768 colors it goes on over A1), the bitmap of NBG0, the cells of NBG0 and NBG1 in tiles (`jo_tilemap_show_layer()`), the cells of the rotation screen RBG0 (its 2 planes: 128 KB, an image of 512 x 256 pixels in 256 colors or of 256 x 256 in 32768 colors), the tables of line scroll |
 | A1 | 0x25E20000 | the tables of the rotation screen RBG0 (its coefficients, then its parameters), the back color in its last 2 bytes |
 | B0 | 0x25E40000 | the maps of NBG1 and of RBG0, the cells of NBG2 in tiles; and, when RBG0 is not displayed, the blocks that don't fit in B1 or in A0 |
 | B1 | 0x25E60000 | the font (8 KB) and the map (8 KB) of `jo_printf()`, the maps and the cells of NBG0, NBG2 and NBG3, the tables of line colors, the blocks of the game (`JO_VDP2_RAM_USER`) |

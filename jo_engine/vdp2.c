@@ -2886,6 +2886,9 @@ static  __jo_force_inline void  __jo_switch_to_8bits_mode(void)
 #define CELL_SIZE               (CELL_WIDTH * CELL_HEIGHT)
 #define CELL_COUNT_PER_ROW      (64)
 #define MAP_LENGTH              (512 * 8)
+/** @brief Characters (32 bytes) of a cell of 256 colors and of a cell of 32768 colors */
+#define CELL_CHARACTERS_256     (2)
+#define CELL_CHARACTERS_32768   (4)
 
 void                            jo_img_to_vdp2_cells(const jo_img_8bits * const img, const bool vertical_flip, unsigned char *cell)
 {
@@ -2947,15 +2950,60 @@ void                            jo_img_to_vdp2_cells(const jo_img_8bits * const 
 }
 
 
+/** @brief Write an image of 32768 colors in cells of 32768 colors (the layout of jo_img_to_vdp2_cells(): the image turned
+ *  clockwise, 2 pixels by write)
+ *  @param img Image (width and height multiples of 8)
+ *  @param vertical_flip Flip the image vertically
+ *  @param cell The cells (VRAM, aligned on 4 bytes)
+ */
+static void                     jo_img_16bits_to_vdp2_cells(const jo_img * const img, const bool vertical_flip, jo_color *cell)
+{
+    const jo_color              *p;
+    unsigned int                *words;
+    register int                x;
+    register int                y;
+    register int                c;
+    register int                i;
+    int                         width;
+    int                         step;
+
+#ifdef JO_DEBUG
+    if (img == JO_NULL)
+    {
+        jo_core_error("img is null");
+        return ;
+    }
+    if (JO_MOD_POW2(img->width, CELL_WIDTH) != 0 || JO_MOD_POW2(img->height, CELL_HEIGHT) != 0)
+    {
+        jo_core_error("Image width and height must be multiples of 8");
+        return ;
+    }
+#endif
+    width = img->width;
+    step = vertical_flip ? 1 : -1;
+    words = (unsigned int *)cell;
+    for (JO_ZERO(x); x < width; x += CELL_WIDTH)
+        for (JO_ZERO(y); y < img->height; y += CELL_HEIGHT)
+        {
+            p = img->data + y * width + (vertical_flip ? x : width - x - 1);
+            for (JO_ZERO(c); c < CELL_WIDTH; ++c, p += step)
+                for (JO_ZERO(i); i < CELL_HEIGHT; i += 2)
+                    *words++ = ((unsigned int)p[i * width] << 16) | p[(i + 1) * width];
+        }
+}
+
 /** @brief Fill the map of an image (repeated in the 64 x 64 cells of the page)
- *  @param img Image (turned clockwise: its columns are the rows of the screen)
+ *  @param width Width of the image (turned clockwise: its columns are the rows of the screen)
+ *  @param height Height of the image
  *  @param map Map (64 x 64 entries of 1 word)
- *  @param palette_id Palette
+ *  @param palette_id Palette (cells of 16, 256 or 2048 colors)
  *  @param map_offset Character number of the first cell of the image
  *  @param blank_cell Without repeat: the cell after the image (index from the first cell), shown out of the image; -1:
  *  the image is repeated
+ *  @param cell_characters Characters of a cell (CELL_CHARACTERS_256 or CELL_CHARACTERS_32768)
  */
-static void                     __jo_create_map_blank(const jo_img_8bits * const img, unsigned short *map, const unsigned short palette_id, const int map_offset, const int blank_cell)
+static void                     __jo_create_map_blank(const int width, const int height, unsigned short *map, const unsigned short palette_id,
+                                                      const int map_offset, const int blank_cell, const int cell_characters)
 {
     register int                x;
     register int                y;
@@ -2965,8 +3013,8 @@ static void                     __jo_create_map_blank(const jo_img_8bits * const
     unsigned short              paloff;
 
     paloff = JO_MULT_BY_4096(palette_id);
-    y = JO_DIV_BY_8(img->height);
-    x = JO_DIV_BY_8(img->width);
+    y = JO_DIV_BY_8(height);
+    x = JO_DIV_BY_8(width);
     JO_ZERO(y2);
     JO_ZERO(x2);
     for (JO_ZERO(i); i < MAP_LENGTH; ++i)
@@ -2981,9 +3029,9 @@ static void                     __jo_create_map_blank(const jo_img_8bits * const
         if (x2 >= x)
             JO_ZERO(x2);
         if (blank_cell >= 0 && (i / CELL_COUNT_PER_ROW >= x || JO_MOD_POW2(i, CELL_COUNT_PER_ROW) >= y))
-            *map = (JO_MULT_BY_2(blank_cell) | paloff) + map_offset;
+            *map = ((blank_cell * cell_characters) | paloff) + map_offset;
         else
-            *map = (JO_MULT_BY_2(y2 + x2 * y) | paloff) + map_offset;
+            *map = (((y2 + x2 * y) * cell_characters) | paloff) + map_offset;
         ++map;
         ++y2;
         if (y2 >= y)
@@ -2993,7 +3041,7 @@ static void                     __jo_create_map_blank(const jo_img_8bits * const
 
 static  __jo_force_inline void  __jo_create_map(const jo_img_8bits * const img, unsigned short *map, const unsigned short palette_id, const int map_offset)
 {
-    __jo_create_map_blank(img, map, palette_id, map_offset, -1);
+    __jo_create_map_blank(img->width, img->height, map, palette_id, map_offset, -1, CELL_CHARACTERS_256);
 }
 
 
@@ -3006,6 +3054,67 @@ static  __jo_force_inline void  __jo_create_map(const jo_img_8bits * const img, 
 ╚═╝  ╚═╝╚═════╝  ╚═════╝  ╚═════╝
 */
 
+
+/** @brief The colors of the cells of RBG0 (both planes): JO_VDP2_COLOR_256 or JO_VDP2_COLOR_32768 */
+static unsigned char            rbg0_colors = JO_VDP2_COLOR_256;
+
+/** @brief The colors of the cells of RBG0 (one mode for both planes)
+ *  @param colors JO_VDP2_COLOR_256 or JO_VDP2_COLOR_32768
+ *  @param other_plane The cells of the other plane (JO_NULL: none)
+ */
+static void                     jo_vdp2_set_rbg0_colors(const unsigned char colors, const unsigned char * const other_plane)
+{
+#ifdef JO_DEBUG
+    if (other_plane != JO_NULL && colors != rbg0_colors)
+        jo_core_error("The planes A and B of RBG0 must have the same colors (8 or 16 bits)");
+#else
+    JO_UNUSED_ARG(other_plane);
+#endif
+    rbg0_colors = colors;
+    jo_vdp2_set_character_mode(JO_VDP2_SCREEN_RBG0, colors, 0);
+}
+
+/** @brief The map and the cells of the plane A of RBG0 for a new image
+ *  @param repeat The image repeated, else transparent around it
+ *  @param bytes Size of the cells
+ *  @param colors JO_VDP2_COLOR_256 or JO_VDP2_COLOR_32768
+ *  @return false if the VRAM is full
+ */
+static bool                     jo_vdp2_prepare_rbg0_plane_a(const bool repeat, const unsigned int bytes, const unsigned char colors)
+{
+    __jo_vdp2_rotation_island_map = 0;
+    if (rbg0_map_a == JO_NULL)
+        rbg0_map_a = (unsigned short *)jo_vdp2_malloc(JO_VDP2_RAM_MAP_RBG0, JO_VDP2_MAP_SIZE);
+    jo_vdp2_set_rotation_map(0, rbg0_map_a);
+    JO_VDP2_SET_BITS(JO_VDP2_PLSZ, JO_VDP2_OVER_MODE_MASK << JO_VDP2_PLSZ_RA_OVER_SHIFT,
+                     (repeat ? JO_VDP2_OVER_MODE_REPEAT : JO_VDP2_OVER_MODE_TRANSPARENT) << JO_VDP2_PLSZ_RA_OVER_SHIFT);
+    // The previous image is replaced (the image size can change)
+    if (rbg0_cell_a != JO_NULL)
+        jo_vdp2_free(rbg0_cell_a);
+    // (the bitmap of NBG1 is freed first: the cells of the rotation screen go to the bank A0, not after it)
+    __jo_switch_to_8bits_mode();
+    rbg0_cell_a = (unsigned char *)jo_vdp2_malloc(JO_VDP2_RAM_CELL_RBG0, bytes);
+    jo_vdp2_set_rbg0_colors(colors, rbg0_cell_b);
+    return (rbg0_map_a != JO_NULL && rbg0_cell_a != JO_NULL);
+}
+
+/** @brief The map and the cells of the plane B of RBG0 for a new image (see jo_vdp2_prepare_rbg0_plane_a()) */
+static bool                     jo_vdp2_prepare_rbg0_plane_b(const bool repeat, const unsigned int bytes, const unsigned char colors)
+{
+    if (rbg0_map_b == JO_NULL)
+        rbg0_map_b = (unsigned short *)jo_vdp2_malloc(JO_VDP2_RAM_MAP_RBG0, JO_VDP2_MAP_SIZE);
+    jo_vdp2_set_rotation_map(1, rbg0_map_b);
+    rbg0_over_mode_b = repeat ? JO_VDP2_OVER_MODE_REPEAT : JO_VDP2_OVER_MODE_TRANSPARENT;
+    JO_VDP2_SET_BITS(JO_VDP2_PLSZ, JO_VDP2_OVER_MODE_MASK << JO_VDP2_PLSZ_RB_OVER_SHIFT, rbg0_over_mode_b << JO_VDP2_PLSZ_RB_OVER_SHIFT);
+    // The previous image is replaced (the image size can change)
+    if (rbg0_cell_b != JO_NULL)
+        jo_vdp2_free(rbg0_cell_b);
+    // (the bitmap of NBG1 is freed first: the cells of the rotation screen go to the bank A0, not after it)
+    __jo_switch_to_8bits_mode();
+    rbg0_cell_b = (unsigned char *)jo_vdp2_malloc(JO_VDP2_RAM_CELL_RBG0, bytes);
+    jo_vdp2_set_rbg0_colors(colors, rbg0_cell_a);
+    return (rbg0_map_b != JO_NULL && rbg0_cell_b != JO_NULL);
+}
 
 void                            jo_vdp2_replace_rbg0_plane_a_8bits_image(jo_img_8bits *img, bool vertical_flip)
 {
@@ -3025,19 +3134,7 @@ void                            jo_vdp2_set_rbg0_plane_a_8bits_image(jo_img_8bit
     if (__JO_INDEX_IS_WRONG(palette_id, JO_PALETTE_MAX, "palette id"))
         return;
 #endif
-    __jo_vdp2_rotation_island_map = 0;
-    if (rbg0_map_a == JO_NULL)
-        rbg0_map_a = (unsigned short *)jo_vdp2_malloc(JO_VDP2_RAM_MAP_RBG0, JO_VDP2_MAP_SIZE);
-    jo_vdp2_set_rotation_map(0, rbg0_map_a);
-    JO_VDP2_SET_BITS(JO_VDP2_PLSZ, JO_VDP2_OVER_MODE_MASK << JO_VDP2_PLSZ_RA_OVER_SHIFT,
-                     (repeat ? JO_VDP2_OVER_MODE_REPEAT : JO_VDP2_OVER_MODE_TRANSPARENT) << JO_VDP2_PLSZ_RA_OVER_SHIFT);
-    // The previous image is replaced (the image size can change)
-    if (rbg0_cell_a != JO_NULL)
-        jo_vdp2_free(rbg0_cell_a);
-    // (the bitmap of NBG1 is freed first: the cells of the rotation screen go to the bank A0, not after it)
-    __jo_switch_to_8bits_mode();
-    rbg0_cell_a = (unsigned char *)jo_vdp2_malloc(JO_VDP2_RAM_CELL_RBG0, img->width * img->height);
-    if (rbg0_map_a == JO_NULL || rbg0_cell_a == JO_NULL)
+    if (!jo_vdp2_prepare_rbg0_plane_a(repeat, img->width * img->height, JO_VDP2_COLOR_256))
         return ;
     jo_img_to_vdp2_cells(img, vertical_flip, rbg0_cell_a);
 	__jo_create_map(img, rbg0_map_a, palette_id, JO_VDP2_CELL_TO_MAP_OFFSET(rbg0_cell_a));
@@ -3056,7 +3153,8 @@ void                            jo_vdp2_set_rbg0_plane_a_8bits_island(jo_img_8bi
     jo_vdp2_set_rbg0_plane_a_8bits_image(img, palette_id, true, vertical_flip);
     if (rbg0_map_a == JO_NULL || rbg0_cell_a == JO_NULL)
         return;
-    __jo_create_map_blank(img, rbg0_map_a, palette_id, JO_VDP2_CELL_TO_MAP_OFFSET(rbg0_cell_a), 0);
+    __jo_create_map_blank(img->width, img->height, rbg0_map_a, palette_id, JO_VDP2_CELL_TO_MAP_OFFSET(rbg0_cell_a), 0,
+                          CELL_CHARACTERS_256);
     border = (unsigned short)(JO_MULT_BY_4096(palette_id) + JO_VDP2_CELL_TO_MAP_OFFSET(rbg0_cell_a));
     // The 15 other planes: the border cell only (in the same 512 KB as the map of the image, see MPOFR)
     if (rbg0_map_a_border == JO_NULL)
@@ -3080,23 +3178,40 @@ void                            jo_vdp2_set_rbg0_plane_b_8bits_image(jo_img_8bit
     if (__JO_INDEX_IS_WRONG(palette_id, JO_PALETTE_MAX, "palette id"))
         return;
 #endif
-    if (rbg0_map_b == JO_NULL)
-        rbg0_map_b = (unsigned short *)jo_vdp2_malloc(JO_VDP2_RAM_MAP_RBG0, JO_VDP2_MAP_SIZE);
-    jo_vdp2_set_rotation_map(1, rbg0_map_b);
-    rbg0_over_mode_b = repeat ? JO_VDP2_OVER_MODE_REPEAT : JO_VDP2_OVER_MODE_TRANSPARENT;
-    JO_VDP2_SET_BITS(JO_VDP2_PLSZ, JO_VDP2_OVER_MODE_MASK << JO_VDP2_PLSZ_RB_OVER_SHIFT, rbg0_over_mode_b << JO_VDP2_PLSZ_RB_OVER_SHIFT);
-    // The previous image is replaced (the image size can change)
-    if (rbg0_cell_b != JO_NULL)
-        jo_vdp2_free(rbg0_cell_b);
-    // (the bitmap of NBG1 is freed first: the cells of the rotation screen go to the bank A0, not after it)
-    __jo_switch_to_8bits_mode();
-    rbg0_cell_b = (unsigned char *)jo_vdp2_malloc(JO_VDP2_RAM_CELL_RBG0, img->width * img->height);
-    if (rbg0_map_b == JO_NULL || rbg0_cell_b == JO_NULL)
+    if (!jo_vdp2_prepare_rbg0_plane_b(repeat, img->width * img->height, JO_VDP2_COLOR_256))
         return ;
     jo_img_to_vdp2_cells(img, vertical_flip, rbg0_cell_b);
 	__jo_create_map(img, rbg0_map_b, palette_id, JO_VDP2_CELL_TO_MAP_OFFSET(rbg0_cell_b));
     // Plane B is displayed where the coefficient of plane A is transparent
     JO_VDP2_SET(JO_VDP2_RPMD, JO_VDP2_ROTATION_COEFFICIENT);
+}
+
+void                            jo_vdp2_set_rbg0_plane_a_16bits_image(const jo_img * const img, const bool repeat, const bool vertical_flip)
+{
+    if (!jo_vdp2_prepare_rbg0_plane_a(repeat, JO_MULT_BY_2(img->width * img->height), JO_VDP2_COLOR_32768))
+        return ;
+    jo_img_16bits_to_vdp2_cells(img, vertical_flip, (jo_color *)rbg0_cell_a);
+    __jo_create_map_blank(img->width, img->height, rbg0_map_a, 0, JO_VDP2_CELL_TO_MAP_OFFSET(rbg0_cell_a), -1, CELL_CHARACTERS_32768);
+}
+
+void                            jo_vdp2_set_rbg0_plane_b_16bits_image(const jo_img * const img, const bool repeat, const bool vertical_flip)
+{
+    if (!jo_vdp2_prepare_rbg0_plane_b(repeat, JO_MULT_BY_2(img->width * img->height), JO_VDP2_COLOR_32768))
+        return ;
+    jo_img_16bits_to_vdp2_cells(img, vertical_flip, (jo_color *)rbg0_cell_b);
+    __jo_create_map_blank(img->width, img->height, rbg0_map_b, 0, JO_VDP2_CELL_TO_MAP_OFFSET(rbg0_cell_b), -1, CELL_CHARACTERS_32768);
+    // Plane B is displayed where the coefficient of plane A is transparent
+    JO_VDP2_SET(JO_VDP2_RPMD, JO_VDP2_ROTATION_COEFFICIENT);
+}
+
+void                            jo_vdp2_replace_rbg0_plane_a_16bits_image(const jo_img * const img, const bool vertical_flip)
+{
+    jo_img_16bits_to_vdp2_cells(img, vertical_flip, (jo_color *)rbg0_cell_a);
+}
+
+void                            jo_vdp2_replace_rbg0_plane_b_16bits_image(const jo_img * const img, const bool vertical_flip)
+{
+    jo_img_16bits_to_vdp2_cells(img, vertical_flip, (jo_color *)rbg0_cell_b);
 }
 
 void                            jo_vdp2_set_rbg0_far_limit(const int max_zoom_out)
@@ -3137,7 +3252,7 @@ void                            jo_vdp2_enable_rbg0(void)
 
     jo_vdp2_make_coefficient_table(rbg0_ktable);
     jo_vdp2_set_coefficient_table(rbg0_ktable);
-    jo_vdp2_set_character_mode(JO_VDP2_SCREEN_RBG0, JO_VDP2_COLOR_256, 0);
+    jo_vdp2_set_character_mode(JO_VDP2_SCREEN_RBG0, rbg0_colors, 0);
     // Rotation parameter A only: where plane A is transparent (above the horizon), the screens below are visible.
     // The plane B is used when an image is set (jo_vdp2_set_rbg0_plane_b_8bits_image(), before or after this call)
     JO_VDP2_SET(JO_VDP2_RPMD, rbg0_cell_b != JO_NULL ? JO_VDP2_ROTATION_COEFFICIENT : JO_VDP2_ROTATION_PARAMETER_A);
@@ -3859,8 +3974,8 @@ void			                jo_vdp2_set_nbg1_8bits_image_repeat(jo_img_8bits *img, in
     jo_vdp2_set_cell(JO_VDP2_SCREEN_NBG1, nbg1_cell, JO_VDP2_PATTERN_1WORD | JO_VDP2_PATTERN_12BIT);
     jo_img_to_vdp2_cells(img, vertical_flip, nbg1_cell);
     // (without repeat: an empty cell of the image out of the image)
-    __jo_create_map_blank(img, nbg1_map, palette_id, JO_VDP2_CELL_TO_MAP_OFFSET(nbg1_cell),
-                          repeat ? -1 : jo_vdp2_find_empty_cell(nbg1_cell, (int)(size / CELL_SIZE)));
+    __jo_create_map_blank(img->width, img->height, nbg1_map, palette_id, JO_VDP2_CELL_TO_MAP_OFFSET(nbg1_cell),
+                          repeat ? -1 : jo_vdp2_find_empty_cell(nbg1_cell, (int)(size / CELL_SIZE)), CELL_CHARACTERS_256);
     JO_ADD_FLAG(screen_flags, JO_NBG1_SCREEN);
     jo_vdp2_set_displayed_screens(screen_flags);
 }

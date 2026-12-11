@@ -581,6 +581,39 @@ void                            jo_vdp2_replace_rbg0_plane_a_8bits_image(jo_img_
  */
 void                            jo_vdp2_replace_rbg0_plane_b_8bits_image(jo_img_8bits *img, bool vertical_flip);
 
+/** @brief Setup plane A with an image of 32768 colors (a ground or a sky without palette: photos, gradients)
+ *  @param img Image of 32768 colors (width and height multiples of 8; the pixels of the color 0 are transparent)
+ *  @param repeat Repeat the plane infinitely
+ *  @param vertical_flip Flip image vertically
+ *  @remarks Twice the VRAM of an image of 256 colors: the images of the 2 planes share the bank A0 (128 KB), an image
+ *  of 256 x 256 pixels takes it all. The planes A and B are both of 256 colors or both of 32768 colors
+ *  @remarks Draw it with jo_vdp2_draw_rbg0_plane_a(), like the images of 256 colors
+ *  @warning Image need to be clockwised rotated (right) because of an optimisation
+ */
+void                            jo_vdp2_set_rbg0_plane_a_16bits_image(const jo_img * const img, const bool repeat, const bool vertical_flip);
+
+/** @brief Setup plane B with an image of 32768 colors (see jo_vdp2_set_rbg0_plane_a_16bits_image())
+ *  @param img Image of 32768 colors (width and height multiples of 8; the pixels of the color 0 are transparent)
+ *  @param repeat Repeat the plane infinitely
+ *  @param vertical_flip Flip image vertically
+ *  @warning Image need to be clockwised rotated (right) because of an optimisation
+ */
+void                            jo_vdp2_set_rbg0_plane_b_16bits_image(const jo_img * const img, const bool repeat, const bool vertical_flip);
+
+/** @brief Replace the image of 32768 colors of plane A (the same size: an animated texture)
+ *  @param img Image of 32768 colors
+ *  @param vertical_flip Flip image vertically
+ *  @warning jo_vdp2_set_rbg0_plane_a_16bits_image() MUST be called before, with an image of the same size
+ */
+void                            jo_vdp2_replace_rbg0_plane_a_16bits_image(const jo_img * const img, const bool vertical_flip);
+
+/** @brief Replace the image of 32768 colors of plane B (see jo_vdp2_replace_rbg0_plane_a_16bits_image())
+ *  @param img Image of 32768 colors
+ *  @param vertical_flip Flip image vertically
+ *  @warning jo_vdp2_set_rbg0_plane_b_16bits_image() MUST be called before, with an image of the same size
+ */
+void                            jo_vdp2_replace_rbg0_plane_b_16bits_image(const jo_img * const img, const bool vertical_flip);
+
 
 /** @brief Draw plane A
   * @param use_scroll_format_matrix Convert current matrix to scroll format matrix
