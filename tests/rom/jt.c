@@ -17,6 +17,7 @@
 #define JT_PAGE_BYTES           (JT_FRAME_BYTES - JT_HEADER_BYTES - 2)
 #define JT_REPORT_SIZE          (12 * 1024)
 #define JT_FRAMES_PER_PAGE      (3)
+#define JT_INTERLACED_FRAMES_PER_PAGE (2 * JT_FRAMES_PER_PAGE)
 #define JT_MARKER_FRAMES        (3)
 
 /* (in the low work RAM, see JT_LOW_RAM_REPORT) */
@@ -286,6 +287,7 @@ static bool                     jt_report_step(const int frame)
 {
     int                         pages;
     int                         page;
+    int                         frames_per_page;
 
     if (frame == 0)
     {
@@ -299,8 +301,10 @@ static bool                     jt_report_step(const int frame)
         jt_print_summary();
     }
     pages = (jt_report_length + JT_PAGE_BYTES - 1) / JT_PAGE_BYTES;
+    // An interlaced image shows 2 fields: a page drawn during one of them is torn in the captured image
+    frames_per_page = __jo_screen.interlace ? JT_INTERLACED_FRAMES_PER_PAGE : JT_FRAMES_PER_PAGE;
     // Twice each page
-    if (frame >= 2 * pages * JT_FRAMES_PER_PAGE)
+    if (frame >= 2 * pages * frames_per_page)
     {
         jt_report_length = 0;
         jt_report_overflow = false;
@@ -309,9 +313,9 @@ static bool                     jt_report_step(const int frame)
         ++jt_stage;
         return (true);
     }
-    if (frame % JT_FRAMES_PER_PAGE == 0)
+    if (frame % frames_per_page == 0)
     {
-        page = (frame / JT_FRAMES_PER_PAGE) % pages;
+        page = (frame / frames_per_page) % pages;
         jt_draw_frame('R', page, pages, jt_report + page * JT_PAGE_BYTES,
                       JO_MIN(JT_PAGE_BYTES, jt_report_length - page * JT_PAGE_BYTES));
     }
@@ -331,6 +335,11 @@ static void                     jt_marker(const char * const name)
     payload[1 + len] = JT_CAPTURE_FRAME;
     jt_draw_frame('K', 0, 1, payload, len + 2);
 }
+
+/** @brief The marker of a scene: the VBLANK after its drawing (the drawing of a barcode takes more than a frame: the frames
+ *  of the marker counted from there), the frame of the step where the scene starts (-1: the marker shown) */
+static unsigned int             jt_marker_vblank;
+static int                      jt_scene_first_frame;
 
 static void                     jt_tick(void)
 {
@@ -362,18 +371,19 @@ static void                     jt_tick(void)
         done = jt_report_step(frame);
         break;
     case JT_STEP_SCENE:
-        if (frame < JT_MARKER_FRAMES)
+        if (frame == 0)
         {
-            if (frame == 0)
-            {
-                jt_marker(step->name);
-                jt_clear_text();
-                jo_printf(1, 14, "SCENE %s  ", step->name);
-            }
-            break;
+            jt_marker(step->name);
+            jt_clear_text();
+            jo_printf(1, 14, "SCENE %s  ", step->name);
+            jt_marker_vblank = jo_core_get_vblank_count();
+            jt_scene_first_frame = -1;
         }
-        if (frame == JT_MARKER_FRAMES)
+        if (jt_scene_first_frame < 0)
         {
+            if (frame < JT_MARKER_FRAMES || jo_core_get_vblank_count() - jt_marker_vblank < JT_MARKER_FRAMES)
+                break;
+            jt_scene_first_frame = frame;
             jo_clear_background(JO_COLOR_Black);
             jt_clear_text();
             if (step->setup != JO_NULL)
@@ -381,7 +391,7 @@ static void                     jt_tick(void)
         }
         if (step->draw != JO_NULL)
             step->draw();
-        if (frame >= JT_MARKER_FRAMES + (step->frames > 0 ? step->frames : JT_SCENE_FRAMES))
+        if (frame - jt_scene_first_frame >= (step->frames > 0 ? step->frames : JT_SCENE_FRAMES))
         {
             if (step->cleanup != JO_NULL)
                 step->cleanup();

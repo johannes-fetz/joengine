@@ -211,6 +211,96 @@ static void                     s_shapes_draw(void)
     jo_sprite_disable_gouraud_shading();
 }
 
+static void                     s_lines_draw(void)
+{
+    static const jo_color       rgb[6] = {JO_COLOR_Red, JO_COLOR_Green, JO_COLOR_Blue, JO_COLOR_Yellow, JO_COLOR_Cyan, JO_COLOR_Purple};
+    jo_pos2D                    zigzag[6];
+    jo_pos2D                    box[4];
+    jo_pos2D                    star[5];
+    jo_color                    colors[6];
+    int                         w;
+    int                         h;
+    int                         i;
+
+    w = jo_core_get_screen_width();
+    h = jo_core_get_screen_height();
+    for (i = 0; i < 6; ++i)
+        colors[i] = __jo_screen.hires ? JO_PALETTE_LIGHT_COLOR(t_palette.id, T_SHADES_FIRST, i) : rgb[i];
+    // A fan of lines from the top left corner (every angle of the first quadrant), the 4 directions from the center
+    for (i = 0; i < 8; ++i)
+        jo_sprite_draw_line(4, 4, 4 + (7 - i) * 12, 4 + i * 12, colors[i % 6], 500);
+    jo_sprite_draw_line(w / 2, h / 2, w / 2 + 40, h / 2, colors[0], 500);
+    jo_sprite_draw_line(w / 2, h / 2, w / 2 - 40, h / 2, colors[1], 500);
+    jo_sprite_draw_line(w / 2, h / 2, w / 2, h / 2 - 40, colors[2], 500);
+    jo_sprite_draw_line(w / 2, h / 2, w / 2, h / 2 + 40, colors[3], 500);
+    // An open polyline, a closed one of 4 points (one command), a closed one of 5 points (a star)
+    for (i = 0; i < 6; ++i)
+    {
+        zigzag[i].x = w / 2 + 20 + i * 16;
+        zigzag[i].y = 20 + (i & 1) * 24;
+    }
+    jo_sprite_draw_polyline(zigzag, 6, false, colors[4], 500);
+    box[0].x = 20;
+    box[0].y = h - 60;
+    box[1].x = 80;
+    box[1].y = h - 60;
+    box[2].x = 80;
+    box[2].y = h - 20;
+    box[3].x = 20;
+    box[3].y = h - 20;
+    jo_sprite_draw_polyline(box, 4, true, colors[5], 500);
+    for (i = 0; i < 5; ++i)
+    {
+        star[i].x = w - 60 + jo_fixed2int(jo_fixed_mult(jo_int2fixed(30), jo_sin(i * 144)));
+        star[i].y = h - 50 - jo_fixed2int(jo_fixed_mult(jo_int2fixed(30), jo_cos(i * 144)));
+    }
+    jo_sprite_draw_polyline(star, 5, true, colors[3], 500);
+    // Nearer than the line under it; a line that fades from red to green
+    jo_sprite_draw_rectangle(w / 2 - 60, h - 50, 40, 20, colors[2], 600);
+    jo_sprite_draw_line(w / 2 - 70, h - 40, w / 2 - 10, h - 40, colors[3], 400);
+    if (!__jo_screen.hires)
+    {
+        jo_set_gouraud_shading_colors(JO_COLOR_RGB(255, 0, 0), JO_COLOR_RGB(0, 255, 0), JO_COLOR_RGB(0, 0, 255), JO_COLOR_RGB(128, 128, 128));
+        jo_sprite_enable_gouraud_shading();
+        jo_sprite_draw_line(w / 2 + 10, h - 30, w / 2 + 90, h - 30, JO_COLOR_RGB(128, 128, 128), 500);
+        jo_sprite_disable_gouraud_shading();
+    }
+}
+
+static jo_tilemap               s_map_16;
+static jo_tilemap_layer         s_map_16_view;
+
+static void                     s_tiles_16_setup(void)
+{
+    unsigned char               *data;
+    unsigned int                size;
+
+    s_map_16_view.map = JO_NULL;
+    s_map_16.data = JO_NULL;
+    // (the tile maps: screens of 320 and 352 pixels)
+    if (__jo_screen.hires)
+        return;
+    // (the palettes of the checks done, after the one of the scenes: the color RAM full)
+    jo_palette_free_from(t_palette.id + 1);
+    size = t_map_16_colors(&data);
+    if (!jo_tilemap_load_from_memory(data, size, &s_map_16))
+        return;
+    jo_tilemap_show_layer(&s_map_16, 0, JO_NBG3_SCREEN, false, &s_map_16_view);
+    // (the bitmap of NBG1 in front of NBG3: hidden)
+    jo_set_displayed_screens(jo_get_displayed_screens() & ~JO_NBG1_SCREEN);
+}
+
+static void                     s_tiles_16_cleanup(void)
+{
+    jo_tilemap_hide_layer(&s_map_16_view);
+    if (s_map_16.data != JO_NULL)
+    {
+        jo_palette_free_from(s_map_16.palette.id);
+        jo_tilemap_free(&s_map_16);
+    }
+    jo_set_displayed_screens(jo_get_displayed_screens() | JO_NBG1_SCREEN);
+}
+
 static void                     s_cube_draw(void)
 {
     jo_3d_camera_look_at(&t_camera);
@@ -425,6 +515,8 @@ const jt_step                   t_scene_steps[] =
     {JT_STEP_SCENE, "color_filter", s_filter_setup, s_sprites_draw, JO_NULL, s_filter_cleanup, 0},
     {JT_STEP_SCENE, "sprite_blend", s_blend_setup, s_sprites_draw, JO_NULL, s_blend_cleanup, 0},
     {JT_STEP_SCENE, "shapes", JO_NULL, s_shapes_draw, JO_NULL, JO_NULL, 0},
+    {JT_STEP_SCENE, "lines", JO_NULL, s_lines_draw, JO_NULL, JO_NULL, 0},
+    {JT_STEP_SCENE, "tiles_16", s_tiles_16_setup, JO_NULL, JO_NULL, s_tiles_16_cleanup, 0},
     {JT_STEP_SCENE, "printf_colors", JO_NULL, s_text_draw, JO_NULL, s_text_cleanup, 0},
     {JT_STEP_SCENE, "hires", s_hires_setup, s_hires_draw, JO_NULL, s_hires_cleanup, 0},
 };

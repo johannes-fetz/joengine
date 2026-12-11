@@ -20,6 +20,13 @@ void    t_vdp2_frames_cleanup(void);
 /** @brief More math and lists, the vertex animations of the models (t_more.c) */
 void    t_more(void);
 
+/** @brief A tile map (.JTM) of 16 colors in memory: 40 x 28 tiles of 8 x 8 pixels, 4 tiles in 4 palettes, the first row
+ *  empty (t_more.c)
+ *  @param data The file
+ *  @return Its size
+ */
+unsigned int    t_map_16_colors(unsigned char ** const data);
+
 /** @brief The bugs found by the review of the engine (t_bugs.c) */
 void    t_bugs(void);
 

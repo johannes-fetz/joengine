@@ -574,53 +574,53 @@
    "text": 35740
   },
   "test rom [320x224]": {
-   "bin": 416232,
-   "bss": 430200,
-   "data": 1608,
-   "rodata": 75776,
-   "text": 338644
+   "bin": 417684,
+   "bss": 436592,
+   "data": 1620,
+   "rodata": 75606,
+   "text": 340228
   },
   "test rom [704x480]": {
-   "bin": 416200,
-   "bss": 430200,
-   "data": 1608,
-   "rodata": 75776,
-   "text": 338616
+   "bin": 417684,
+   "bss": 436592,
+   "data": 1620,
+   "rodata": 75606,
+   "text": 340232
   },
   "test rom [all_modules]": {
-   "bin": 428564,
-   "bss": 430744,
-   "data": 1620,
-   "rodata": 80160,
-   "text": 315968
+   "bin": 427320,
+   "bss": 437120,
+   "data": 1632,
+   "rodata": 79862,
+   "text": 323872
   },
   "test rom [all_modules_release]": {
-   "bin": 368436,
-   "bss": 430376,
-   "data": 1616,
-   "rodata": 73696,
-   "text": 272840
+   "bin": 413420,
+   "bss": 436732,
+   "data": 1628,
+   "rodata": 73156,
+   "text": 315700
   },
   "test rom [fuzz]": {
-   "bin": 416232,
-   "bss": 430200,
-   "data": 1608,
-   "rodata": 75776,
-   "text": 338644
+   "bin": 417684,
+   "bss": 436592,
+   "data": 1620,
+   "rodata": 75606,
+   "text": 340228
   },
   "test rom [fuzz_release]": {
-   "bin": 357684,
-   "bss": 429832,
-   "data": 1604,
-   "rodata": 69392,
-   "text": 286496
+   "bin": 405728,
+   "bss": 436204,
+   "data": 1616,
+   "rodata": 68972,
+   "text": 334928
   },
   "test rom [release]": {
-   "bin": 357684,
-   "bss": 429832,
-   "data": 1604,
-   "rodata": 69392,
-   "text": 286496
+   "bin": 405728,
+   "bss": 436204,
+   "data": 1616,
+   "rodata": 68972,
+   "text": 334928
   }
  }
 }
