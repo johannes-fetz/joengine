@@ -47,32 +47,134 @@ function called every frame and jo_core_run() starts the main loop (it never ret
 The project makefile
 --------------------
 
-Every module can be enabled or disabled in the `makefile` of your project to save memory (the engine starts the
-modules on and calls some of them in its loop). The other parts are always compiled, the link time optimization keeps
-only what the game calls: the levels (with the file system), the backup memory, the serial link, the Video CD card, the
-software renderer and the voxels, the pseudo mode 7, the sprites, the maps, the physics...
+The `makefile` of a game sets its options, then includes `Compiler/COMMON/jo_engine_makefile` (the options must come
+before the include). A changed option rebuilds the engine by itself. For example:
 
-| Option | Description |
-|--------|-------------|
-| `JO_COMPILE_WITH_3D_MODULE` | 3D meshes, matrices, camera, models, lights and glows (\ref 3d.h, \ref model.h, \ref light.h, \ref glow.h) |
-| `JO_COMPILE_WITH_3D_FOG_MODULE` | Fog of the 3D polygons: jo_3d_set_fog() (needs the 3D module) |
-| `JO_COMPILE_WITH_AUDIO_MODULE` | PCM sounds and CD audio tracks (\ref audio.h) |
-| `JO_COMPILE_WITH_AUDIO_DRIVER_MODULE` | The 68000 runs a sound driver: glides, tones (needs the audio module) |
-| `JO_COMPILE_WITH_AUDIO_DSP_MODULE` | The DSP of the SCSP adds a reverberation (needs the audio module) |
-| `JO_COMPILE_WITH_TGA_MODULE` | TGA image loader (\ref tga.h) |
-| `JO_COMPILE_WITH_VIDEO_MODULE` | Sega FILM (CPK) video player (\ref video.h) |
-| `JO_COMPILE_WITH_EFFECTS_MODULE` | Special effects: particles, flash, fade, shake (\ref effects.h) |
-| `JO_COMPILE_WITH_PROFILER_MODULE` | Time spent by the CPUs and the VDP1 in each frame (\ref profile.h) |
-| `JO_COMPILE_WITH_DUAL_CPU_MODULE` | Run code on the slave SH-2 |
-| `JO_DEBUG` | Debug mode: error checks, error screen (press START to continue) and memory usage tools |
-| `JO_NTSC` | 1: NTSC (60 Hz), 0: PAL (50 Hz) |
-| `JO_480i` | 480 lines interlaced high resolution |
-| `JO_FRAMERATE` | The game runs every n VBLANK (1: 60 FPS, 2: 30 FPS). `JO_FRAMERATE_DYNAMIC = 1`: as soon as a frame is done |
-| `JO_GAME_TITLE`, `JO_GAME_VERSION`, `JO_GAME_RELEASE_DATE`, `JO_GAME_MAKER_ID`, `JO_GAME_PRODUCT_NUMBER`, `JO_GAME_PERIPHERALS` | Game information written in the IP.BIN (the boot header of the CD) |
-| `JO_GLOBAL_MEMORY_SIZE_FOR_MALLOC` | Memory size used by jo_malloc() in the high work RAM |
-| `JO_MAX_SPRITE`, `JO_VDP1_MAX_COMMANDS` | Maximum sprites (textures) and VDP1 commands per frame: smaller to save RAM |
+~~~{.mk}
+JO_COMPILE_WITH_VIDEO_MODULE = 0
+JO_COMPILE_WITH_TGA_MODULE = 1
+JO_COMPILE_WITH_AUDIO_MODULE = 1
+JO_COMPILE_WITH_3D_MODULE = 0
+JO_DEBUG = 1
+JO_GAME_TITLE = MY GAME
+SRCS = main.c
+JO_ENGINE_SRC_DIR = ../../jo_engine
+COMPILER_DIR = ../../Compiler
+include $(COMPILER_DIR)/COMMON/jo_engine_makefile
+~~~
 
-`JO_DEBUG` should be disabled in the final version of your game: the checks are removed and the game is faster.
+The parts of the engine without an option (the sprites, the maps, the sprite animations, the physics, the palettes,
+the math, the lists, the input, the backup memory, the serial link, the Video CD card, the software renderer, the voxels,
+the pseudo mode 7, the levels) are always compiled: the link time optimization keeps only the functions the game calls,
+a part that is not used costs no byte.
+
+### The sources
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `SRCS` | | The source files of the game (`main.c other.c`); `.cpp` files are compiled in C++ (no exceptions, no RTTI) |
+| `JO_ENGINE_SRC_DIR` | `../../jo_engine` | The folder of the engine |
+| `COMPILER_DIR` | `../../Compiler` | The folder of the compilers |
+| `_CCFLAGS`, `_CXXFLAGS` | | Options of the compiler for the C files, for the C++ files of the game |
+| `LDFILE` | `jo.linker` | A linker script of the game instead of `Compiler/COMMON/jo.linker` |
+| `JO_LINK_WARNINGS` | 1 | 0: no warning of the link for the functions that use the float emulation of libgcc |
+
+### The modules
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `JO_MINIMAL` | 0 | 1: the smallest engine (the core, the VDP1 and VDP2 basics, the sprites, the input, jo_malloc()): every module off, the 5 modules on by default too; each module can still be turned on |
+| `JO_COMPILE_WITH_FS_MODULE` | 1 | The files of the CD (\ref fs.h); on with the TGA, audio and video modules in `JO_MINIMAL` |
+| `JO_COMPILE_WITH_PRINTF_MODULE` | 1 | jo_printf() and the text of the error screen |
+| `JO_COMPILE_WITH_DUAL_CPU_MODULE` | 1 | The slave SH-2: jo_core_exec_on_slave(), the 3D drawn by both CPUs |
+| `JO_COMPILE_WITH_SPRITE_HASHTABLE` | 1 | jo_sprite_name2id(): a sprite found by the name of its file |
+| `JO_COMPILE_WITH_RAM_CARD_MODULE` | 0 | The RAM cartridge (1 or 4 MB) given to jo_malloc() when it is in the console |
+| `JO_COMPILE_WITH_TGA_MODULE` | 0 | TGA images (\ref tga.h) |
+| `JO_COMPILE_WITH_AUDIO_MODULE` | 0 | PCM sounds, streamed music, CD audio tracks (\ref audio.h) |
+| `JO_COMPILE_WITH_AUDIO_DRIVER_MODULE` | 0 | The 68000 runs a sound driver: glides, tones, IMA ADPCM (needs the audio module) |
+| `JO_COMPILE_WITH_AUDIO_TRACKER_MODULE` | 0 | MOD and XM songs converted by `jo_tracker.py`: jo_audio_play_song() (turns the sound driver on) |
+| `JO_COMPILE_WITH_AUDIO_DSP_MODULE` | 0 | The DSP of the SCSP adds a reverberation: jo_audio_set_reverb() (the last 16 KB of the sound RAM) |
+| `JO_COMPILE_WITH_VIDEO_MODULE` | 0 | Sega FILM (CPK) videos (\ref video.h) |
+| `JO_COMPILE_WITH_3D_MODULE` | 0 | 3D meshes, matrices, camera, models, lights, glows, water, transparency, bump mapping (\ref 3d.h, \ref model.h) |
+| `JO_COMPILE_WITH_3D_FOG_MODULE` | 0 | The fog of the 3D polygons: jo_3d_set_fog() (needs the 3D module) |
+| `JO_COMPILE_WITH_3D_CEL_SHADING_MODULE` | 0 | The light in bands and the outlines of the objects: jo_3d_set_light_bands(), jo_3d_draw_outline() (needs the 3D module) |
+| `JO_COMPILE_WITH_3D_SMOOTH_LIGHT_MODULE` | 0 | The light at the vertices of a mesh: jo_3d_set_mesh_smooth_light() (needs the 3D module) |
+| `JO_COMPILE_WITH_3D_STEREO_MODULE` | 0 | Stereoscopy for anaglyph glasses (\ref stereo.h, needs the 3D module) |
+| `JO_COMPILE_WITH_EFFECTS_MODULE` | 0 | Special effects: particles, flash, fade, shake (\ref effects.h) |
+| `JO_COMPILE_WITH_STORYBOARD_MODULE` | 0 | Storyboard animations (\ref storyboard.h) |
+| `JO_COMPILE_WITH_TATE_MODULE` | 0 | The vertical screen, the TV on its side: jo_tate_set() (\ref tate.h) |
+| `JO_COMPILE_WITH_PROFILER_MODULE` | 0 | The time of the CPUs and of the VDP1 in each frame (\ref profile.h) |
+| `JO_COMPILE_WITH_KEYBOARD_SUPPORT` | 0 | The Saturn keyboard (\ref keyboard.h) |
+| `JO_COMPILE_WITH_CONSOLE_SUPPORT` | 0 | The debug console (\ref console.h): turns the keyboard and jo_printf() on |
+
+The modules that change the drawing of the polygons (fog, cel shading, smooth light, stereoscopy, TATE) add no code and
+no test to the normal paths when they are off.
+
+### The screen and the frames
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `JO_NTSC` | 1 | 1: NTSC (60 Hz), 0: PAL (50 Hz) |
+| `JO_SCREEN_WIDTH` | 320 | Width of the screen at the start: 320, 352, 640 or 704 (jo_core_set_screen_resolution() while the game runs) |
+| `JO_SCREEN_HEIGHT` | 240 (256 in PAL) | Height of the screen at the start: 224, 240, 256 in PAL; 448, 480, 512 in PAL: interlace |
+| `JO_FRAMERATE` | 1 | The game runs every n VBLANK (1: 60 FPS, 2: 30 FPS, 3: 20 FPS) |
+| `JO_FRAMERATE_DYNAMIC` | 0 | 1: the game runs as soon as a frame is done (up to 60 FPS), its movements follow the time of the frames |
+| `JO_DEBUG` | 1 | The checks of the engine, the error screen (press START to continue), the memory tools; 0 for the release |
+
+### The memory and the limits
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `JO_GLOBAL_MEMORY_SIZE_FOR_MALLOC` | 393216 | The pool of jo_malloc() in the high work RAM; the engine adds all the high work RAM left after the program (\ref memory_guide) |
+| `JO_LOW_WORK_RAM_FOR_MALLOC` | 0 | 1: the low work RAM (1 MB, unused by default) goes to jo_malloc(), after the high work RAM |
+| `JO_COMPILE_WITH_LOW_WORK_RAM_CODE` | 0 | 1: the functions marked `JO_LOW_WORK_RAM_CODE` (loadings, menus) run in the low work RAM, their place goes to jo_malloc() |
+| `JO_VDP1_MAX_COMMANDS` | 1000 | Sprites and polygons drawn in a frame (about 110 bytes each with the slave CPU, 40 without) |
+| `JO_3D_MAX_VERTICES` | 2048 | Points of a mesh drawn by the master CPU (16 bytes each) |
+| `JO_3D_SLAVE_MAX_VERTICES` | 1024 | Points of a mesh drawn by the slave CPU |
+| `JO_3D_SLAVE_MAX_COMMANDS` | `JO_VDP1_MAX_COMMANDS` - 40 | VDP1 commands of the slave CPU in a frame (34 bytes each) |
+| `JO_3D_MAX_POLYGON_INDEXES` | 1024 | Copies of the vertex indexes (jo_3d_set_polygon_indexes()): a power of 2, up to 65536 |
+| `JO_MAX_SPRITE` | 255 | Sprites and textures loaded at the same time |
+| `JO_MAX_FILE_IN_IMAGE_PACK` | 32 | Images of an image pack |
+| `JO_MAP_MAX_LAYER` | 8 | Layers of the maps (\ref map.h) |
+| `JO_MAX_SPRITE_ANIM` | 16 | Sprite animations at the same time |
+| `JO_MAX_FS_BACKGROUND_JOBS` | 1 | Files read in the background at the same time (jo_fs_read_file_async()) |
+| `JO_FS_MAX_FILES` | 256 | Files of a folder of the CD (20 bytes each): the files after it are not found |
+
+### Settings given to the compiler
+
+A few settings of the engine have no option of their own: give them to the compiler in the makefile
+(`CCFLAGS += -DNAME=value`, before the include).
+
+| Setting | Default | Description |
+|---------|---------|-------------|
+| `JO_VIDEO_BUFFER_SIZE` | 102400 | Bytes of the movie kept in the work RAM while it plays (\ref video.h) |
+| `JO_AUDIO_DRIVER_IMA_MAX_RATE` | 48000 | The 68000 decodes the IMA ADPCM up to this rate (samples per second of all the channels), the SH-2 beyond |
+| `JO_PROFILE_SAMPLING_BIN_SIZE` | 16 | Bytes of code per counter of the program counter sampling: 2 for a counter per instruction (\ref profile.h) |
+| `JO_PROFILE_SAMPLING_BINS` | 16384 | Counters per histogram of the program counter sampling |
+
+### The CD
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `JO_GAME_TITLE`, `JO_GAME_VERSION`, `JO_GAME_RELEASE_DATE`, `JO_GAME_MAKER_ID`, `JO_GAME_PRODUCT_NUMBER` | `JO ENGINE`, `V1.000`... | Game information written in the IP.BIN (the boot header of the CD) |
+| `JO_GAME_PERIPHERALS` | `J` | The peripherals of the game in the IP.BIN: J pad, A analog, M mouse, K keyboard, S wheel, T multitap, G gun, W RAM cartridge, E 3D pad... |
+| `JO_CD_SECTOR_SIZE` | 2352 | 2352: one image of the whole CD (`game.bin`, what the burning tools, the emulators and the SAROO read); 2048: `game.iso` and the audio files |
+| `JO_CD_AUDIO_DIR` | `.` | The folder of the CD audio tracks (WAV, 44100 Hz, 16 bits, stereo): in alphabetical order, the tracks 2, 3... |
+
+The files of the `cd` folder are the file system of the CD: 12 characters at most per name (8.3, the build warns about a
+longer one), the case ignored. A `cd.sort` file next to the makefile (`./cd/NAME weight` per line) orders the files on
+the disc: the files read one after the other are next to each other, the drive doesn't seek between them.
+
+### Compatibility
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `JO_PSEUDO_SATURN_KAI_SUPPORT` | 0 | 1: the RAM cartridge module off (the cartridge port holds a Pseudo Saturn Kai cartridge) |
+| `JO_COMPATIBILITY_NBG1_BITMAP_AT_INIT` | 0 | 1: the NBG1 bitmap (256 KB of the VDP2 VRAM) allocated by jo_core_init(), as the old versions; else at its first use |
+
+The options removed are ignored (a makefile that still sets them builds the same program): the modules of the backup
+memory, of the serial link, of the Video CD card, of the software renderer, of the levels, of the pseudo mode 7 (always
+compiled now), and `JO_COMPILE_WITH_FAST_BUT_LESS_ACCURATE_MATH`.
 
 Modules
 -------
@@ -105,12 +207,20 @@ Modules
 | \ref background.h | Background helpers |
 | \ref vdp2_malloc.h | VDP2 memory allocation |
 | \ref vdp1_command_pipeline.h | VDP1 command table, windows, wireframe |
-| \ref map.h | Tile maps |
+| \ref map.h | Maps of sprites |
+| \ref tilemap.h | Maps of tiles made with the Tiled editor, on a scroll screen of the VDP2 (\ref tilemap) |
+| \ref tate.h | The vertical screen, the TV on its side (\ref tate) |
 | \ref mode7.h | Mode 7 floor |
 | \ref 3d.h | 3D meshes, camera, matrices, texture subdivision, slave CPU rendering |
 | \ref model.h | 3D models (.JOM files, see \ref model_format) made by `Compiler/COMMON/jo_model.py`, skeletons and poses |
 | \ref light.h | Point lights baked in the gouraud tables of the meshes |
 | \ref glow.h | Glows: the halo of light around a lamp (VDP2 layers) |
+| \ref bump.h | Bump mapping: the relief of a texture lit by the light of the 3D (.JBM materials made by `jo_bump.py`) |
+| \ref render_to_image.h | The VDP1 draws into an image: a monitor, a rear-view mirror, a live reflection |
+| \ref transparency.h | Real transparency of the 3D polygons and of the sprites |
+| \ref stereo.h | Stereoscopy for anaglyph glasses (`JO_COMPILE_WITH_3D_STEREO_MODULE`) |
+| \ref water.h | The sea and its waves, the objects on and under the water |
+| \ref sun.h | The sun and its lens flare |
 | \ref software_renderer.h | Triangle based software renderer |
 | \ref voxel.h | Voxel landscape renderer |
 | \ref effects.h | Special effects: particles, flash, fade, shake |
@@ -137,6 +247,9 @@ Modules
 | \ref level_format.h | The sections of a level file |
 | \ref cell.h | Cells and portals: the rooms of an inside level, the visibility |
 | \ref entity.h | Entities: doors, explosives, triggers, actors (animated models), enemies |
+| \ref path.h | The ways through a level for the enemies (\ref path) |
+| \ref decal.h | Marks on the walls: impacts, scorch marks, splashes |
+| \ref particle.h | Debris and particles that fly and fall |
 | \ref weapon.h | Weapons of the player |
 | \ref vehicle.h | Vehicles driven by the player |
 
@@ -155,6 +268,8 @@ File formats
 |------|---------|
 | \ref model_format | 3D models (.JOM): points, polygons, materials, textures, vertex colors, groups, skeletons and animations |
 | \ref level_format | Levels (.JOL): the sections of a level file (terrain, cells and portals, entities, weapons, vehicles, etc) |
+| \ref sprite_pack_format | Sprite packs (.JSP) of 16 colors textures with their anchors, and palette files (.JPL) |
+| \ref tilemap | Maps of tiles (.JTM) made with the Tiled editor and `jo_tiled.py` |
 
 Guides
 ------
@@ -162,8 +277,12 @@ Guides
 | Page | Content |
 |------|---------|
 | \ref water_guide | The sea and its waves, the objects on and under the water, the sun and its lens flare (\ref water.h, \ref sun.h) |
+| \ref memory_guide | The memory of a game: the size of the engine, the low work RAM, the tables, a program too big |
 | \ref performance_guide | The settings of the VDP1 on by default (high speed shrink, flat gouraud) and the code in the low work RAM |
 | \ref coordinates_3d_guide | The axes of the 3D (Y down, Z into the screen), its units, the angles and the matrices |
+| \ref streaming_guide | Streams, frame buffer and the 2 CPUs on one work |
+| \ref cells_gameplay | Walking, marks, echoes, aim and debris in a level of cells |
+| \ref tate | The vertical screen (TATE) |
 | \ref vdp2_memory_guide | The banks of the VRAM of the VDP2 used by the engine, the blocks of the game, the modes of the color RAM |
 | \ref api_index | Every function, macro and type of the engine on one line (generated by `tools/make_api_index.py`): search it before writing a function |
 
@@ -174,8 +293,9 @@ generated from the schema of `Compiler/COMMON/jo_level`.
 Samples
 -------
 
-The `Samples` folder contains about 50 demos (sprites, 3D, 3D models, environment mapping, VDP2 planes, mode 7,
-audio, video, backup, gamepads, mouse, keyboard, a first person shooter, etc). They are the best way to learn how
+The `Samples` folder contains about 65 demos (sprites, 3D, 3D models, environment mapping, chrome, bump mapping,
+stereoscopy, cel shading, VDP2 planes, tile maps, mode 7, audio, tracker music, video, backup, gamepads, mouse,
+keyboard, a first person shooter, C++, etc). They are the best way to learn how
 to use each module.
 
 Tools
@@ -184,10 +304,16 @@ Tools
 The Python scripts of `Compiler/COMMON` prepare the assets of a game:
 
 - `jo_model.py`: converts a Wavefront OBJ model (and its textures) into a .JOM file (\ref model_format)
+- `jo_gltf.py`: the glTF 2.0 models (.glb, .gltf exported by Blender) with their skeletons, called by `jo_model.py`
 - `jo_mesh.py`: writes the .JOM file of a model built by a program in Python (no OBJ file)
+- `jo_bump.py`: the bump mapping materials (.JBM) from an image of the colors and an image of the heights (\ref bump.h)
+- `jo_sprite_pack.py`: the sprite packs (.JSP) and palette files (.JPL) (\ref sprite_pack_format)
+- `jo_tiled.py`: the maps of the Tiled editor (.tmx) into tile maps (.JTM) (\ref tilemap)
+- `jo_tracker.py`: the MOD and XM songs into .JOT files for jo_audio_play_song() (\ref audio.h)
 - `jo_level`: writes, reads and checks .JOL level files (\ref level_format)
-- `jo_lz.py`: compresses a file for jo_lz_decompress() (\ref tools.h)
+- `jo_lz.py`: compresses a file for jo_lz_decompress(); with `-f`, jo_fs_read_file() reads it decompressed (\ref tools.h)
 - `scudsp_asm.py` and `scsp_dsp_asm.py`: assemblers of the SCU DSP and of the SCSP DSP
 
 The scripts of `tools` check a game: `slow_calls.py game.elf` lists its functions that call the slow routines of libgcc
-(float or double, a division or a shift by a variable count).
+(float or double, a division or a shift by a variable count). `pcprof_report.py` reports the instructions where the
+CPUs spend their time (the sampling of the profiler, \ref profile.h). `make_api_index.py` writes \ref api_index.

@@ -43,8 +43,9 @@ A:	There is a 90% chance that it comes from the memory space reserved for jo_mal
 
 Q:	The build stops with "Program too big". Why?
 A:	The program, its static data and the memory of jo_malloc() don't fit below the stack (0x060FBC00).
-	Reduce JO_GLOBAL_MEMORY_SIZE_FOR_MALLOC in your makefile (see the previous question),
-	or make the program smaller (see "How can I make my program smaller?").
+	A smaller JO_GLOBAL_MEMORY_SIZE_FOR_MALLOC lets the program link, but jo_malloc() then gets less: make the program
+	smaller (see "How can I make my program smaller?"), move the code read rarely to the low work RAM (see
+	"Can the engine use the low work RAM for its code?"). Documentation/memory.md, section 4, gives all the ways.
 
 Q:	The engine takes too much RAM. How can my game get more?
 A:	1. Give the low work RAM (1 MB, unused by default) to jo_malloc() in your makefile:
@@ -108,20 +109,20 @@ A:	Put WAV files (PCM, 44100 Hz, 16 bits, stereo) in the folder of your game. At
 	jo_audio_play_cd_track(2, 2, true) plays the first audio file in a loop. Open game.cue to see the number of each track.
 	To keep the audio files apart, add in your makefile (the folder is relative to the folder of your game):
 		JO_CD_AUDIO_DIR = tracks
-	Note: Mednafen refuses a cue sheet that points into a folder, unless its setting filesys.untrusted_fip_check is 0.
-	The single image (see the next question) doesn't have this problem.
+	Note: with JO_CD_SECTOR_SIZE = 2048, Mednafen refuses a cue sheet that points into a folder, unless its setting
+	filesys.untrusted_fip_check is 0. The single image (the default, see the next question) doesn't have this problem.
 
 Q:	How do I burn my game on a CD, or use it with a burning tool or an optical drive emulator?
-A:	By default, the build makes game.iso (2048 bytes per sector), the audio files and game.cue: what most emulators read.
-	For a single image of the whole CD (the raw sectors of 2352 bytes, the data and the audio tracks), add in your makefile:
-		JO_CD_SECTOR_SIZE = 2352
-	The build then makes game.bin and its game.cue, that the burning tools and the emulators read.
+A:	By default, the build makes a single image of the whole CD: game.bin (the raw sectors of 2352 bytes, the data and
+	the audio tracks) and its game.cue, that the burning tools, the emulators and the SAROO read.
 	The audio files must be WAV (44100 Hz, 16 bits, stereo), not MP3.
+	For game.iso (2048 bytes per sector), the audio files and a game.cue that points to them, add in your makefile:
+		JO_CD_SECTOR_SIZE = 2048
 
 Q:	Which emulator should I use?
 A:	Mednafen is the one used by the regression tests of Jo Engine (it is close to the real Saturn).
 	Old versions of some emulators don't read every cue sheet: if one doesn't start your game or plays no music,
-	try Mednafen or the single image (JO_CD_SECTOR_SIZE = 2352). Always test on a real Saturn when you can.
+	try Mednafen or the single image (JO_CD_SECTOR_SIZE = 2352, the default). Always test on a real Saturn when you can.
 
 Q:	My project uses SGL functions (slPrint, slSynch, etc). Does it still compile?
 A:	No. Jo Engine doesn't use the Sega libraries anymore (SGL, GFS, CDC, CPK, SDDRVS): it drives the hardware directly.
@@ -156,4 +157,4 @@ A:	Yes, for the functions read rarely (loading, creation of the models, menus). 
 	and mark your own functions that are not called at each frame with JO_LOW_WORK_RAM_CODE.
 	The low work RAM free then starts at JO_LOW_WORK_RAM_FREE, not at 0x00200000: jo_add_memory_zone() skips the code
 	by itself, but a buffer of your game at a fixed address of the low work RAM would write over it.
-	See Documentation/performance.md.
+	See Documentation/performance.md and Documentation/memory.md.

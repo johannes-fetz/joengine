@@ -49,12 +49,13 @@ void            jo_main(void)
 | `jo_tilemap_move_layer()` | Move the camera of a layer (in a callback of `jo_core_run()`: the screen scrolls with the image of the frame) |
 | `jo_tilemap_get_tile()`, `jo_tilemap_get_attribute()` | The tile and the attribute at a point of a layer (pixels) |
 | `jo_tilemap_set_tile()`, `jo_tilemap_set_attribute()` | Change them (an animated tile, a door that opens, a block broken): the screen shows the tile at once |
+| `jo_tilemap_hide_layer()` | Hide a layer: its screen hidden, its tiles and its map freed in the VRAM (a level left; the palette: `jo_palette_free_from()`) |
 | `jo_tilemap_find_layer()` | A layer by its name in Tiled |
 | `jo_tilemap_free()` | Free the file loaded |
 
 ## The screens and the parallax
 
-- **NBG1, NBG2, NBG3**: always. **NBG0**: in a game without `jo_printf()` (`JO_COMPILE_WITH_PRINTF_MODULE = 0`), NBG0 holds its text. NBG1 loses its bitmap (the drawing functions of NBG1).
+- **NBG1, NBG2, NBG3**: always (NBG1 then loses its bitmap: the drawing functions of NBG1). **NBG0**: only in a game without `jo_printf()` (`JO_COMPILE_WITH_PRINTF_MODULE = 0`): NBG0 holds its text.
 - **4 planes at once** in 256 colors: the tiles of each screen go in their own bank of the VRAM (A for NBG0 and NBG1, B0 for NBG2, B1 for NBG3), so the VDP2 reads them all in its access slots. The rotation screen RBG0 is not supported: it takes 2 banks for itself.
 - **The order of the planes**: `jo_core_set_screens_order(JO_NBG0_SCREEN, JO_SPRITE_SCREEN, JO_NBG2_SCREEN, JO_NBG3_SCREEN, JO_NBG1_SCREEN)` (the first in front).
 - **A parallax**: the same camera divided for the planes further away (`camera_x >> 1`, `camera_x >> 2`).

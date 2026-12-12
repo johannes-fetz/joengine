@@ -15,11 +15,12 @@ Documentation: https://www.jo-engine.org/doxygen/
 ## Features
 
 - Drives the Saturn hardware directly: 2 SH-2 CPUs, SCU, VDP1, VDP2, SMPC, sound, CD-ROM.
-- 2D: sprites and animations, TGA images, tilesets, maps, VDP2 backgrounds and planes, line scroll, mode 7, transparency, 2D physics and collisions.
-- 3D: models and levels in the engine's binary formats (`.JOM`, `.JOL`) converted from OBJ, camera, matrices, gouraud shading, lights, environment mapping, water, vertex animation, levels of detail.
+- 2D: sprites and animations, sprite packs of 16 colors, TGA images, tilesets, maps, tile maps made with Tiled, VDP2 backgrounds and planes, line scroll, mode 7, transparency, vertical screen (TATE), 2D physics and collisions.
+- 3D: models and levels in the engine's binary formats (`.JOM`, `.JOL`) converted from OBJ or glTF, skeletons, camera, matrices, gouraud shading, lights, fog, cel shading, environment mapping and chrome, bump mapping, water, transparency, render to image, stereoscopy for anaglyph glasses, vertex animation, levels of detail.
 - Fixed point math (`jo_fixed`), angles, vectors, random, lists, memory allocator, DMA, the slave CPU.
-- Input: pad, analog pad, wheel, mission stick, light gun, mouse, keyboard, multitap; backup memory, serial link, CD audio tracks, video.
-- Tools: model, level and compression converters (`Compiler/COMMON/`), profiler, regression tests (`tests/`), [Jo Map Editor](JoMapEditor).
+- Sound: PCM sounds, streamed music, CD audio tracks, a sound driver on the 68000, MOD and XM tracker songs, reverberation.
+- Input: pad, analog pad, wheel, mission stick, light gun, mouse, keyboard, multitap; backup memory, serial link, video.
+- Tools: model, level, tile map, sprite pack, bump map, tracker and compression converters (`Compiler/COMMON/`), profiler, regression tests (`tests/`), [Jo Map Editor](JoMapEditor).
 
 ## Getting started
 
