@@ -893,6 +893,36 @@ jo_fixed                jo_fixed_sqrt(jo_fixed value)
     return ((jo_fixed)jo_sqrt_denormalize(y, n));
 }
 
+/** @brief The mantissa of jo_fixed_log2(): from 1 to 2 on 30 bits */
+# define JO_LOG2_MANTISSA_BITS  (30)
+/** @brief The bits of the integer part of a jo_fixed */
+# define JO_LOG2_FIXED_BITS     (16)
+
+jo_fixed                jo_fixed_log2(const jo_fixed value)
+{
+    unsigned long long  m;
+    unsigned int        msb;
+    jo_fixed            result;
+    jo_fixed            bit;
+
+    if (value <= 0)
+        return (JO_FIXED_MIN);
+    msb = jo_highest_bit((unsigned int)value);
+    result = ((jo_fixed)msb - JO_LOG2_FIXED_BITS) * JO_FIXED_1;
+    m = (unsigned long long)(unsigned int)value * __jo_bits[JO_LOG2_MANTISSA_BITS - msb];
+    // (the mantissa squared: each time it reaches 2, a bit of the fraction)
+    for (bit = JO_FIXED_1 >> 1; bit > 0; bit >>= 1)
+    {
+        m = (m * m) >> JO_LOG2_MANTISSA_BITS;
+        if (m >= (2ULL << JO_LOG2_MANTISSA_BITS))
+        {
+            m >>= 1;
+            result += bit;
+        }
+    }
+    return (result);
+}
+
 unsigned int        jo_sqrt(unsigned int value)
 {
     unsigned int    v;

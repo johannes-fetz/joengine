@@ -234,7 +234,7 @@ void                                jo_vehicle_drive(jo_entity * const entity, c
         target = jo_fixed_div(jo_fixed_mult(distance, jo_fixed_div(sin_steer, cos_steer)), jo_int2fixed(v->wheelbase)) * 573 / 10;
         d = (int)((entity->state + target) >> 16);
         entity->state = (entity->state + target) - jo_int2fixed(d);
-        yaw = (yaw + d + 360) % 360;
+        yaw = jo_wrap_degrees(yaw + d);
     }
     jo_sincos(yaw, &sin_yaw, &cos_yaw);
     nx = entity->position.x + jo_fixed_mult(sin_yaw, distance);
@@ -282,7 +282,7 @@ void                                jo_vehicle_drive(jo_entity * const entity, c
     entity->position.y = -mean;
     // The wheels turn: the distance / the radius (radians to degrees: 57.3 in fixed point, distance * 573 overflowed
     // above 57 world units per update)
-    v->wheel_angle = (v->wheel_angle + (jo_int_div(jo_fixed2int(jo_fixed_mult(distance, 3755213)), v->wheel_radius)) % 360 + 360) % 360;
+    v->wheel_angle = jo_wrap_degrees(v->wheel_angle + jo_int_div(jo_fixed2int(jo_fixed_mult(distance, 3755213)), v->wheel_radius));
     entity->center_dy = -jo_int2fixed(30);
     entity->center.x = entity->position.x;
     entity->center.z = entity->position.z;

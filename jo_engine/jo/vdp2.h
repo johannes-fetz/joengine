@@ -466,7 +466,17 @@ static  __jo_force_inline void	jo_vdp2_zoom_nbg0(const float factor)
  */
 void        jo_vdp2_draw_bitmap_nbg1_line(int x0, int y0, int x1, int y1, const jo_color color);
 
-/** @brief Draw a square on NBG1
+/** @brief Fill a rectangle of NBG1 (a panel, the area of a curve drawn again)
+ *  @param x Left
+ *  @param y Top
+ *  @param width Width (pixels)
+ *  @param height Height (pixels)
+ *  @param color Color (ex: JO_COLOR_Red)
+ *  @remarks The pixels outside the bitmap (JO_VDP2_WIDTH x JO_VDP2_HEIGHT) are not drawn
+ */
+void        jo_vdp2_fill_bitmap_nbg1_rect(const int x, const int y, const int width, const int height, const jo_color color);
+
+/** @brief Draw a square on NBG1 (its outline, see jo_vdp2_fill_bitmap_nbg1_rect())
  *  @param x Square horizontal location
  *  @param y Square vertical location
  *  @param width Square width

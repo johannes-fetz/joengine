@@ -490,6 +490,13 @@ static  __jo_force_inline unsigned int       jo_3d_get_displayed_polygon_count(v
  */
 jo_3d_mesh       *jo_3d_create_mesh_from_vertices_and_normals(const unsigned int quad_count, jo_vertice * const vertices, jo_vector * const normals);
 
+/** @brief Compute the normal of each polygon of a mesh from its vertices (the light, the environment mapping)
+ *  @param mesh The mesh (its vertices set)
+ *  @remarks Unit vectors: the cross product of the diagonals of each quad, toward the side from which its corners turn
+ *  clockwise (its front face). Once, after the vertices are set: not at each frame
+ */
+void             jo_3d_compute_mesh_normals(jo_3d_mesh * const mesh);
+
 /** @brief Create a mesh programmatically from vertices
  *  @param quad_count Quad count (Quad count == Polygon count)
  *  @param vertices An array of jo_vertice (4 * quad_count)

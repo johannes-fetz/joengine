@@ -878,6 +878,17 @@ extern int                      jo_random_seed;
  */
 int                             jo_random(int max);
 
+/** @brief Get a random number in a range (jo_random() moved: a spread around 0, an index from 0)
+ *  @param min The smallest value (negative too)
+ *  @param max The largest value
+ *  @return min to max
+ *  @remarks jo_random_range(0, count - 1): an index of a table; jo_random_range(-spread, spread): around 0
+ */
+static  __jo_force_inline int   jo_random_range(const int min, const int max)
+{
+    return (min - 1 + jo_random(max - min + 1));
+}
+
 /** @brief Get a random number with a specific multiple
  *  @param max maximum value
  *  @param multiple multiple
@@ -964,6 +975,13 @@ static  __jo_force_inline unsigned int  jo_highest_bit(unsigned int x)
  *  @remarks A table and one step of Newton's method with the division unit (see jo_sqrt())
  */
 jo_fixed                        jo_fixed_sqrt(jo_fixed value);
+
+/** @brief Base 2 logarithm using fixed number: decibels (20 log10(x) = 6.0206 log2(x)), octaves, a time constant
+ *  @param value Value (greater than 0)
+ *  @return Log2(value), 1/65536 precision (-16 for the smallest value, 0 for JO_FIXED_1), JO_FIXED_MIN if value <= 0
+ *  @remarks No table and no division: 16 squares of 64 bits, for the values computed once (not in a loop of each frame)
+ */
+jo_fixed                        jo_fixed_log2(const jo_fixed value);
 
 /** @brief Fast square root
  *  @param value Value
@@ -1501,6 +1519,33 @@ static __jo_force_inline int    __jo_wrap_360(const int deg)
     return (r);
 }
 
+/** @brief An angle in degree brought in 0 to 359 (a heading turned again and again)
+ *  @param deg Angle in degree (any value)
+ *  @return deg modulo 360, 0 to 359
+ *  @remarks No division (the % of C on a negative angle gives a negative result, and calls libgcc)
+ */
+static __jo_force_inline int    jo_wrap_degrees(const int deg)
+{
+    if ((unsigned int)deg < 360)
+        return (deg);
+    if (deg > -360 && deg < 720)
+        return (deg < 0 ? deg + 360 : deg - 360);
+    return (__jo_wrap_360(deg));
+}
+
+/** @brief The shortest turn from an angle to another
+ *  @param from Angle in degree (any value)
+ *  @param to Angle in degree (any value)
+ *  @return Degrees to add to from to face to: -180 to 179 (positive: the way of the increasing angles)
+ */
+static __jo_force_inline int    jo_degrees_difference(const int from, const int to)
+{
+    int                         d;
+
+    d = jo_wrap_degrees(to - from);
+    return (d >= 180 ? d - 360 : d);
+}
+
 /** @brief Turn an angle toward another angle, by the shortest way
  *  @param angle Current angle in degree (0 to 359)
  *  @param target Target angle in degree (any value)
@@ -1509,24 +1554,7 @@ static __jo_force_inline int    __jo_wrap_360(const int deg)
  */
 static __jo_force_inline int    jo_turn_toward(const int angle, const int target, const int max_step)
 {
-    int                         d;
-
-    // Shortest difference: -180 to 179 (the modulo only when the angles are not 0 to 359)
-    d = target - angle;
-    if (d >= 360 || d <= -360)
-        d = __jo_wrap_360(d);
-    if (d >= 180)
-        d -= 360;
-    else if (d < -180)
-        d += 360;
-    if (d > max_step)
-        d = max_step;
-    else if (d < -max_step)
-        d = -max_step;
-    d += angle;
-    if (d >= 360 || d <= -360)
-        return (__jo_wrap_360(d));
-    return (d < 0 ? d + 360 : d);
+    return (jo_wrap_degrees(angle + JO_CLAMP(jo_degrees_difference(angle, target), -max_step, max_step)));
 }
 
 /** @brief Turn a jo_angle toward another one, by the shortest way

@@ -89,18 +89,19 @@ static int                          *nbg1_vertical_cell_scroll_table = JO_NULL;
 //NBG2
 static unsigned short               *nbg2_map = JO_NULL;
 static unsigned char                *nbg2_cell = JO_NULL;
-#ifndef JO_COMPILE_WITH_PRINTF_SUPPORT
-static char                         *nbg2_font_str = JO_NULL;
-static unsigned short               nbg2_font_paloff = 0;
-static int                          nbg2_font_map_offset = 0;
-#endif
 //NBG3
 static unsigned short               *nbg3_map = JO_NULL;
 static unsigned char                *nbg3_cell = JO_NULL;
 #ifndef JO_COMPILE_WITH_PRINTF_SUPPORT
-static char                         *nbg3_font_str = JO_NULL;
-static unsigned short               nbg3_font_paloff = 0;
-static int                          nbg3_font_map_offset = 0;
+/** @brief The font of a text in NBG2 or NBG3 (jo_vdp2_set_nbg2_8bits_font()) */
+typedef struct
+{
+    char                            *mapping;
+    unsigned short                  palette_offset;
+    int                             map_offset;
+}                                   jo_vdp2_font;
+static jo_vdp2_font                 nbg2_font = {JO_NULL, 0, 0};
+static jo_vdp2_font                 nbg3_font = {JO_NULL, 0, 0};
 #endif
 //RBG0
 static unsigned char                *rbg0_cell_a = JO_NULL;
@@ -3453,6 +3454,47 @@ void                            jo_vdp2_draw_bitmap_nbg1_line(int x0, int y0, in
     jo_vdp2_display_nbg1();
 }
 
+void                            jo_vdp2_fill_bitmap_nbg1_rect(const int x, const int y, const int width, const int height,
+                                                              const jo_color color)
+{
+    jo_color                    *row;
+    unsigned int                *pair;
+    unsigned int                pixels;
+    unsigned int                both;
+    int                         left;
+    int                         top;
+    int                         right;
+    int                         bottom;
+    int                         count;
+    int                         i;
+
+    left = JO_MAX(x, 0);
+    top = JO_MAX(y, 0);
+    right = JO_MIN(x + width, JO_VDP2_WIDTH);
+    bottom = JO_MIN(y + height, JO_VDP2_HEIGHT);
+    if (left >= right || top >= bottom || !jo_vdp2_nbg1_bitmap_ready())
+        return;
+    both = ((unsigned int)color << 16) | color;
+    for (; top < bottom; ++top)
+    {
+        row = __jo_vdp2_nbg1_bitmap + left + top * JO_VDP2_WIDTH;
+        count = right - left;
+        // (2 pixels per write from a 4 bytes boundary)
+        if (((unsigned int)row & 2) != 0)
+        {
+            *row++ = color;
+            --count;
+        }
+        pair = (unsigned int *)row;
+        pixels = (unsigned int)count >> 1;
+        for (JO_ZERO(i); i < (int)pixels; ++i)
+            pair[i] = both;
+        if (count & 1)
+            row[count - 1] = color;
+    }
+    jo_vdp2_display_nbg1();
+}
+
 void                            jo_vdp2_clear_bitmap_nbg1(const jo_color color)
 {
     unsigned short              back;
@@ -4229,76 +4271,76 @@ static unsigned short           *jo_vdp2_map_near_cells(unsigned short *map, con
     return (map);
 }
 
+/** @brief A 256 colors image in the cells of NBG2 or NBG3 (its map near them)
+ *  @param n JO_VDP2_SCREEN_NBG2 or JO_VDP2_SCREEN_NBG3
+ *  @param map_usage Its map usage (JO_VDP2_RAM_MAP_NBGx)
+ *  @param cell_usage Its cell usage (JO_VDP2_RAM_CELL_NBGx)
+ *  @param map Its map (allocated)
+ *  @param cell Its cells (allocated again)
+ */
+static void                     jo_vdp2_set_8bits_cells(const int n, const jo_vdp2_ram_usage map_usage, const jo_vdp2_ram_usage cell_usage,
+                                                        unsigned short ** const map, unsigned char ** const cell,
+                                                        jo_img_8bits * const img, const bool vertical_flip)
+{
+    if (*cell != JO_NULL)
+    {
+        jo_vdp2_free(*cell);
+        *cell = JO_NULL;
+    }
+    jo_vdp2_set_plane_size(n, 0);
+    jo_vdp2_set_character_mode(n, JO_VDP2_COLOR_256, 0);
+    if (*map == JO_NULL)
+        *map = (unsigned short *)jo_vdp2_malloc(map_usage, JO_VDP2_MAP_SIZE);
+    *cell = (unsigned char *)jo_vdp2_malloc(cell_usage, img->width * img->height);
+    *map = jo_vdp2_map_near_cells(*map, map_usage, *cell);
+    jo_vdp2_set_map(n, *map);
+    if (*map == JO_NULL || *cell == JO_NULL)
+        return ;
+    jo_vdp2_set_cell(n, *cell, JO_VDP2_PATTERN_1WORD | JO_VDP2_PATTERN_12BIT);
+    jo_img_to_vdp2_cells(img, vertical_flip, *cell);
+}
+
+/** @brief An image in NBG2 or NBG3 (its cells and its map), shown if enabled */
+static void                     jo_vdp2_set_8bits_image_screen(const int n, const jo_vdp2_ram_usage map_usage,
+                                                               const jo_vdp2_ram_usage cell_usage, unsigned short ** const map,
+                                                               unsigned char ** const cell, const unsigned int screen,
+                                                               jo_img_8bits * const img, const int palette_id, const bool vertical_flip,
+                                                               const bool enabled)
+{
+#ifdef JO_DEBUG
+    // (-1: the palette of jo_create_palette() with the color RAM full)
+    if (__JO_INDEX_IS_WRONG(palette_id, JO_PALETTE_MAX, "palette id"))
+        return;
+#endif
+    jo_vdp2_set_8bits_cells(n, map_usage, cell_usage, map, cell, img, vertical_flip);
+	__jo_create_map(img, *map, palette_id, JO_VDP2_CELL_TO_MAP_OFFSET(*cell));
+	if (enabled)
+    {
+        JO_ADD_FLAG(screen_flags, screen);
+        jo_vdp2_set_displayed_screens(screen_flags);
+    }
+}
+
 void			                __jo_set_nbg2_8bits_image(jo_img_8bits *img, bool vertical_flip)
 {
-    if (nbg2_cell != JO_NULL)
-    {
-        jo_vdp2_free(nbg2_cell);
-        nbg2_cell = JO_NULL;
-    }
-    jo_vdp2_set_plane_size(JO_VDP2_SCREEN_NBG2, 0);
-    jo_vdp2_set_character_mode(JO_VDP2_SCREEN_NBG2, JO_VDP2_COLOR_256, 0);
-    if (nbg2_map == JO_NULL)
-        nbg2_map = (unsigned short *)jo_vdp2_malloc(JO_VDP2_RAM_MAP_NBG2, JO_VDP2_MAP_SIZE);
-    nbg2_cell = (unsigned char *)jo_vdp2_malloc(JO_VDP2_RAM_CELL_NBG2, img->width * img->height);
-    nbg2_map = jo_vdp2_map_near_cells(nbg2_map, JO_VDP2_RAM_MAP_NBG2, nbg2_cell);
-    jo_vdp2_set_map(JO_VDP2_SCREEN_NBG2, nbg2_map);
-    if (nbg2_map == JO_NULL || nbg2_cell == JO_NULL)
-        return ;
-    jo_vdp2_set_cell(JO_VDP2_SCREEN_NBG2, nbg2_cell, JO_VDP2_PATTERN_1WORD | JO_VDP2_PATTERN_12BIT);
-    jo_img_to_vdp2_cells(img, vertical_flip, nbg2_cell);
+    jo_vdp2_set_8bits_cells(JO_VDP2_SCREEN_NBG2, JO_VDP2_RAM_MAP_NBG2, JO_VDP2_RAM_CELL_NBG2, &nbg2_map, &nbg2_cell, img, vertical_flip);
 }
 
 void			                jo_vdp2_set_nbg2_8bits_image(jo_img_8bits *img, int palette_id, bool vertical_flip, bool enabled)
 {
-#ifdef JO_DEBUG
-    // (-1: the palette of jo_create_palette() with the color RAM full)
-    if (__JO_INDEX_IS_WRONG(palette_id, JO_PALETTE_MAX, "palette id"))
-        return;
-#endif
-    __jo_set_nbg2_8bits_image(img, vertical_flip);
-	__jo_create_map(img, nbg2_map, palette_id, JO_VDP2_CELL_TO_MAP_OFFSET(nbg2_cell));
-	if (enabled)
-    {
-        JO_ADD_FLAG(screen_flags, JO_NBG2_SCREEN);
-        jo_vdp2_set_displayed_screens(screen_flags);
-    }
+    jo_vdp2_set_8bits_image_screen(JO_VDP2_SCREEN_NBG2, JO_VDP2_RAM_MAP_NBG2, JO_VDP2_RAM_CELL_NBG2, &nbg2_map, &nbg2_cell,
+                                   JO_NBG2_SCREEN, img, palette_id, vertical_flip, enabled);
 }
 
 void			                __jo_set_nbg3_8bits_image(jo_img_8bits *img, bool vertical_flip)
 {
-    if (nbg3_cell != JO_NULL)
-    {
-        jo_vdp2_free(nbg3_cell);
-        nbg3_cell = JO_NULL;
-    }
-    jo_vdp2_set_plane_size(JO_VDP2_SCREEN_NBG3, 0);
-    jo_vdp2_set_character_mode(JO_VDP2_SCREEN_NBG3, JO_VDP2_COLOR_256, 0);
-    if (nbg3_map == JO_NULL)
-        nbg3_map = (unsigned short *)jo_vdp2_malloc(JO_VDP2_RAM_MAP_NBG3, JO_VDP2_MAP_SIZE);
-    nbg3_cell = (unsigned char *)jo_vdp2_malloc(JO_VDP2_RAM_CELL_NBG3, img->width * img->height);
-    nbg3_map = jo_vdp2_map_near_cells(nbg3_map, JO_VDP2_RAM_MAP_NBG3, nbg3_cell);
-    jo_vdp2_set_map(JO_VDP2_SCREEN_NBG3, nbg3_map);
-    if (nbg3_map == JO_NULL || nbg3_cell == JO_NULL)
-        return ;
-    jo_vdp2_set_cell(JO_VDP2_SCREEN_NBG3, nbg3_cell, JO_VDP2_PATTERN_1WORD | JO_VDP2_PATTERN_12BIT);
-    jo_img_to_vdp2_cells(img, vertical_flip, nbg3_cell);
+    jo_vdp2_set_8bits_cells(JO_VDP2_SCREEN_NBG3, JO_VDP2_RAM_MAP_NBG3, JO_VDP2_RAM_CELL_NBG3, &nbg3_map, &nbg3_cell, img, vertical_flip);
 }
 
 void			                jo_vdp2_set_nbg3_8bits_image(jo_img_8bits *img, int palette_id, bool vertical_flip, bool enabled)
 {
-#ifdef JO_DEBUG
-    // (-1: the palette of jo_create_palette() with the color RAM full)
-    if (__JO_INDEX_IS_WRONG(palette_id, JO_PALETTE_MAX, "palette id"))
-        return;
-#endif
-    __jo_set_nbg3_8bits_image(img, vertical_flip);
-	__jo_create_map(img, nbg3_map, palette_id, JO_VDP2_CELL_TO_MAP_OFFSET(nbg3_cell));
-	if (enabled)
-    {
-        JO_ADD_FLAG(screen_flags, JO_NBG3_SCREEN);
-        jo_vdp2_set_displayed_screens(screen_flags);
-    }
+    jo_vdp2_set_8bits_image_screen(JO_VDP2_SCREEN_NBG3, JO_VDP2_RAM_MAP_NBG3, JO_VDP2_RAM_CELL_NBG3, &nbg3_map, &nbg3_cell,
+                                   JO_NBG3_SCREEN, img, palette_id, vertical_flip, enabled);
 }
 
 /** @brief The blocks of a scroll screen in tiles (see __jo_vdp2_set_tile_screen())
@@ -4430,10 +4472,52 @@ bool                            __jo_vdp2_set_tile_screen(const jo_scroll_screen
 ╚═╝  ╚═══╝╚═════╝  ╚═════╝ ╚══════╝
 */
 
-void                            jo_nbg2_clear(void)
+/** @brief Fill a map of a font with its first character (a space, see jo_vdp2_set_nbg2_8bits_font()) */
+static void                     jo_vdp2_font_clear(unsigned short * const map, const jo_vdp2_font * const font)
 {
     register int                i;
 
+    for (JO_ZERO(i); i < MAP_LENGTH; ++i)
+        map[i] = font->palette_offset + font->map_offset;
+}
+
+/** @brief Write a text in a map of a font: a character missing from the font is its first character */
+static void                     jo_vdp2_font_print(unsigned short * const map, const jo_vdp2_font * const font, int x, const int y,
+                                                   const char *str)
+{
+    register int                c;
+    register unsigned short     cell;
+
+    x += JO_MULT_BY_64(y);
+    // (in the map of 64 x 64 cells, as __jo_vdp2_print(): a text at a line over 63 or near the end of the map was written
+    // after the map in the VRAM, over the data after it)
+    while (*str != '\0' && x < MAP_LENGTH)
+    {
+        JO_ZERO(cell);
+        for (JO_ZERO(c); font->mapping[c] != '\0'; ++c)
+        {
+            if (font->mapping[c] == *str)
+            {
+                cell = c;
+                break;
+            }
+        }
+        if (x >= 0)
+            map[x] = (JO_MULT_BY_2(cell) | font->palette_offset) + font->map_offset;
+        ++str;
+        ++x;
+    }
+}
+
+/** @brief The characters of a font in NBG2 or NBG3 and its palette */
+static void                     jo_vdp2_set_font(jo_vdp2_font * const font, char * const mapping, const int palette_id)
+{
+    font->mapping = mapping;
+    font->palette_offset = JO_MULT_BY_4096(palette_id);
+}
+
+void                            jo_nbg2_clear(void)
+{
 #ifdef JO_DEBUG
     if (nbg2_map == JO_NULL)
     {
@@ -4441,42 +4525,19 @@ void                            jo_nbg2_clear(void)
         return ;
     }
 #endif
-    for (JO_ZERO(i); i < MAP_LENGTH; ++i)
-        nbg2_map[i] = nbg2_font_paloff + nbg2_font_map_offset;
+    jo_vdp2_font_clear(nbg2_map, &nbg2_font);
 }
-
 
 void                            jo_nbg2_print(int x, int y, char * str)
 {
-    register int                c;
-    register unsigned short     cell;
-
 #ifdef JO_DEBUG
-    if (nbg2_font_str == JO_NULL)
+    if (nbg2_font.mapping == JO_NULL)
     {
         jo_core_error("jo_set_nbg2_8bits_font() required");
         return ;
     }
 #endif
-    x += JO_MULT_BY_64(y);
-    // (in the map of 64 x 64 cells, as __jo_vdp2_print(): a text at a line over 63 or near the end of the map was written
-    // after the map in the VRAM, over the data after it)
-    while (*str != '\0' && x < MAP_LENGTH)
-    {
-        JO_ZERO(cell);
-        for (JO_ZERO(c); nbg2_font_str[c] != '\0'; ++c)
-        {
-            if (nbg2_font_str[c] == *str)
-            {
-                cell = c;
-                break;
-            }
-        }
-        if (x >= 0)
-            nbg2_map[x] = (JO_MULT_BY_2(cell) | nbg2_font_paloff) + nbg2_font_map_offset;
-        ++str;
-        ++x;
-    }
+    jo_vdp2_font_print(nbg2_map, &nbg2_font, x, y, str);
 }
 
 void			                jo_vdp2_set_nbg2_8bits_font(jo_img_8bits *img, char *mapping, int palette_id, bool vertical_flip, bool enabled)
@@ -4485,18 +4546,15 @@ void			                jo_vdp2_set_nbg2_8bits_font(jo_img_8bits *img, char *mapp
     // (-1: the palette of jo_create_palette() with the color RAM full)
     if (__JO_INDEX_IS_WRONG(palette_id, JO_PALETTE_MAX, "palette id"))
         return;
-#endif
-#ifdef JO_DEBUG
     if (img->width != 8)
     {
         jo_core_error("img width must be 8");
         return ;
     }
 #endif
-    nbg2_font_str = mapping;
-    nbg2_font_paloff = JO_MULT_BY_4096(palette_id);
+    jo_vdp2_set_font(&nbg2_font, mapping, palette_id);
     __jo_set_nbg2_8bits_image(img, vertical_flip);
-    nbg2_font_map_offset = JO_VDP2_CELL_TO_MAP_OFFSET(nbg2_cell);
+    nbg2_font.map_offset = JO_VDP2_CELL_TO_MAP_OFFSET(nbg2_cell);
     jo_nbg2_clear();
     if (enabled)
     {
@@ -4517,8 +4575,6 @@ void			                jo_vdp2_set_nbg2_8bits_font(jo_img_8bits *img, char *mapp
 
 void                            jo_nbg3_clear(void)
 {
-    register int                i;
-
 #ifdef JO_DEBUG
     if (nbg3_map == JO_NULL)
     {
@@ -4526,42 +4582,19 @@ void                            jo_nbg3_clear(void)
         return ;
     }
 #endif
-    for (JO_ZERO(i); i < MAP_LENGTH; ++i)
-        nbg3_map[i] = nbg3_font_paloff + nbg3_font_map_offset;
+    jo_vdp2_font_clear(nbg3_map, &nbg3_font);
 }
-
 
 void                            jo_nbg3_print(int x, int y, char * str)
 {
-    register int                c;
-    register unsigned short     cell;
-
 #ifdef JO_DEBUG
-    if (nbg3_font_str == JO_NULL)
+    if (nbg3_font.mapping == JO_NULL)
     {
         jo_core_error("jo_set_nbg3_8bits_font() required");
         return ;
     }
 #endif
-    x += JO_MULT_BY_64(y);
-    // (in the map of 64 x 64 cells, as __jo_vdp2_print(): a text at a line over 63 or near the end of the map was written
-    // after the map in the VRAM, over the data after it)
-    while (*str != '\0' && x < MAP_LENGTH)
-    {
-        JO_ZERO(cell);
-        for (JO_ZERO(c); nbg3_font_str[c] != '\0'; ++c)
-        {
-            if (nbg3_font_str[c] == *str)
-            {
-                cell = c;
-                break;
-            }
-        }
-        if (x >= 0)
-            nbg3_map[x] = (JO_MULT_BY_2(cell) | nbg3_font_paloff) + nbg3_font_map_offset;
-        ++str;
-        ++x;
-    }
+    jo_vdp2_font_print(nbg3_map, &nbg3_font, x, y, str);
 }
 
 void			                jo_vdp2_set_nbg3_8bits_font(jo_img_8bits *img, char *mapping, int palette_id, bool vertical_flip, bool enabled)
@@ -4570,18 +4603,15 @@ void			                jo_vdp2_set_nbg3_8bits_font(jo_img_8bits *img, char *mapp
     // (-1: the palette of jo_create_palette() with the color RAM full)
     if (__JO_INDEX_IS_WRONG(palette_id, JO_PALETTE_MAX, "palette id"))
         return;
-#endif
-#ifdef JO_DEBUG
     if (img->width != 8)
     {
         jo_core_error("img width must be 8");
         return ;
     }
 #endif
-    nbg3_font_str = mapping;
-    nbg3_font_paloff = JO_MULT_BY_4096(palette_id);
+    jo_vdp2_set_font(&nbg3_font, mapping, palette_id);
     __jo_set_nbg3_8bits_image(img, vertical_flip);
-    nbg3_font_map_offset = JO_VDP2_CELL_TO_MAP_OFFSET(nbg3_cell);
+    nbg3_font.map_offset = JO_VDP2_CELL_TO_MAP_OFFSET(nbg3_cell);
     jo_nbg3_clear();
     if (enabled)
     {

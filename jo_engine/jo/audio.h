@@ -178,6 +178,14 @@ void	jo_audio_play_sound_loop_on_channel(jo_sound * const sound, const unsigned 
  */
 void	jo_audio_set_channel_sample_rate(const unsigned char channel, const unsigned int sample_rate);
 
+/** @brief The sampling rate of a sound a little higher or lower, at random: the same sound played again does not sound
+ *  repeated (a shot, a step, a cry)
+ *  @param sound The sound (its sample_rate, 0: 44100)
+ *  @param percent The rate goes from - to + this percent (5: a slight change, 15: another voice), up to 99
+ *  @return The sampling rate: for the sample_rate of a copy of the sound, or for jo_audio_set_channel_sample_rate()
+ */
+unsigned int    jo_audio_random_sample_rate(const jo_sound * const sound, const int percent);
+
 /** @brief Change the volume of the sound played on a channel
  *  @param channel Channel (0 to JO_SOUND_MAX_CHANNEL - 1)
  *  @param volume Volume: 0 (JO_MIN_AUDIO_VOLUME) to 127 (JO_MAX_AUDIO_VOLUME)
@@ -191,6 +199,17 @@ void	jo_audio_set_channel_volume(const unsigned char channel, const unsigned cha
 void	jo_audio_set_channel_reverb(const unsigned char channel, const unsigned char level);
 
 #ifdef JO_COMPILE_WITH_AUDIO_DSP_SUPPORT
+
+/** @brief The decay of a room (jo_audio_reverb): the tail falls by JO_AUDIO_REVERB_DECAY_DB in decay_ms, from
+ *  JO_AUDIO_REVERB_DECAY_MIN to JO_AUDIO_REVERB_DECAY_MAX ms */
+# define JO_AUDIO_REVERB_DECAY_DB       (60)
+# define JO_AUDIO_REVERB_DECAY_MIN      (50)
+# define JO_AUDIO_REVERB_DECAY_MAX      (10000)
+/** @brief The other settings of a room (damping, early, tail): 0 to this */
+# define JO_AUDIO_REVERB_SETTING_MAX    (127)
+/** @brief The send of a sound to the reverberation (its field reverb): 0 (none), 1 to this (0 dB), 6 dB per step */
+# define JO_AUDIO_REVERB_SEND_MAX       (7)
+# define JO_AUDIO_REVERB_SEND_STEP_DB   (6)
 
 /** @brief The reverberation of a room (the DSP of the SCSP: jo_audio_set_reverb()) */
 typedef struct
@@ -209,11 +228,54 @@ typedef struct
  */
 void    jo_audio_set_reverb(const jo_audio_reverb * const reverb);
 
+/** @brief Usual rooms (jo_audio_reverb_presets): jo_audio_set_reverb(&jo_audio_reverb_presets[JO_AUDIO_REVERB_TILES]) */
+typedef enum
+{
+    JO_AUDIO_REVERB_ROOM = 0,       // A furnished room (an office, a bedroom): short and dull
+    JO_AUDIO_REVERB_TILES,          // Tiles (a washroom, a kitchen, a tiled corridor): bright
+    JO_AUDIO_REVERB_CONCRETE,       // Bare concrete (a basement, a car park, stairs)
+    JO_AUDIO_REVERB_STEEL,          // Steel (a duct, an airlock, a container): short, many close reflections
+    JO_AUDIO_REVERB_HALL,           // A large hall (a factory, a warehouse, a gym)
+    JO_AUDIO_REVERB_CAVE,           // A cave, a tunnel of rock: long and dark
+    JO_AUDIO_REVERB_CATHEDRAL,      // A cathedral, a vast stone room: very long
+    JO_AUDIO_REVERB_PRESET_COUNT
+}                   jo_audio_reverb_preset;
+
+/** @brief The reverberations of the usual rooms (jo_audio_reverb_preset), also a table of jo_audio_set_cell_reverbs()
+ *  @remarks Not in the game when it uses none of them
+ */
+extern const jo_audio_reverb    jo_audio_reverb_presets[JO_AUDIO_REVERB_PRESET_COUNT];
+
+/** @brief The early reflections of the reverberation (the walls) */
+# define JO_AUDIO_REVERB_EARLY_COUNT    (4)
+/** @brief The level of a part of the echo that is not heard (no send, a setting at 0) */
+# define JO_AUDIO_REVERB_SILENT_DB      (-128)
+
+/** @brief The echo of a click in a room (jo_audio_get_reverb_response()): to draw it, to show the settings in ms and dB */
+typedef struct
+{
+    unsigned short  early_ms[JO_AUDIO_REVERB_EARLY_COUNT];  // The reflections of the walls after the sound (ms)
+    short           early_db[JO_AUDIO_REVERB_EARLY_COUNT];  // Their level from the sound itself (dB, JO_AUDIO_REVERB_SILENT_DB)
+    unsigned short  tail_start_ms;                          // The tail starts there (ms)
+    short           tail_db;                                // At this level (dB, JO_AUDIO_REVERB_SILENT_DB)
+    unsigned short  bass_decay_ms;                          // The low frequencies fall by 60 dB in this time
+    unsigned short  treble_decay_ms;                        // The highest ones in this time (shorter with the damping)
+}                   jo_audio_reverb_response;
+
+/** @brief The echo of a click played in a room (computed from the settings, as the DSP of the SCSP makes it)
+ *  @param reverb The room
+ *  @param send The send of the sound (its field reverb: 0 to 7)
+ *  @param response The echo: its parts in ms and in dB from the sound itself
+ */
+void    jo_audio_get_reverb_response(const jo_audio_reverb * const reverb, const unsigned char send,
+                                     jo_audio_reverb_response * const response);
+
 #if defined(JO_COMPILE_WITH_FS_SUPPORT) && defined(JO_COMPILE_WITH_3D_SUPPORT)
 
 /** @brief The echo of each room of a level of cells (jo/cell.h): the reverberation of the DSP of the SCSP changed when the
  *  player goes to a cell of another echo (see jo_audio_update_cell_reverb())
- *  @param reverbs The echoes (jo_audio_reverb: tiles, concrete, a furnished room, steel...)
+ *  @param reverbs The echoes (jo_audio_reverb: tiles, concrete, a furnished room, steel...): jo_audio_reverb_presets
+ *  and the indexes of jo_audio_reverb_preset in cell_reverbs, or a table of the game
  *  @param cell_reverbs The echo of each cell (an index in reverbs), in the order of the cells of the level
  *  @param cell_count Number of cells in cell_reverbs (the cells after them keep the echo of the room the player comes from:
  *  the cells of the doors)

@@ -1944,26 +1944,6 @@ static void                         __jo_explosive_update(jo_entity * const enti
     jo_entities_damage_area(&center, jo_entity_get_int(entity, "radius", 200), jo_entity_get_int(entity, "damage", 100), entity);
 }
 
-/** @brief The angle equal to d modulo 360 in [-180, 180[ (as ((d % 360) + 540) % 360 - 180: the modulos were divisions
- *  by multiplications and calls of the library of the compiler; here only out of -719 to 719)
- *  @param d Difference of 2 angles (degrees)
- */
-static  __jo_force_inline int       jo_entity_angle_difference(int d)
-{
-    // (the difference of 2 angles of 0 to 359 and -179 to 180: -539 to 359, one addition)
-    if (d >= 720 || d <= -720)
-        d %= 360;
-    else if (d >= 360)
-        d -= 360;
-    else if (d <= -360)
-        d += 360;
-    if (d >= 180)
-        d -= 360;
-    else if (d < -180)
-        d += 360;
-    return (d);
-}
-
 int                                 jo_entity_turn_to(jo_entity * const entity, const jo_fixed x, const jo_fixed z, const int max_step)
 {
     int                             target;
@@ -1973,23 +1953,15 @@ int                                 jo_entity_turn_to(jo_entity * const entity, 
         return (0);
     // (sin yaw, cos yaw) = the direction: the heading of the vector (dz, dx)
     target = jo_atan2_degrees(x - entity->position.x, z - entity->position.z);
-    d = jo_entity_angle_difference(target - entity->yaw);
+    d = jo_degrees_difference(entity->yaw, target);
     if (d > max_step)
         entity->yaw += max_step;
     else if (d < -max_step)
         entity->yaw -= max_step;
     else
         entity->yaw += d;
-    // (0 to 359; the modulo only out of -719 to 719)
-    if (entity->yaw >= 720 || entity->yaw <= -720)
-        entity->yaw %= 360;
-    else if (entity->yaw >= 360)
-        entity->yaw -= 360;
-    else if (entity->yaw <= -360)
-        entity->yaw += 360;
-    if (entity->yaw < 0)
-        entity->yaw += 360;
-    d = jo_entity_angle_difference(target - entity->yaw);
+    entity->yaw = jo_wrap_degrees(entity->yaw);
+    d = jo_degrees_difference(entity->yaw, target);
     return (JO_ABS(d));
 }
 

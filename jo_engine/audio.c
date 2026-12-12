@@ -1192,6 +1192,21 @@ void	            jo_audio_set_channel_sample_rate(const unsigned char channel, c
     c->rate = sample_rate;
 }
 
+/** @brief A whole sampling rate in percent (jo_audio_random_sample_rate()) */
+# define JO_AUDIO_RATE_PERCENT              (100)
+
+unsigned int        jo_audio_random_sample_rate(const jo_sound * const sound, const int percent)
+{
+    unsigned int    rate;
+    int             range;
+
+    rate = sound->sample_rate ? sound->sample_rate : JO_SCSP_BASE_SAMPLING_RATE;
+    if (percent <= 0)
+        return (rate);
+    range = JO_MIN(percent, JO_AUDIO_RATE_PERCENT - 1);
+    return (rate * (unsigned int)(JO_AUDIO_RATE_PERCENT + jo_random_range(-range, range)) / JO_AUDIO_RATE_PERCENT);
+}
+
 void	            jo_audio_set_channel_volume(const unsigned char channel, const unsigned char volume)
 {
     if (channel >= JO_SOUND_MAX_CHANNEL || !jo_audio_channel_status(channel))
@@ -1232,12 +1247,109 @@ static int                          jo_audio_exp2_neg(const unsigned int x)
     return ((v >> (x >> 10)) >> 3);
 }
 
+const jo_audio_reverb                jo_audio_reverb_presets[JO_AUDIO_REVERB_PRESET_COUNT] =
+{
+    // (decay ms, damping, early reflections, tail)
+    {600, 95, 70, 80},      // Furnished room: the furniture and the fabrics absorb the high frequencies
+    {850, 60, 100, 100},    // Tiles: RT60 0.85 s under 1 kHz, 0.4 s over 4 kHz
+    {650, 75, 90, 90},      // Concrete
+    {350, 25, 127, 70},     // Steel: short, the close walls reflect everything
+    {1400, 55, 60, 110},    // Large hall
+    {3000, 40, 45, 118},    // Cave
+    {5500, 50, 35, 122},    // Cathedral
+};
+
+/*
+** The reverberation of dsp/reverb.scsp: the early reflections are taps of its pre-delay line, the tail comes out of 4 combs
+** (their mean length: 1234 samples at 44.1 kHz) that start after the pre-delay of the tail (353 samples) and the shortest
+** comb (1116 samples)
+*/
+/** @brief A coefficient of the DSP at 1 (Q12) */
+# define JO_AUDIO_REVERB_ONE                (4096)
+# define JO_AUDIO_REVERB_ONE_BITS           (12)
+/** @brief The feedback of the combs: 60 dB lower after the decay time, 10^(-3 * 1234 / (44100 * decay)) =
+ *  2^(-278.9 / decay (ms)): the exponent in 1024th is this divided by the decay (ms) */
+# define JO_AUDIO_REVERB_COMB_LOG2          (285614)
+# define JO_AUDIO_REVERB_COMB_LOG2_BITS     (10)
+/** @brief The low pass filter of the combs at the damping 127 (0.6, Q12) */
+# define JO_AUDIO_REVERB_DAMP_MAX           (2458)
+/** @brief The level of the tail at its maximum (Q12, just under 1) */
+# define JO_AUDIO_REVERB_WET_MAX            (4095)
+/** @brief The tail starts after the pre-delay and the shortest comb (ms) */
+# define JO_AUDIO_REVERB_TAIL_START_MS      (33)
+/** @brief From a send to the output of the DSP: the input divided by 4, the output doubled (dB) */
+# define JO_AUDIO_REVERB_PATH_DB            (-6)
+/** @brief 20 log10(2): dB per octave (jo_fixed) */
+# define JO_AUDIO_REVERB_DB_PER_OCTAVE      JO_FLOAT_TO_FIXED(6.0206f)
+/** @brief The taps of the early reflections (ms at 44.1 kHz: 397, 573, 750, 1014 samples) and their gain at the early
+ *  level 127 (Q12), the left ones (ER1, ER3) and the right ones (ER2, ER4) */
+static const unsigned short         __jo_audio_reverb_early_ms[JO_AUDIO_REVERB_EARLY_COUNT] = {9, 13, 17, 23};
+static const unsigned short         __jo_audio_reverb_early_gain[JO_AUDIO_REVERB_EARLY_COUNT] = {1843, 1638, 1229, 1147};
+static const unsigned char          __jo_audio_reverb_early_coef[JO_AUDIO_REVERB_EARLY_COUNT] =
+{
+    JO_SCSP_DSP_REVERB_COEF_ER1, JO_SCSP_DSP_REVERB_COEF_ER2, JO_SCSP_DSP_REVERB_COEF_ER3, JO_SCSP_DSP_REVERB_COEF_ER4
+};
+
+static unsigned int                 jo_audio_reverb_decay(const jo_audio_reverb * const reverb)
+{
+    return (JO_CLAMP(reverb->decay_ms, JO_AUDIO_REVERB_DECAY_MIN, JO_AUDIO_REVERB_DECAY_MAX));
+}
+
+static int                          jo_audio_reverb_damp(const jo_audio_reverb * const reverb)
+{
+    return ((reverb->damping & JO_AUDIO_REVERB_SETTING_MAX) * JO_AUDIO_REVERB_DAMP_MAX / JO_AUDIO_REVERB_SETTING_MAX);
+}
+
+static int                          jo_audio_reverb_early_gain(const jo_audio_reverb * const reverb, const int tap)
+{
+    return ((reverb->early & JO_AUDIO_REVERB_SETTING_MAX) * __jo_audio_reverb_early_gain[tap] / JO_AUDIO_REVERB_SETTING_MAX);
+}
+
+static int                          jo_audio_reverb_wet(const jo_audio_reverb * const reverb)
+{
+    return ((reverb->tail & JO_AUDIO_REVERB_SETTING_MAX) * JO_AUDIO_REVERB_WET_MAX / JO_AUDIO_REVERB_SETTING_MAX);
+}
+
+/** @brief A gain of the DSP in dB (Q12, 0: JO_AUDIO_REVERB_SILENT_DB) */
+static int                          jo_audio_reverb_db(const int gain)
+{
+    if (gain <= 0)
+        return (JO_AUDIO_REVERB_SILENT_DB);
+    return (jo_fixed2int(jo_fixed_mult(jo_fixed_log2(jo_int2fixed(gain) >> JO_AUDIO_REVERB_ONE_BITS), JO_AUDIO_REVERB_DB_PER_OCTAVE)));
+}
+
+void                                jo_audio_get_reverb_response(const jo_audio_reverb * const reverb, const unsigned char send,
+                                                                 jo_audio_reverb_response * const response)
+{
+    jo_fixed                        turn;
+    jo_fixed                        filter;
+    int                             path_db;
+    int                             damp;
+    int                             i;
+
+    response->tail_start_ms = JO_AUDIO_REVERB_TAIL_START_MS;
+    response->bass_decay_ms = (unsigned short)jo_audio_reverb_decay(reverb);
+    // The highest frequencies: the low pass filter of the combs takes (1 - d) / (1 + d) more at each turn
+    damp = jo_audio_reverb_damp(reverb);
+    turn = (jo_fixed)((JO_AUDIO_REVERB_COMB_LOG2 << (16 - JO_AUDIO_REVERB_COMB_LOG2_BITS)) / response->bass_decay_ms);
+    filter = jo_fixed_log2(jo_fixed_div(JO_AUDIO_REVERB_ONE + damp, JO_AUDIO_REVERB_ONE - damp));
+    response->treble_decay_ms = (unsigned short)((long long)response->bass_decay_ms * turn / (turn + filter));
+    path_db = JO_AUDIO_REVERB_PATH_DB - (JO_AUDIO_REVERB_SEND_MAX - JO_MIN(send, JO_AUDIO_REVERB_SEND_MAX)) * JO_AUDIO_REVERB_SEND_STEP_DB;
+    for (JO_ZERO(i); i < JO_AUDIO_REVERB_EARLY_COUNT; ++i)
+    {
+        response->early_ms[i] = __jo_audio_reverb_early_ms[i];
+        response->early_db[i] = (short)(send == 0 || reverb->early == 0 ? JO_AUDIO_REVERB_SILENT_DB :
+                                        path_db + jo_audio_reverb_db(jo_audio_reverb_early_gain(reverb, i)));
+    }
+    response->tail_db = (short)(send == 0 || reverb->tail == 0 ? JO_AUDIO_REVERB_SILENT_DB :
+                                path_db + jo_audio_reverb_db(jo_audio_reverb_wet(reverb)));
+}
+
 void                                jo_audio_set_reverb(const jo_audio_reverb * const reverb)
 {
-    unsigned int                    decay;
     int                             feedback;
     int                             damp;
-    int                             early;
+    int                             i;
 
     if (reverb == JO_NULL)
     {
@@ -1246,22 +1358,15 @@ void                                jo_audio_set_reverb(const jo_audio_reverb * 
     }
     else
     {
-        // The feedback of the combs: their output is 60 dB lower after the decay time (their mean length: 1234 samples
-        // at 44.1 kHz): 10^(-3 * 1234 / (44100 * decay)) = 2^(-278.9 / decay (ms))
-        decay = JO_MAX(50, JO_MIN(10000, reverb->decay_ms));
-        feedback = jo_audio_exp2_neg(285614 / decay);
-        // (the low pass filter of the combs: up to 0.6)
-        damp = (reverb->damping & 127) * 2458 / 127;
-        early = reverb->early & 127;
+        feedback = jo_audio_exp2_neg(JO_AUDIO_REVERB_COMB_LOG2 / jo_audio_reverb_decay(reverb));
+        damp = jo_audio_reverb_damp(reverb);
         jo_audio_dsp_coef(JO_SCSP_DSP_REVERB_COEF_DAMP, damp);
-        jo_audio_dsp_coef(JO_SCSP_DSP_REVERB_COEF_DAMP1, 4096 - damp);
-        jo_audio_dsp_coef(JO_SCSP_DSP_REVERB_COEF_FBD1, (feedback * (4096 - damp)) >> 12);
-        jo_audio_dsp_coef(JO_SCSP_DSP_REVERB_COEF_FBD, (feedback * damp) >> 12);
-        jo_audio_dsp_coef(JO_SCSP_DSP_REVERB_COEF_ER1, early * 1843 / 127);
-        jo_audio_dsp_coef(JO_SCSP_DSP_REVERB_COEF_ER2, early * 1638 / 127);
-        jo_audio_dsp_coef(JO_SCSP_DSP_REVERB_COEF_ER3, early * 1229 / 127);
-        jo_audio_dsp_coef(JO_SCSP_DSP_REVERB_COEF_ER4, early * 1147 / 127);
-        jo_audio_dsp_coef(JO_SCSP_DSP_REVERB_COEF_WET, (reverb->tail & 127) * 4095 / 127);
+        jo_audio_dsp_coef(JO_SCSP_DSP_REVERB_COEF_DAMP1, JO_AUDIO_REVERB_ONE - damp);
+        jo_audio_dsp_coef(JO_SCSP_DSP_REVERB_COEF_FBD1, (feedback * (JO_AUDIO_REVERB_ONE - damp)) >> JO_AUDIO_REVERB_ONE_BITS);
+        jo_audio_dsp_coef(JO_SCSP_DSP_REVERB_COEF_FBD, (feedback * damp) >> JO_AUDIO_REVERB_ONE_BITS);
+        for (JO_ZERO(i); i < JO_AUDIO_REVERB_EARLY_COUNT; ++i)
+            jo_audio_dsp_coef(__jo_audio_reverb_early_coef[i], jo_audio_reverb_early_gain(reverb, i));
+        jo_audio_dsp_coef(JO_SCSP_DSP_REVERB_COEF_WET, jo_audio_reverb_wet(reverb));
         // The outputs of the DSP: left (EFREG 0) through the slot 0, right (EFREG 1) through the slot 1
         __jo_audio_effect_mix[0] = JO_SCSP_EFFECT_LEVEL(JO_SCSP_LEVEL_MAX) | JO_SCSP_EFFECT_PAN(JO_SCSP_PAN_LEFT);
         __jo_audio_effect_mix[1] = JO_SCSP_EFFECT_LEVEL(JO_SCSP_LEVEL_MAX) | JO_SCSP_EFFECT_PAN(JO_SCSP_PAN_RIGHT);

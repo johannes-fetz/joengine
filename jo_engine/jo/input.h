@@ -264,6 +264,38 @@ static  __jo_force_inline bool	jo_is_input_key_down(const int port, const jo_gam
     return ((jo_inputs[port].push & key) == 0);
 }
 
+#ifndef JO_INPUT_REPEAT_DELAY
+/** @brief A key held: its first repeat after this (VBLANKs, see jo_is_input_key_repeated()) */
+# define JO_INPUT_REPEAT_DELAY          (15)
+#endif
+#ifndef JO_INPUT_REPEAT_INTERVAL
+/** @brief A key held: then a repeat each time (VBLANKs) */
+# define JO_INPUT_REPEAT_INTERVAL       (4)
+#endif
+
+/** @brief A key repeated while it is held (jo_is_input_key_repeated()): one for each key, zeroed at the start */
+typedef struct
+{
+    unsigned int    pressed_vblank; // The VBLANK when the key was pressed
+    unsigned int    next_vblank;    // The VBLANK of the next repeat
+    bool            held;
+}                   jo_input_repeat;
+
+/** @brief A key that repeats while it is held (a value in a menu, a cursor): true when it is pressed, then after
+ *  JO_INPUT_REPEAT_DELAY VBLANKs, then every JO_INPUT_REPEAT_INTERVAL VBLANKs (the same speed at any frame rate)
+ *  @param port Gamepad port
+ *  @param key Key value
+ *  @param repeat The state of this key (kept by the game)
+ *  @return true when the key acts
+ */
+bool                            jo_is_input_key_repeated(const int port, const jo_gamepad_keys key, jo_input_repeat * const repeat);
+
+/** @brief How long a key of jo_is_input_key_repeated() is held (a value that changes faster after a while)
+ *  @param repeat The state of the key
+ *  @return VBLANKs since it was pressed, 0 if it is not held
+ */
+unsigned int                    jo_input_repeat_held_vblanks(const jo_input_repeat * const repeat);
+
 
 
 /** @brief Get mouse X position
@@ -373,6 +405,16 @@ static  __jo_force_inline bool	jo_is_pad1_key_pressed(jo_gamepad_keys key)
 static  __jo_force_inline bool	jo_is_pad1_key_down(jo_gamepad_keys key)
 {
     return (jo_is_input_key_down(JO_INPUT_PORT1_FIRST_DEVICE, key));
+}
+
+/** @brief A key of the first gamepad that repeats while it is held (see jo_is_input_key_repeated())
+ *  @param key Key value
+ *  @param repeat The state of this key (kept by the game)
+ *  @return true when the key acts
+ */
+static  __jo_force_inline bool	jo_is_pad1_key_repeated(jo_gamepad_keys key, jo_input_repeat * const repeat)
+{
+    return (jo_is_input_key_repeated(JO_INPUT_PORT1_FIRST_DEVICE, key, repeat));
 }
 
 /** @brief Check if the key is pressed on the second gamepad

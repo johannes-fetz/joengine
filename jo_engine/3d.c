@@ -7465,8 +7465,7 @@ static unsigned int                         jo_3d_environment_tile(jo_3d_draw_st
     return (((__jo_sprite_def[e->sprite].adr + (unsigned int)(j * e->tiles + i) * e->tile_step) << 16) | e->tile_size);
 }
 
-/** @brief The normal of each polygon of a mesh (unit vectors: the cross product of its diagonals) */
-static void                                 jo_3d_compute_mesh_normals(jo_3d_mesh * const mesh)
+void                                        jo_3d_compute_mesh_normals(jo_3d_mesh * const mesh)
 {
     jo_3d_polygon                           *p;
     const jo_pos3D_fixed                    *v[4];
@@ -11504,6 +11503,40 @@ static unsigned short       jo_3d_kept_draw_mode(const jo_3d_polygon_attribute *
     return (kept);
 }
 
+/** @brief The field of a polygon attribute changed by jo_3d_set_polygon_flag() */
+typedef enum
+{
+    JO_3D_POLYGON_DRAW_MODE,
+    JO_3D_POLYGON_SORT
+}                           jo_3d_polygon_field;
+
+/** @brief Add or remove a flag of a polygon (its draw mode or its sort: the light) */
+static __jo_force_inline void   jo_3d_set_polygon_flag(jo_3d_polygon_attribute * const attribute, const jo_3d_polygon_field field,
+                                                       const unsigned short flag, const bool enabled)
+{
+    if (field == JO_3D_POLYGON_DRAW_MODE)
+    {
+        if (enabled)
+            JO_ADD_FLAG(attribute->draw_mode, flag);
+        else
+            JO_REMOVE_FLAG(attribute->draw_mode, flag);
+    }
+    else if (enabled)
+        JO_ADD_FLAG(attribute->sort, flag);
+    else
+        JO_REMOVE_FLAG(attribute->sort, flag);
+}
+
+/** @brief Add or remove a flag of all the polygons of a mesh */
+static void                 jo_3d_set_mesh_flag(jo_3d_mesh * const mesh, const jo_3d_polygon_field field, const unsigned short flag,
+                                                const bool enabled)
+{
+    unsigned int            i;
+
+    for (JO_ZERO(i); i < mesh->data.polygon_count; ++i)
+        jo_3d_set_polygon_flag(&mesh->data.attributes[i], field, flag, enabled);
+}
+
 void                        jo_3d_set_mesh_polygon_transparency(jo_3d_mesh * const mesh, const bool enabled, const unsigned int index)
 {
 #ifdef JO_DEBUG
@@ -11518,17 +11551,12 @@ void                        jo_3d_set_mesh_polygon_transparency(jo_3d_mesh * con
         return ;
     }
 #endif
-    if (enabled)
-        JO_ADD_FLAG(mesh->data.attributes[index].draw_mode, JO_VDP1_COLOR_CALC_HALF_TRANSPARENT);
-    else
-        JO_REMOVE_FLAG(mesh->data.attributes[index].draw_mode, JO_VDP1_COLOR_CALC_HALF_TRANSPARENT);
+    jo_3d_set_polygon_flag(&mesh->data.attributes[index], JO_3D_POLYGON_DRAW_MODE, JO_VDP1_COLOR_CALC_HALF_TRANSPARENT, enabled);
 }
 
 
 void                        jo_3d_set_mesh_transparency(jo_3d_mesh * const mesh, const bool enabled)
 {
-    unsigned int            i;
-
 #ifdef JO_DEBUG
     if (mesh == JO_NULL)
     {
@@ -11536,8 +11564,7 @@ void                        jo_3d_set_mesh_transparency(jo_3d_mesh * const mesh,
         return ;
     }
 #endif
-    for (JO_ZERO(i); i < mesh->data.polygon_count; ++i)
-        jo_3d_set_mesh_polygon_transparency(mesh, enabled, i);
+    jo_3d_set_mesh_flag(mesh, JO_3D_POLYGON_DRAW_MODE, JO_VDP1_COLOR_CALC_HALF_TRANSPARENT, enabled);
 }
 
 void                        jo_3d_set_mesh_polygon_screen_doors(jo_3d_mesh * const mesh, const bool enabled, const unsigned int index)
@@ -11554,10 +11581,7 @@ void                        jo_3d_set_mesh_polygon_screen_doors(jo_3d_mesh * con
         return ;
     }
 #endif
-    if (enabled)
-        JO_ADD_FLAG(mesh->data.attributes[index].draw_mode, JO_VDP1_MESH);
-    else
-        JO_REMOVE_FLAG(mesh->data.attributes[index].draw_mode, JO_VDP1_MESH);
+    jo_3d_set_polygon_flag(&mesh->data.attributes[index], JO_3D_POLYGON_DRAW_MODE, JO_VDP1_MESH, enabled);
 }
 
 void                        jo_3d_set_mesh_polygon_gouraud(jo_3d_mesh * const mesh, const unsigned short table, const unsigned int index)
@@ -11614,16 +11638,11 @@ void                        jo_3d_set_mesh_polygon_high_speed_shrink(jo_3d_mesh 
         return ;
     }
 #endif
-    if (enabled)
-        JO_ADD_FLAG(mesh->data.attributes[index].draw_mode, JO_VDP1_HIGH_SPEED_SHRINK);
-    else
-        JO_REMOVE_FLAG(mesh->data.attributes[index].draw_mode, JO_VDP1_HIGH_SPEED_SHRINK);
+    jo_3d_set_polygon_flag(&mesh->data.attributes[index], JO_3D_POLYGON_DRAW_MODE, JO_VDP1_HIGH_SPEED_SHRINK, enabled);
 }
 
 void                        jo_3d_set_mesh_high_speed_shrink(jo_3d_mesh * const mesh, const bool enabled)
 {
-    unsigned int            i;
-
 #ifdef JO_DEBUG
     if (mesh == JO_NULL)
     {
@@ -11631,14 +11650,11 @@ void                        jo_3d_set_mesh_high_speed_shrink(jo_3d_mesh * const 
         return ;
     }
 #endif
-    for (JO_ZERO(i); i < mesh->data.polygon_count; ++i)
-        jo_3d_set_mesh_polygon_high_speed_shrink(mesh, enabled, i);
+    jo_3d_set_mesh_flag(mesh, JO_3D_POLYGON_DRAW_MODE, JO_VDP1_HIGH_SPEED_SHRINK, enabled);
 }
 
 void                        jo_3d_set_mesh_screen_doors(jo_3d_mesh * const mesh, const bool enabled)
 {
-    unsigned int            i;
-
 #ifdef JO_DEBUG
     if (mesh == JO_NULL)
     {
@@ -11646,8 +11662,7 @@ void                        jo_3d_set_mesh_screen_doors(jo_3d_mesh * const mesh,
         return ;
     }
 #endif
-    for (JO_ZERO(i); i < mesh->data.polygon_count; ++i)
-        jo_3d_set_mesh_polygon_screen_doors(mesh, enabled, i);
+    jo_3d_set_mesh_flag(mesh, JO_3D_POLYGON_DRAW_MODE, JO_VDP1_MESH, enabled);
 }
 
 void                        jo_3d_set_mesh_polygon_light(jo_3d_mesh * const mesh, const bool enabled, const unsigned int index)
@@ -11664,16 +11679,11 @@ void                        jo_3d_set_mesh_polygon_light(jo_3d_mesh * const mesh
         return ;
     }
 #endif
-    if (enabled)
-        JO_ADD_FLAG(mesh->data.attributes[index].sort, JO_3D_USE_LIGHT);
-    else
-        JO_REMOVE_FLAG(mesh->data.attributes[index].sort, JO_3D_USE_LIGHT);
+    jo_3d_set_polygon_flag(&mesh->data.attributes[index], JO_3D_POLYGON_SORT, JO_3D_USE_LIGHT, enabled);
 }
 
 void                        jo_3d_set_mesh_light(jo_3d_mesh * const mesh, const bool enabled)
 {
-    unsigned int            i;
-
 #ifdef JO_DEBUG
     if (mesh == JO_NULL)
     {
@@ -11681,8 +11691,7 @@ void                        jo_3d_set_mesh_light(jo_3d_mesh * const mesh, const 
         return ;
     }
 #endif
-    for (JO_ZERO(i); i < mesh->data.polygon_count; ++i)
-        jo_3d_set_mesh_polygon_light(mesh, enabled, i);
+    jo_3d_set_mesh_flag(mesh, JO_3D_POLYGON_SORT, JO_3D_USE_LIGHT, enabled);
 }
 
 #ifdef JO_COMPILE_WITH_3D_SMOOTH_LIGHT_SUPPORT

@@ -102,6 +102,34 @@ static int                      jo_input_gun_index(const int port)
     return (-1);
 }
 
+bool                            jo_is_input_key_repeated(const int port, const jo_gamepad_keys key, jo_input_repeat * const repeat)
+{
+    unsigned int                now;
+
+    if (!jo_is_input_key_pressed(port, key))
+    {
+        repeat->held = false;
+        return (false);
+    }
+    now = jo_core_get_vblank_count();
+    if (!repeat->held)
+    {
+        repeat->held = true;
+        repeat->pressed_vblank = now;
+        repeat->next_vblank = now + JO_INPUT_REPEAT_DELAY;
+        return (true);
+    }
+    if ((int)(now - repeat->next_vblank) < 0)
+        return (false);
+    repeat->next_vblank = now + JO_INPUT_REPEAT_INTERVAL;
+    return (true);
+}
+
+unsigned int                    jo_input_repeat_held_vblanks(const jo_input_repeat * const repeat)
+{
+    return (repeat->held ? jo_core_get_vblank_count() - repeat->pressed_vblank : 0);
+}
+
 /** @brief Start of a frame (Internal usage, called by __jo_core_synch()): forget the keys already reported to the previous frame */
 void                            __jo_input_frame_start(void)
 {
