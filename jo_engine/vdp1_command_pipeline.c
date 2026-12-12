@@ -163,6 +163,10 @@ typedef unsigned int                        __attribute__((may_alias)) jo_vdp1_w
 */
 extern jo_texture_definition            __jo_sprite_def[];
 jo_vdp1_window                          __jo_vdp1_windows[JO_VDP1_WINDOW_COUNT];
+#ifdef JO_COMPILE_WITH_3D_STEREO_SUPPORT
+jo_vdp1_frame_pass                      __jo_vdp1_frame_pass = JO_NULL;
+short                                   __jo_vdp1_window_shift_x[JO_VDP1_WINDOW_COUNT];
+#endif
 int                                     __jo_vdp1_current_window = 0;
 jo_fixed                                __jo_vdp1_projection_distance = JO_MULT_BY_65536(JO_TV_WIDTH_2);
 unsigned short                          __jo_vdp1_display_level = 1;
@@ -262,6 +266,9 @@ typedef struct
     bool                                windows_apart;          // The windows drawn one after the other (see jo_3d_set_windows_apart())
     bool                                off_screen_apart;       // The off screen window drawn after the others (see
                                                                 // __jo_vdp1_set_off_screen_window())
+#ifdef JO_COMPILE_WITH_3D_STEREO_SUPPORT
+    jo_vdp1_frame_pass                  pass;                   // The pass over the commands (see __jo_vdp1_frame_pass)
+#endif
     // The windows changed during the frame after commands (see __jo_vdp1_keep_window()): the commands before each change
     // keep the window as it was (a header of its own, window JO_VDP1_WINDOW_COUNT + k)
     unsigned int                        window_change_count;
@@ -705,6 +712,18 @@ jo_vdp1_command                         *__jo_vdp1_reserve_commands(const unsign
     *keys = &frame->keys[frame->count];
     return (&frame->commands[frame->count]);
 }
+
+#ifdef JO_COMPILE_WITH_3D_STEREO_SUPPORT
+jo_vdp1_command                         *__jo_vdp1_add_first_command(void)
+{
+    jo_vdp1_command                     *cmd;
+
+    cmd = __jo_vdp1_add_command(0);
+    if (cmd != JO_NULL)
+        __jo_vdp1_frame->keys[__jo_vdp1_frame->count - 1] = JO_VDP1_MAX_KEY;
+    return (cmd);
+}
+#endif
 
 unsigned short                          *__jo_vdp1_commit_commands_without_window(const unsigned int used)
 {
@@ -1365,6 +1384,13 @@ static void                             jo_vdp1_send_frame(void *argument)
         jo_dma_wait();
         jo_vdp1_make_wireframe((jo_vdp1_frame *)argument);
     }
+#ifdef JO_COMPILE_WITH_3D_STEREO_SUPPORT
+    if (frame->pass != JO_NULL)
+    {
+        jo_dma_wait();
+        frame->pass(((jo_vdp1_frame *)argument)->commands, frame->window, frame->count);
+    }
+#endif
     // The sort only uses the work RAM: it is done while the VDP1 is still drawing
     jo_profile_begin(JO_PROFILE_VDP1_SORT);
     n = frame->count;
@@ -1647,8 +1673,17 @@ void                                    __jo_vdp1_end_frame(void)
     // A sprite may still be copied in VRAM by the DMA controller (see __jo_sprite_replace())
     jo_dma_wait();
     // The windows and the system clipping of the frame: the next frame can change them
+#ifdef JO_COMPILE_WITH_3D_STEREO_SUPPORT
+    for (i = 0; i < JO_VDP1_WINDOW_COUNT; ++i)
+    {
+        frame->windows[i] = __jo_vdp1_windows[i];
+        frame->windows[i].origin_x += __jo_vdp1_window_shift_x[i];
+    }
+    frame->pass = __jo_vdp1_frame_pass;
+#else
     for (i = 0; i < JO_VDP1_WINDOW_COUNT; ++i)
         frame->windows[i] = __jo_vdp1_windows[i];
+#endif
     frame->system_clip_right = __jo_vdp1_system_clip_right;
     frame->system_clip_bottom = __jo_vdp1_system_clip_bottom;
     frame->wireframe = __jo_vdp1_wireframe;

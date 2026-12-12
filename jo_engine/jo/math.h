@@ -894,12 +894,24 @@ static  __jo_force_inline int	jo_random_using_multiple(int max, int multiple)
  *  @param seed The seed of the sequence (any value at the start; updated)
  *  @return 0 to 65535
  *  @remarks Linear congruential generator: seed = seed * 1103515245 + 12345, the high 16 bits (the low bits repeat soon).
- *  A number from 0 to n - 1: jo_random_seeded(&seed) % n
+ *  A number in a range: jo_random_seeded_range()
  */
 static  __jo_force_inline int   jo_random_seeded(unsigned int * const seed)
 {
     *seed = *seed * 1103515245u + 12345u;
     return ((int)(*seed >> 16));
+}
+
+/** @brief Get a random number of a sequence of its own (see jo_random_seeded()) in a range
+ *  @param seed The seed of the sequence (any value at the start; updated)
+ *  @param min The smallest value (negative too: a spread around 0)
+ *  @param max The largest value (max - min under 65536)
+ *  @return min to max
+ *  @remarks A multiplication instead of a modulo (a division of libgcc): the 16 bits of jo_random_seeded() scaled
+ */
+static  __jo_force_inline int   jo_random_seeded_range(unsigned int * const seed, const int min, const int max)
+{
+    return (min + (int)(((unsigned int)jo_random_seeded(seed) * (unsigned int)(max - min + 1)) >> 16));
 }
 
 /*

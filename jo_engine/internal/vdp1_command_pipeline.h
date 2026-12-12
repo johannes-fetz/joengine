@@ -118,6 +118,32 @@ static  __jo_force_inline unsigned short __jo_vdp1_sort_key(const jo_fixed z)
     return ((unsigned short)key);
 }
 
+#ifdef JO_COMPILE_WITH_3D_STEREO_SUPPORT
+
+/** @brief A pass over the commands of a frame before their copy into the VRAM (internal usage: the stereoscopy, see
+ *  jo/stereo.h), on the CPU that copies them (the slave CPU when it runs)
+ *  @param commands The commands of the frame
+ *  @param windows The window of each command
+ *  @param count Command count
+ */
+typedef void                (*jo_vdp1_frame_pass)(jo_vdp1_command * const commands, const unsigned short * const windows,
+                                                  const unsigned int count);
+
+/** @brief The pass of the next frames, JO_NULL: none (internal usage) */
+extern jo_vdp1_frame_pass   __jo_vdp1_frame_pass;
+
+/** @brief Horizontal shift of the local coordinates of each window, added at the end of the frame (internal usage: the
+ *  images of the 2 eyes moved apart, see jo/stereo.h) */
+extern short                __jo_vdp1_window_shift_x[JO_VDP1_WINDOW_COUNT];
+
+/** @brief Allocate the first command drawn in the current window (internal usage): the farthest depth, before the commands
+ *  of the same depth added after it
+ *  @return Command (its link and gouraud table 0) or JO_NULL if the table is full
+ */
+jo_vdp1_command             *__jo_vdp1_add_first_command(void);
+
+#endif /* !JO_COMPILE_WITH_3D_STEREO_SUPPORT */
+
 /** @brief Right of the system clipping area (internal usage) */
 extern short                __jo_vdp1_system_clip_right;
 
