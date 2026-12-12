@@ -524,6 +524,18 @@ static  __jo_force_inline jo_3d_mesh       *jo_3d_create_mesh(const unsigned int
  */
 jo_3d_mesh       *jo_3d_create_sphere(const int radius, const unsigned int slices, const unsigned int stacks);
 
+/** @brief Create a torus (a ring around the Y axis)
+ *  @param radius Radius of the ring (from the center to the middle of the tube)
+ *  @param tube_radius Radius of the tube
+ *  @param segments Number of segments around the ring (3 minimum)
+ *  @param sides Number of sides around the tube (3 minimum)
+ *  @return The mesh (segments * sides polygons, as many points: shared) or JO_NULL if out of memory
+ *  @remarks The polygons are white (see jo_3d_set_mesh_color(), jo_3d_set_mesh_texture(), jo_3d_set_mesh_light(), etc)
+ *  @remarks The normals are computed, so the lighting works. The back faces are not drawn (single plane polygons)
+ *  @remarks Free the mesh with jo_3d_free_mesh()
+ */
+jo_3d_mesh       *jo_3d_create_torus(const int radius, const int tube_radius, const unsigned int segments, const unsigned int sides);
+
 /** @brief Free a mesh created with jo_3d_create_mesh()
  *  @param mesh The mesh to free
  *  @remarks The mesh itself is also freed, so don't use it anymore
@@ -2393,11 +2405,12 @@ void                                jo_3d_slave_set_tint(const unsigned short ti
  */
 void                                jo_3d_prepare_tint(const jo_3d_mesh * const mesh);
 
-/** @brief Environment map of a mesh (a reflection, like the paint of a car): its polygons set by
+/** @brief Environment map of a mesh (a reflection, like the paint of a car or a chrome weapon): its polygons set by
  *  jo_3d_set_mesh_polygon_environment() show a tile of a picture of the surroundings, the tile of the direction of their
- *  normal in the view. The picture is cut in tiles x tiles tiles: the tile (i, j) is for the normals that point to the left
- *  (i = 0) or to the right (i = tiles - 1), up (j = 0) or down (j = tiles - 1): a sphere seen from the front (a "matcap").
- *  The reflection moves on the object when the camera or the object turns
+ *  normal across the direction from the camera to the object. The picture is cut in tiles x tiles tiles: the tile (i, j)
+ *  is for the normals that point to the left (i = 0) or to the right (i = tiles - 1), up (j = 0) or down
+ *  (j = tiles - 1): the surroundings reflected by a mirror ball seen from the front (a "matcap"). The reflection moves on
+ *  the object when the camera or the object turns, and when the object moves on the screen
  *  @param mesh Mesh (the normals of its polygons are computed)
  *  @param sprite_id The picture (RGB, or 256 colors: the palette of the sprites, the 640 pixels modes where the VDP1 draws
  *  8 bits a pixel; its width / tiles a multiple of 8 pixels)
@@ -2416,6 +2429,53 @@ bool                                jo_3d_set_mesh_environment(jo_3d_mesh * cons
  *  @return false if the mesh has no environment map
  */
 bool                                jo_3d_set_mesh_polygon_environment(jo_3d_mesh * const mesh, const unsigned int index);
+
+/** @brief All the polygons of a mesh show its environment map (see jo_3d_set_mesh_polygon_environment()): an object all of
+ *  chrome or of paint
+ *  @param mesh Mesh
+ *  @return false if the mesh has no environment map
+ */
+bool                                jo_3d_set_mesh_all_polygons_environment(jo_3d_mesh * const mesh);
+
+/** @brief Smooth environment map: no facets, the color of the reflection read at each vertex (the mean normal of the
+ *  polygons around it, the points at the same place welded: the same color on both sides of an edge) and blended over the
+ *  polygons by the gouraud shading of the VDP1 (the picture seen through 32 x 32 cells: less detail than the tiles, the
+ *  shape of a round object)
+ *  @param mesh Mesh with an environment map of 32768 colors (see jo_3d_set_mesh_environment())
+ *  @param smooth true: smooth, false: a tile per polygon again
+ *  @return false if the mesh has no environment map of 32768 colors, or out of memory (12 bytes per point) or of VDP1
+ *  VRAM (24 bytes per polygon: its gouraud tables)
+ *  @remarks Each polygon has its own gouraud tables (one for each frame in progress): a mesh drawn twice in a frame shows
+ *  the colors of its last draw (a reflection: draw a copy of the mesh, with fewer polygons). A polygon clipped by the near
+ *  plane, its back face: its tile
+ */
+bool                                jo_3d_set_mesh_environment_smooth(jo_3d_mesh * const mesh, const bool smooth);
+
+/** @brief Live environment map: the scene reflected in real time, in a small image (see jo_3d_render_to_image_init()),
+ *  over the middle of the picture (the reflections straight back and around them); the edge of the picture stays (the
+ *  reflections that graze the object, what is behind it)
+ *  @param mesh Mesh with an environment map of 32768 colors (see jo_3d_set_mesh_environment())
+ *  @param live true: live (call jo_3d_draw_environment_reflection() at each frame), false: the picture again
+ *  @return false if the render to image is not running, the map is not of 32768 colors, its picture or the image has
+ *  more than 131070 pixels, or out of memory (14 bytes per block of 2 x 2 texels of the picture in the image)
+ *  @remarks One live map at a time: the render to image has one image. The reflection is written into the picture: the
+ *  other meshes with the same picture show it too (their own picture: a sprite for each)
+ *  @remarks A pixel of the image fills 2 x 2 texels of the picture (a reflection of low resolution); only the pixels that
+ *  changed are written in the VRAM
+ */
+bool                                jo_3d_set_mesh_environment_live(jo_3d_mesh * const mesh, const bool live);
+
+/** @brief Draw the scene reflected by a live environment map (see jo_3d_set_mesh_environment_live()), at each frame
+ *  after the object is drawn (its position: the reflection): a mirror across the direction from the camera to the object,
+ *  seen at 160 degrees into the image of the render to image. The image of the frame before goes into its tiles
+ *  @param mesh Mesh with a live environment map
+ *  @param draw The function that draws the scene (camera with jo_3d_camera_look_at(), objects): without the object
+ *  itself (its middle is the mirror), called once
+ *  @remarks Master CPU, at the level of the camera (no object matrix pushed). What is behind the mirror is not drawn (the
+ *  near plane at the distance of the object). Its cost: the scene drawn again (smaller: less VDP1 time), the copy of the
+ *  image into the tiles (2 writes to the VRAM per pixel of the image that changed)
+ */
+void                                jo_3d_draw_environment_reflection(const jo_3d_mesh * const mesh, void (*draw)(void));
 
 #endif /* !JO_COMPILE_WITH_3D_SUPPORT */
 

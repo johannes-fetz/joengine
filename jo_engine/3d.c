@@ -45,6 +45,7 @@
 #include "jo/math.h"
 #include "jo/list.h"
 #include "jo/3d.h"
+#include "jo/render_to_image.h"
 #include "jo/profile.h"
 #include "jo/dsp.h"
 #include "jo/vdp2.h"
@@ -574,7 +575,45 @@ typedef struct
     unsigned int                            tile_step;          // The address of a tile after the previous one (/ 8)
     unsigned int                            tile_size;          // The width / 8 and the height of a tile (low word of the
                                                                 // texture words of a command)
+    jo_fixed                                (*point_normals)[3]; // Smooth: the normal at each point (object space, the mean of
+                                                                // the polygons around it), JO_NULL: a tile per polygon
+    unsigned int                            point_count;
+    jo_color                                *grid;              // Smooth: the colors of the picture (JO_3D_ENVIRONMENT_GRID
+                                                                // cells on a side, the mean of each cell)
+    unsigned int                            *grid_texels;       // The texel of the tiles at the center of each cell (live)
+    unsigned short                          *live_texels;       // Live: the blocks of 2 x 2 texels of the tiles that show the
+    unsigned short                          *live_pixels;       // image of the reflection (the pair of texels at their top, their
+    jo_color                                *live_static;       // pixel in the image), the static colors of each block (shown
+                                                                // where the image is transparent)
+    jo_color                                *live_last;         // The pixel shown by each block (only the blocks that change are
+                                                                // written)
+    unsigned int                            live_count;
+    jo_fixed                                basis[3][3];        // The axes of the reflection at the last draw (view space: right,
+                                                                // down, toward the object; master CPU)
+    jo_fixed                                distance;           // The distance of the object at the last draw (0: not drawn)
+    unsigned short                          smooth_tables;      // Smooth: the gouraud tables of the polygons (one per polygon in
+    unsigned int                            smooth_polygons;    // each of the JO_3D_CLIP_GOURAUD_SETS sets: the frames in progress)
 }                                           jo_3d_environment;
+
+/** @brief Cells on a side of the colors of a smooth environment map (see jo_3d_set_mesh_environment_smooth()) */
+# define JO_3D_ENVIRONMENT_GRID             (32)
+/** @brief The sums of a cell when its mean is computed: red, green, blue, texels */
+# define JO_3D_ENVIRONMENT_SUMS             (4)
+/** @brief A gouraud value that doesn't change the color (a component of 5 bits) */
+# define JO_3D_ENVIRONMENT_NEUTRAL          (16)
+# define JO_3D_ENVIRONMENT_COMPONENT        (0x1F)
+# define JO_3D_ENVIRONMENT_GREEN_SHIFT      (5)
+# define JO_3D_ENVIRONMENT_BLUE_SHIFT       (10)
+/** @brief The angle of view of the image of a live reflection (the widest of jo_3d_set_perspective()) */
+# define JO_3D_ENVIRONMENT_LIVE_ANGLE       (JO_DEG_TO_ANGLE(160))
+/** @brief A block of the live reflection: one pixel of its image for 2 x 2 texels (2 pairs written in 32 bits) */
+# define JO_3D_ENVIRONMENT_LIVE_BLOCK       (2)
+# define JO_3D_ENVIRONMENT_LIVE_TEXELS      (JO_3D_ENVIRONMENT_LIVE_BLOCK * JO_3D_ENVIRONMENT_LIVE_BLOCK)
+# define JO_3D_ENVIRONMENT_PAIR_SHIFT       (16)
+/** @brief The blocks of memory of the live mode, first in jo_3d_environment_release() */
+# define JO_3D_ENVIRONMENT_LIVE_BLOCKS      (4)
+/** @brief Cells of the hash table of the points welded for the smooth normals (per point) */
+# define JO_3D_ENVIRONMENT_HASH_FACTOR      (2)
 
 static jo_3d_environment                    __jo_3d_environments[JO_3D_ENVIRONMENT_MESHES];
 /** @brief The number of environment maps (0: jo_3d_environment_of() does not search, it is called for each object) */
@@ -602,6 +641,39 @@ static int                                  jo_3d_environment_of(const jo_3d_pol
         if (__jo_3d_environments[k].key == pdata)
             return (k);
     return (-1);
+}
+
+/** @brief Give back the gouraud tables of a smooth environment map (see jo_3d_set_mesh_environment_smooth()) */
+static void                                 jo_3d_environment_free_tables(jo_3d_environment * const e)
+{
+    if (e->smooth_tables != 0)
+        jo_3d_free_gouraud_tables(e->smooth_tables, e->smooth_polygons * JO_3D_CLIP_GOURAUD_SETS);
+    JO_ZERO(e->smooth_tables);
+    JO_ZERO(e->smooth_polygons);
+}
+
+/** @brief Free the memory of the smooth and live modes of an environment map (see jo_3d_set_mesh_environment_smooth(),
+ *  jo_3d_set_mesh_environment_live())
+ *  @param live_only true: the memory of the live mode only
+ */
+static void                                 jo_3d_environment_release(jo_3d_environment * const e, const bool live_only)
+{
+    void                                    **blocks[] = {(void **)&e->live_texels, (void **)&e->live_pixels, (void **)&e->live_static,
+                                                          (void **)&e->live_last, (void **)&e->point_normals, (void **)&e->grid,
+                                                          (void **)&e->grid_texels};
+    int                                     i;
+
+    for (JO_ZERO(i); i < (live_only ? JO_3D_ENVIRONMENT_LIVE_BLOCKS : JO_COUNT_OF(blocks)); ++i)
+        if (*blocks[i] != JO_NULL)
+        {
+            jo_free(*blocks[i]);
+            *blocks[i] = JO_NULL;
+        }
+    JO_ZERO(e->live_count);
+    if (live_only)
+        return;
+    jo_3d_environment_free_tables(e);
+    JO_ZERO(e->distance);
 }
 
 
@@ -943,7 +1015,10 @@ void                                        __jo_3d_forget_sprites_from(const in
     // The environment maps
     for (JO_ZERO(i); i < JO_3D_ENVIRONMENT_MESHES; ++i)
         if (__jo_3d_environments[i].key != JO_NULL && __jo_3d_environments[i].first_sprite >= sprite_id)
+        {
+            jo_3d_environment_release(&__jo_3d_environments[i], false);
             __jo_3d_environments[i].key = JO_NULL;
+        }
     jo_3d_count_environments();
     // The tinted copies (and the meshes: their tables are sprites added before them)
     for (JO_ZERO(i); i < JO_3D_TINT_MESHES; ++i)
@@ -989,6 +1064,7 @@ void                                        __jo_3d_forget_environment(const jo_
     if (k < 0)
         return;
     sprite = __jo_3d_environments[k].first_sprite;
+    jo_3d_environment_release(&__jo_3d_environments[k], false);
     __jo_3d_environments[k].key = JO_NULL;
     jo_3d_count_environments();
     // (its tiles given back when they are the last sprite)
@@ -7303,43 +7379,81 @@ static bool                                 jo_3d_draw_polygon_general(const jo_
     return (result);
 }
 
+/** @brief The axes of the reflection of an object (once per object): right and down across the direction from the camera
+ *  to the object (the view seen from the camera when the object is straight ahead: the reflection changes when it moves on
+ *  the screen), in model space (normalized: the scale of the object). Kept in the map for its live reflection (master CPU)
+ *  @param s State of the loop
+ *  @param e Environment map of the object
+ */
+static void                                 jo_3d_environment_axes(jo_3d_draw_state * const s, jo_3d_environment * const e)
+{
+    jo_fixed                                (*m)[3];
+    jo_vector_fixed                         basis[3];
+    jo_fixed                                distance;
+    jo_fixed                                length;
+    int                                     k;
+    int                                     i;
+
+    m = s->ctx->matrix;
+    basis[2].x = m[3][0];
+    basis[2].y = m[3][1];
+    basis[2].z = m[3][2];
+    distance = jo_vector_fixed_length(&basis[2]);
+    if (distance > 0)
+        jo_vector_fixed_normalize(&basis[2], &basis[2]);
+    else
+    {
+        JO_ZERO(basis[2].x);
+        JO_ZERO(basis[2].y);
+        basis[2].z = JO_FIXED_1;
+    }
+    // (right: across the direction in the horizontal plane of the view; down: direction x right)
+    basis[0].x = basis[2].z;
+    JO_ZERO(basis[0].y);
+    basis[0].z = -basis[2].x;
+    if ((JO_ABS(basis[0].x) | JO_ABS(basis[0].z)) == 0)
+        basis[0].x = JO_FIXED_1;
+    jo_vector_fixed_normalize(&basis[0], &basis[0]);
+    jo_vector_fixed_cross(&basis[2], &basis[0], &basis[1]);
+    for (JO_ZERO(k); k < 2; ++k)
+    {
+        for (JO_ZERO(i); i < 3; ++i)
+            s->env_axes[k][i] = jo_fixed_dot(m[i], (const jo_fixed *)&basis[k]);
+        length = jo_fixed_sqrt(jo_3d_squared_length((const jo_pos3D_fixed *)s->env_axes[k]));
+        if (length > 0)
+            for (JO_ZERO(i); i < 3; ++i)
+                s->env_axes[k][i] = jo_fixed_div(s->env_axes[k][i], length);
+    }
+    s->env_ready = true;
+    if (!s->ctx->slave)
+    {
+        for (JO_ZERO(k); k < 3; ++k)
+        {
+            e->basis[k][0] = basis[k].x;
+            e->basis[k][1] = basis[k].y;
+            e->basis[k][2] = basis[k].z;
+        }
+        e->distance = distance;
+    }
+}
+
 /** @brief The tile of the environment map of a polygon (the words of the texture of the command, see jo_3d_emit_polygon()) */
 static unsigned int                         jo_3d_environment_tile(jo_3d_draw_state * const s, const jo_3d_polygon * const p)
 {
-    const jo_3d_environment                 *e;
-    jo_fixed                                (*m)[3];
-    jo_fixed                                length;
+    jo_3d_environment                       *e;
     jo_fixed                                u;
     jo_fixed                                v;
     int                                     i;
     int                                     j;
-    int                                     k;
 
     e = &__jo_3d_environments[s->ctx->environment];
     // (no tile: not an environment map. A program without them: the compiler saw a division by 0 in this function and called
     // abort() there, it linked the signals of the C library and their data, about 2.5 KB)
     if (e->tiles <= 0)
         return (0);
-    // The X and Y axes of the view in model space (the rows of the rotation, normalized: the scale of the object)
     if (!s->env_ready)
-    {
-        m = s->ctx->matrix;
-        for (JO_ZERO(k); k < 2; ++k)
-        {
-            s->env_axes[k][0] = m[0][k];
-            s->env_axes[k][1] = m[1][k];
-            s->env_axes[k][2] = m[2][k];
-            length = jo_fixed_sqrt(jo_3d_squared_length((const jo_pos3D_fixed *)s->env_axes[k]));
-            if (length > 0)
-            {
-                s->env_axes[k][0] = jo_fixed_div(s->env_axes[k][0], length);
-                s->env_axes[k][1] = jo_fixed_div(s->env_axes[k][1], length);
-                s->env_axes[k][2] = jo_fixed_div(s->env_axes[k][2], length);
-            }
-        }
-        s->env_ready = true;
-    }
-    // The normal in the view: -1 to 1 on X (left to right) and Y (top to bottom): the tile (i, j)
+        jo_3d_environment_axes(s, e);
+    // The normal across the direction of the object: -1 to 1 to the right and down: the tile (i, j)
     u = jo_fixed_dot((const jo_fixed *)&p->normal, s->env_axes[0]);
     v = jo_fixed_dot((const jo_fixed *)&p->normal, s->env_axes[1]);
     i = (int)(((long long)(u + JO_FIXED_1) * e->tiles) >> 17);
@@ -7456,6 +7570,7 @@ bool                                        jo_3d_set_mesh_environment(jo_3d_mes
     if (k >= JO_3D_ENVIRONMENT_MESHES)
         return (false);
     e = &__jo_3d_environments[k];
+    jo_3d_environment_release(e, false);
     // The tiles one under the other (tile (i, j) from the line (j * tiles + i) * th, see jo_3d_environment_tile()); the
     // picture read in the VRAM (it may still be on its way there: the DMA). 256 colors: a byte per pixel, the colors of the
     // palette of the sprites (the 8 bits sprites of the 640 pixels modes)
@@ -7535,6 +7650,523 @@ bool                                        jo_3d_set_mesh_polygon_environment(j
         // Textured by a tile (an RGB texture: the gouraud table of the polygon tints it)
         a->draw_mode = (a->draw_mode & ~JO_VDP1_COLOR_MODE_MASK) | JO_VDP1_COLOR_MODE_RGB;
     return (true);
+}
+
+bool                                        jo_3d_set_mesh_all_polygons_environment(jo_3d_mesh * const mesh)
+{
+    unsigned int                            index;
+
+    if (mesh == JO_NULL || jo_3d_environment_of(&mesh->data) < 0)
+        return (false);
+    for (JO_ZERO(index); index < mesh->data.polygon_count; ++index)
+        jo_3d_set_mesh_polygon_environment(mesh, index);
+    return (true);
+}
+
+/** @brief The texel of the tiles of an environment map at a pixel of its picture (see jo_3d_set_mesh_environment(): the
+ *  tiles one under the other) */
+static  __jo_force_inline unsigned int      jo_3d_environment_texel(const jo_3d_environment * const e, const int tile_width,
+                                                                    const int tile_height, const int x, const int y)
+{
+    return ((unsigned int)(((y / tile_height) * e->tiles + x / tile_width) * tile_height + y % tile_height) * (unsigned int)tile_width +
+            (unsigned int)(x % tile_width));
+}
+
+/** @brief The size of a tile of an environment map (its width and height in pixels) */
+static void                                 jo_3d_environment_tile_size(const jo_3d_environment * const e, int * const width, int * const height)
+{
+    *width = (int)JO_MULT_BY_8(e->tile_size >> 8);
+    *height = (int)(e->tile_size & 0xFF);
+}
+
+/** @brief A texel added to the sums of its cell (see jo_3d_environment_make_grid()) */
+static  __jo_force_inline void              jo_3d_environment_add_texel(unsigned int * const s, const unsigned int c)
+{
+    s[0] += c & JO_3D_ENVIRONMENT_COMPONENT;
+    s[1] += (c >> JO_3D_ENVIRONMENT_GREEN_SHIFT) & JO_3D_ENVIRONMENT_COMPONENT;
+    s[2] += (c >> JO_3D_ENVIRONMENT_BLUE_SHIFT) & JO_3D_ENVIRONMENT_COMPONENT;
+    ++s[3];
+}
+
+/** @brief The colors of the cells of a smooth environment map, from its tiles in the VRAM (the mean of each cell, or its
+ *  center only: the live reflection at each frame) */
+static void                                 jo_3d_environment_make_grid(jo_3d_environment * const e, const bool center_only)
+{
+    const volatile jo_color                 *tiles;
+    unsigned int                            (*sums)[JO_3D_ENVIRONMENT_SUMS];
+    unsigned int                            *s;
+    unsigned char                           *columns;
+    unsigned int                            texel;
+    unsigned int                            pair;
+    int                                     tw;
+    int                                     th;
+    int                                     row;
+    int                                     cell;
+    int                                     i;
+    int                                     j;
+    int                                     x;
+    int                                     y;
+
+    tiles = (const volatile jo_color *)(JO_VDP1_VRAM + JO_MULT_BY_8(__jo_sprite_def[e->sprite].adr));
+    jo_3d_environment_tile_size(e, &tw, &th);
+    sums = center_only ? JO_NULL : (unsigned int (*)[JO_3D_ENVIRONMENT_SUMS])jo_malloc(JO_3D_ENVIRONMENT_GRID * JO_3D_ENVIRONMENT_GRID * sizeof(*sums));
+    columns = sums == JO_NULL ? JO_NULL : (unsigned char *)jo_malloc((unsigned int)(tw * e->tiles));
+    if (columns == JO_NULL)
+    {
+        if (sums != JO_NULL)
+            jo_free(sums);
+        for (JO_ZERO(cell); cell < JO_3D_ENVIRONMENT_GRID * JO_3D_ENVIRONMENT_GRID; ++cell)
+            e->grid[cell] = tiles[e->grid_texels[cell]];
+        return;
+    }
+    // The mean of each cell: the texels read in the order of the VRAM, the cell of each column computed once
+    jo_memset(sums, 0, JO_3D_ENVIRONMENT_GRID * JO_3D_ENVIRONMENT_GRID * sizeof(*sums));
+    for (JO_ZERO(x); x < tw * e->tiles; ++x)
+        columns[x] = (unsigned char)(x * JO_3D_ENVIRONMENT_GRID / (tw * e->tiles));
+    JO_ZERO(texel);
+    for (JO_ZERO(j); j < e->tiles; ++j)
+        for (JO_ZERO(i); i < e->tiles; ++i)
+            for (JO_ZERO(y); y < th; ++y)
+            {
+                row = ((j * th + y) * JO_3D_ENVIRONMENT_GRID / (th * e->tiles)) * JO_3D_ENVIRONMENT_GRID;
+                // (2 texels per read: an access to the VRAM is slow, a tile is 8 texels wide at least)
+                for (JO_ZERO(x); x < tw; x += 2, texel += 2)
+                {
+                    pair = *(const volatile unsigned int *)&tiles[texel];
+                    jo_3d_environment_add_texel(sums[row + columns[i * tw + x]], pair >> JO_3D_ENVIRONMENT_PAIR_SHIFT);
+                    jo_3d_environment_add_texel(sums[row + columns[i * tw + x + 1]], pair);
+                }
+            }
+    for (JO_ZERO(cell); cell < JO_3D_ENVIRONMENT_GRID * JO_3D_ENVIRONMENT_GRID; ++cell)
+    {
+        s = sums[cell];
+        if (s[3] != 0)
+            e->grid[cell] = (jo_color)(JO_COLOR_SATURN_MSB | (s[0] / s[3]) | ((s[1] / s[3]) << JO_3D_ENVIRONMENT_GREEN_SHIFT) |
+                                       ((s[2] / s[3]) << JO_3D_ENVIRONMENT_BLUE_SHIFT));
+        else
+            e->grid[cell] = tiles[e->grid_texels[cell]];
+    }
+    jo_free(columns);
+    jo_free(sums);
+}
+
+/** @brief The normal at each point of a mesh: the mean of the normals of its polygons, the points at the same place welded
+ *  (a mesh made of separate quads: its edges smooth too)
+ *  @return false if out of memory
+ */
+static bool                                 jo_3d_environment_point_normals(jo_3d_environment * const e, const jo_3d_mesh * const mesh)
+{
+    const jo_pos3D_fixed                    *points;
+    jo_vector_fixed                         n;
+    unsigned int                            *hash;
+    unsigned int                            *welded;
+    unsigned int                            size;
+    unsigned int                            h;
+    unsigned int                            k;
+    unsigned int                            q;
+    int                                     c;
+
+    points = mesh->data.points;
+    e->point_count = mesh->data.point_count;
+    for (size = 1; size < e->point_count * JO_3D_ENVIRONMENT_HASH_FACTOR; size = JO_MULT_BY_2(size))
+        ;
+    e->point_normals = (jo_fixed (*)[3])jo_malloc(e->point_count * sizeof(*e->point_normals));
+    hash = (unsigned int *)jo_malloc((size + e->point_count) * sizeof(unsigned int));
+    if (e->point_normals == JO_NULL || hash == JO_NULL)
+    {
+        if (hash != JO_NULL)
+            jo_free(hash);
+        return (false);
+    }
+    // (each point: the first point at its place, by a hash of its position, open addressing)
+    welded = hash + size;
+    for (JO_ZERO(k); k < size; ++k)
+        hash[k] = 0xffffffffu;
+    for (JO_ZERO(k); k < e->point_count; ++k)
+    {
+        h = (unsigned int)points[k].x * 73856093u ^ (unsigned int)points[k].y * 19349663u ^ (unsigned int)points[k].z * 83492791u;
+        // (the high bits folded: the points at whole positions have their low 16 bits at 0, all in the same cell)
+        h = (h ^ (h >> 16)) & (size - 1);
+        while (hash[h] != 0xffffffffu && (points[hash[h]].x != points[k].x || points[hash[h]].y != points[k].y || points[hash[h]].z != points[k].z))
+            h = (h + 1) & (size - 1);
+        if (hash[h] == 0xffffffffu)
+            hash[h] = k;
+        welded[k] = hash[h];
+        JO_ZERO(e->point_normals[k][0]);
+        JO_ZERO(e->point_normals[k][1]);
+        JO_ZERO(e->point_normals[k][2]);
+    }
+    for (JO_ZERO(k); k < mesh->data.polygon_count; ++k)
+        for (JO_ZERO(c); c < 4; ++c)
+        {
+            // (a triangle repeats its last vertex: counted once)
+            if (c == 3 && mesh->data.polygons[k].vertices[3] == mesh->data.polygons[k].vertices[2])
+                continue;
+            q = welded[mesh->data.polygons[k].vertices[c]];
+            e->point_normals[q][0] += mesh->data.polygons[k].normal.x;
+            e->point_normals[q][1] += mesh->data.polygons[k].normal.y;
+            e->point_normals[q][2] += mesh->data.polygons[k].normal.z;
+        }
+    for (JO_ZERO(k); k < e->point_count; ++k)
+    {
+        q = welded[k];
+        n.x = e->point_normals[q][0];
+        n.y = e->point_normals[q][1];
+        n.z = e->point_normals[q][2];
+        jo_vector_fixed_normalize(&n, &n);
+        e->point_normals[k][0] = n.x;
+        e->point_normals[k][1] = n.y;
+        e->point_normals[k][2] = n.z;
+    }
+    jo_free(hash);
+    return (true);
+}
+
+bool                                        jo_3d_set_mesh_environment_smooth(jo_3d_mesh * const mesh, const bool smooth)
+{
+    jo_3d_environment                       *e;
+    int                                     tw;
+    int                                     th;
+    int                                     cell;
+    int                                     other;
+    int                                     k;
+
+    k = mesh != JO_NULL ? jo_3d_environment_of(&mesh->data) : -1;
+    if (k < 0)
+        return (false);
+    e = &__jo_3d_environments[k];
+    if (!smooth)
+    {
+        if (e->point_normals != JO_NULL)
+            jo_free(e->point_normals);
+        e->point_normals = JO_NULL;
+        jo_3d_environment_free_tables(e);
+        return (true);
+    }
+    if (e->point_normals != JO_NULL)
+        return (true);
+    if (__jo_sprite_pic[e->sprite].color_mode != JO_VDP1_TEXTURE_SIZE_SHIFT_32K_COLORS)
+        return (false);
+    if (e->grid == JO_NULL)
+    {
+        e->grid = (jo_color *)jo_malloc(JO_3D_ENVIRONMENT_GRID * JO_3D_ENVIRONMENT_GRID * sizeof(jo_color));
+        e->grid_texels = (unsigned int *)jo_malloc(JO_3D_ENVIRONMENT_GRID * JO_3D_ENVIRONMENT_GRID * sizeof(unsigned int));
+        if (e->grid == JO_NULL || e->grid_texels == JO_NULL)
+        {
+            jo_3d_environment_release(e, false);
+            return (false);
+        }
+        // (the cells of the same picture, of another mesh: copied)
+        for (JO_ZERO(other); other < JO_3D_ENVIRONMENT_MESHES; ++other)
+            if (other != k && __jo_3d_environments[other].grid != JO_NULL && __jo_3d_environments[other].sprite == e->sprite &&
+                __jo_3d_environments[other].tiles == e->tiles)
+                break;
+        if (other < JO_3D_ENVIRONMENT_MESHES)
+        {
+            jo_memcpy(e->grid, __jo_3d_environments[other].grid, JO_3D_ENVIRONMENT_GRID * JO_3D_ENVIRONMENT_GRID * sizeof(jo_color));
+            jo_memcpy(e->grid_texels, __jo_3d_environments[other].grid_texels,
+                      JO_3D_ENVIRONMENT_GRID * JO_3D_ENVIRONMENT_GRID * sizeof(unsigned int));
+        }
+        else
+        {
+            jo_3d_environment_tile_size(e, &tw, &th);
+            for (JO_ZERO(cell); cell < JO_3D_ENVIRONMENT_GRID * JO_3D_ENVIRONMENT_GRID; ++cell)
+                e->grid_texels[cell] = jo_3d_environment_texel(e, tw, th,
+                                                               ((cell % JO_3D_ENVIRONMENT_GRID) * 2 + 1) * tw * e->tiles / (JO_3D_ENVIRONMENT_GRID * 2),
+                                                               ((cell / JO_3D_ENVIRONMENT_GRID) * 2 + 1) * th * e->tiles / (JO_3D_ENVIRONMENT_GRID * 2));
+            jo_dma_wait();
+            jo_3d_environment_make_grid(e, false);
+        }
+    }
+    e->smooth_tables = jo_3d_add_gouraud_tables(JO_NULL, mesh->data.polygon_count * JO_3D_CLIP_GOURAUD_SETS);
+    if (e->smooth_tables != 0)
+        e->smooth_polygons = mesh->data.polygon_count;
+    if (e->smooth_tables == 0 || !jo_3d_environment_point_normals(e, mesh))
+    {
+        jo_3d_set_mesh_environment_smooth(mesh, false);
+        return (false);
+    }
+    return (true);
+}
+
+/** @brief The blocks of 2 x 2 texels of the tiles of an environment map seen in the image of its live reflection, and their pixels
+ *  (see jo_3d_set_mesh_environment_live()). The image: the scene reflected by a mirror across the direction of the object,
+ *  seen with the angle JO_3D_ENVIRONMENT_LIVE_ANGLE. The point (u, v) of the picture is the normal sin(b) (the reflection
+ *  turned by 2 b): the ray of the camera at tan(2 b) = 2 sin(b) cos(b) / (1 - 2 sin(b)^2) from the axis of the image
+ *  @param fill false: count them, true: write them
+ *  @return The count
+ */
+static unsigned int                         jo_3d_environment_live_map(jo_3d_environment * const e, const jo_img * const image,
+                                                                       const bool fill)
+{
+    const volatile jo_color                 *tiles;
+    jo_color                                *s;
+    jo_fixed                                focal;
+    jo_fixed                                u;
+    jo_fixed                                v;
+    jo_fixed                                r2;
+    jo_fixed                                scale;
+    unsigned int                            count;
+    unsigned int                            t;
+    int                                     tw;
+    int                                     th;
+    int                                     width;
+    int                                     height;
+    int                                     x;
+    int                                     y;
+    int                                     px;
+    int                                     py;
+
+    jo_3d_environment_tile_size(e, &tw, &th);
+    width = tw * e->tiles;
+    height = th * e->tiles;
+    // (the distance of the screen for the angle of the image, see __jo_3d_set_perspective())
+    focal = jo_fixed_div(__jo_screen.width_2 * jo_cos_angle(JO_DIV_BY_2(JO_3D_ENVIRONMENT_LIVE_ANGLE)),
+                         jo_sin_angle(JO_DIV_BY_2(JO_3D_ENVIRONMENT_LIVE_ANGLE)));
+    tiles = (const volatile jo_color *)(JO_VDP1_VRAM + JO_MULT_BY_8(__jo_sprite_def[e->sprite].adr));
+    JO_ZERO(count);
+    for (JO_ZERO(y); y < height; y += JO_3D_ENVIRONMENT_LIVE_BLOCK)
+        for (JO_ZERO(x); x < width; x += JO_3D_ENVIRONMENT_LIVE_BLOCK)
+        {
+            u = (jo_fixed)((JO_INT_TO_FIXED(JO_MULT_BY_2(x + 1))) / width) - JO_FIXED_1;
+            v = (jo_fixed)((JO_INT_TO_FIXED(JO_MULT_BY_2(y + 1))) / height) - JO_FIXED_1;
+            r2 = jo_fixed_mult(u, u) + jo_fixed_mult(v, v);
+            // (the rays of the camera behind it: the edge of the ball, out of the image)
+            if (JO_MULT_BY_2(r2) >= JO_FIXED_1)
+                continue;
+            scale = jo_fixed_div(JO_MULT_BY_2(jo_fixed_sqrt(JO_FIXED_1 - r2)), JO_FIXED_1 - JO_MULT_BY_2(r2));
+            px = JO_DIV_BY_2(image->width) + JO_FIXED_TO_INT(jo_fixed_mult(jo_fixed_mult(u, scale), focal));
+            py = JO_DIV_BY_2(image->height) + JO_FIXED_TO_INT(jo_fixed_mult(jo_fixed_mult(v, scale), focal));
+            if (px < 0 || py < 0 || px >= image->width || py >= image->height)
+                continue;
+            if (fill)
+            {
+                t = jo_3d_environment_texel(e, tw, th, x, y);
+                e->live_texels[count] = (unsigned short)JO_DIV_BY_2(t);
+                e->live_pixels[count] = (unsigned short)(py * image->width + px);
+                s = &e->live_static[count * JO_3D_ENVIRONMENT_LIVE_TEXELS];
+                s[0] = tiles[t];
+                s[1] = tiles[t + 1];
+                s[2] = tiles[t + tw];
+                s[3] = tiles[t + tw + 1];
+            }
+            ++count;
+        }
+    return (count);
+}
+
+bool                                        jo_3d_set_mesh_environment_live(jo_3d_mesh * const mesh, const bool live)
+{
+    jo_3d_environment                       *e;
+    const jo_img                            *image;
+    volatile unsigned int                   *pairs;
+    const unsigned int                      *s;
+    unsigned int                            count;
+    unsigned int                            i;
+    int                                     tw;
+    int                                     th;
+    int                                     k;
+
+    k = mesh != JO_NULL ? jo_3d_environment_of(&mesh->data) : -1;
+    if (k < 0)
+        return (false);
+    e = &__jo_3d_environments[k];
+    jo_3d_environment_tile_size(e, &tw, &th);
+    pairs = (volatile unsigned int *)(JO_VDP1_VRAM + JO_MULT_BY_8(__jo_sprite_def[e->sprite].adr));
+    if (!live)
+    {
+        // (the picture again)
+        for (JO_ZERO(i); i < e->live_count; ++i)
+        {
+            s = (const unsigned int *)&e->live_static[i * JO_3D_ENVIRONMENT_LIVE_TEXELS];
+            pairs[e->live_texels[i]] = s[0];
+            pairs[e->live_texels[i] + JO_DIV_BY_2(tw)] = s[1];
+        }
+        if (e->grid != JO_NULL && e->live_count != 0)
+            jo_3d_environment_make_grid(e, false);
+        jo_3d_environment_release(e, true);
+        return (true);
+    }
+    if (e->live_count != 0)
+        return (true);
+    image = jo_3d_render_to_image_get();
+    if (image == JO_NULL || __jo_sprite_pic[e->sprite].color_mode != JO_VDP1_TEXTURE_SIZE_SHIFT_32K_COLORS ||
+        (tw % JO_3D_ENVIRONMENT_LIVE_BLOCK) != 0 || (th % JO_3D_ENVIRONMENT_LIVE_BLOCK) != 0 ||
+        JO_DIV_BY_2(tw * th * e->tiles * e->tiles) > 0xffff || image->width * image->height > 0xffff)
+        return (false);
+    jo_dma_wait();
+    count = jo_3d_environment_live_map(e, image, false);
+    e->live_texels = (unsigned short *)jo_malloc(count * sizeof(unsigned short));
+    e->live_pixels = (unsigned short *)jo_malloc(count * sizeof(unsigned short));
+    e->live_static = (jo_color *)jo_malloc(count * JO_3D_ENVIRONMENT_LIVE_TEXELS * sizeof(jo_color));
+    e->live_last = (jo_color *)jo_malloc(count * sizeof(jo_color));
+    if (count == 0 || e->live_texels == JO_NULL || e->live_pixels == JO_NULL || e->live_static == JO_NULL || e->live_last == JO_NULL)
+    {
+        jo_3d_set_mesh_environment_live(mesh, false);
+        return (false);
+    }
+    e->live_count = jo_3d_environment_live_map(e, image, true);
+    jo_memset(e->live_last, 0, count * sizeof(jo_color));
+    return (true);
+}
+
+void                                        jo_3d_draw_environment_reflection(const jo_3d_mesh * const mesh, void (*draw)(void))
+{
+    jo_3d_environment                       *e;
+    const jo_img                            *image;
+    volatile unsigned int                   *pairs;
+    const unsigned int                      *s;
+    jo_pos3D_fixed                          normal;
+    jo_angle                                angle;
+    unsigned int                            c;
+    unsigned int                            i;
+    int                                     below;
+    int                                     tw;
+    int                                     th;
+    int                                     k;
+
+    k = mesh != JO_NULL ? jo_3d_environment_of(&mesh->data) : -1;
+    if (k < 0 || __jo_3d_environments[k].live_count == 0 || (image = jo_3d_render_to_image_get()) == JO_NULL)
+        return;
+    e = &__jo_3d_environments[k];
+    // The image of the frame before into the tiles (its transparent pixels: the picture)
+    jo_3d_environment_tile_size(e, &tw, &th);
+    below = JO_DIV_BY_2(tw);
+    pairs = (volatile unsigned int *)(JO_VDP1_VRAM + JO_MULT_BY_8(__jo_sprite_def[e->sprite].adr));
+    for (JO_ZERO(i); i < e->live_count; ++i)
+    {
+        c = image->data[e->live_pixels[i]];
+        if (c == e->live_last[i])
+            continue;
+        e->live_last[i] = (jo_color)c;
+        if (c != 0)
+        {
+            c |= c << JO_3D_ENVIRONMENT_PAIR_SHIFT;
+            pairs[e->live_texels[i]] = c;
+            pairs[e->live_texels[i] + below] = c;
+        }
+        else
+        {
+            s = (const unsigned int *)&e->live_static[i * JO_3D_ENVIRONMENT_LIVE_TEXELS];
+            pairs[e->live_texels[i]] = s[0];
+            pairs[e->live_texels[i] + below] = s[1];
+        }
+    }
+    if (e->grid != JO_NULL)
+        jo_3d_environment_make_grid(e, true);
+    if (e->distance <= 0)
+        return;
+    // The scene reflected by the mirror across the direction of the object (through its center), seen along this
+    // direction: what is behind the mirror cut by the near plane at the distance of the object
+    angle = __jo_3d_perspective_angle;
+    __jo_3d_set_perspective(JO_3D_ENVIRONMENT_LIVE_ANGLE);
+    __jo_vdp1_near_z = JO_MAX(__jo_vdp1_near_z, e->distance);
+    jo_3d_render_to_image_begin();
+    jo_3d_push_matrix();
+    {
+        for (JO_ZERO(k); k < 3; ++k)
+        {
+            JO_3D_CURRENT_MATRIX[k][0] = e->basis[0][k];
+            JO_3D_CURRENT_MATRIX[k][1] = e->basis[1][k];
+            JO_3D_CURRENT_MATRIX[k][2] = e->basis[2][k];
+            JO_ZERO(JO_3D_CURRENT_MATRIX[3][k]);
+        }
+        normal.x = e->basis[2][0];
+        normal.y = e->basis[2][1];
+        normal.z = e->basis[2][2];
+        jo_3d_reflect_matrix(&normal, e->distance);
+        jo_3d_set_mirror(true);
+        draw();
+        jo_3d_set_mirror(false);
+    }
+    jo_3d_pop_matrix();
+    jo_3d_render_to_image_end();
+    __jo_3d_set_perspective(angle);
+}
+
+/** @brief The cell of the colors of a smooth environment map for a normal (-1 to 1 to the right and down, see
+ *  jo_3d_environment_axes()) */
+static  __jo_force_inline int               jo_3d_environment_cell(const jo_fixed u, const jo_fixed v)
+{
+    int                                     i;
+    int                                     j;
+
+    i = (int)(((long long)(u + JO_FIXED_1) * JO_3D_ENVIRONMENT_GRID) >> 17);
+    j = (int)(((long long)(v + JO_FIXED_1) * JO_3D_ENVIRONMENT_GRID) >> 17);
+    return (JO_CLAMP(j, 0, JO_3D_ENVIRONMENT_GRID - 1) * JO_3D_ENVIRONMENT_GRID + JO_CLAMP(i, 0, JO_3D_ENVIRONMENT_GRID - 1));
+}
+
+/** @brief A component of a gouraud color: the one of a vertex minus the one of the polygon, neutral at 16 */
+static  __jo_force_inline unsigned int      jo_3d_environment_shade(const int vertex, const int polygon)
+{
+    return ((unsigned int)JO_CLAMP(vertex - polygon + JO_3D_ENVIRONMENT_NEUTRAL, 0, JO_3D_ENVIRONMENT_COMPONENT));
+}
+
+/** @brief The 4 vertices of a polygon projected (transformed by this object, not behind the near plane, not far out of the
+ *  view) */
+static  __jo_force_inline bool              jo_3d_environment_projected(const jo_3d_polygon_loop * const k, const jo_3d_polygon * const p)
+{
+    int                                     i;
+
+    for (JO_ZERO(i); i < 4; ++i)
+        if (p->vertices[i] >= k->count || (k->vertices[p->vertices[i]].zc & (JO_3D_CODE_NEAR | JO_3D_CODE_VIEW)))
+            return (false);
+    return (true);
+}
+
+/** @brief Draw a polygon of a smooth environment map: no texture, the color of the environment at each of its vertices
+ *  blended by the gouraud shading (the color of the polygon: their mean, the table: each one minus the mean)
+ *  @return false if the command table is full
+ */
+static bool                                 jo_3d_draw_environment_smooth(const jo_3d_polygon_loop * const k, const jo_3d_polygon * const p,
+                                                                          const jo_3d_polygon_attribute * const a, jo_3d_environment * const e)
+{
+    jo_3d_polygon_attribute                 flat;
+    volatile unsigned int                   *table;
+    unsigned int                            colors[4];
+    unsigned int                            grda;
+    const jo_fixed                          *n;
+    int                                     rgb[4][3];
+    int                                     base[3];
+    jo_color                                c;
+    int                                     i;
+
+    if (!k->state->env_ready)
+        jo_3d_environment_axes(k->state, e);
+    base[0] = base[1] = base[2] = 0;
+    for (JO_ZERO(i); i < 4; ++i)
+    {
+        n = e->point_normals[p->vertices[i]];
+        c = e->grid[jo_3d_environment_cell(jo_fixed_dot(n, k->state->env_axes[0]), jo_fixed_dot(n, k->state->env_axes[1]))];
+        base[0] += (rgb[i][0] = c & JO_3D_ENVIRONMENT_COMPONENT);
+        base[1] += (rgb[i][1] = (c >> JO_3D_ENVIRONMENT_GREEN_SHIFT) & JO_3D_ENVIRONMENT_COMPONENT);
+        base[2] += (rgb[i][2] = (c >> JO_3D_ENVIRONMENT_BLUE_SHIFT) & JO_3D_ENVIRONMENT_COMPONENT);
+    }
+    base[0] = JO_DIV_BY_4(base[0]);
+    base[1] = JO_DIV_BY_4(base[1]);
+    base[2] = JO_DIV_BY_4(base[2]);
+    for (JO_ZERO(i); i < 4; ++i)
+        colors[i] = jo_3d_environment_shade(rgb[i][0], base[0]) |
+                    (jo_3d_environment_shade(rgb[i][1], base[1]) << JO_3D_ENVIRONMENT_GREEN_SHIFT) |
+                    (jo_3d_environment_shade(rgb[i][2], base[2]) << JO_3D_ENVIRONMENT_BLUE_SHIFT);
+    flat = *a;
+    flat.sort = (unsigned char)(a->sort & ~(JO_3D_USE_TEXTURE | JO_3D_USE_LIGHT | JO_3D_USE_PALETTE));
+    flat.texture_id = JO_3D_NO_TEXTURE;
+    flat.draw_mode = (unsigned short)(JO_VDP1_COLOR_MODE_RGB | JO_VDP1_COLOR_CALC_GOURAUD | JO_VDP1_DIRECTION_DRAW_MODE(JO_VDP1_POLYGON) |
+                                      jo_3d_kept_draw_mode(a, false));
+    flat.color = (unsigned short)(JO_COLOR_SATURN_MSB | base[0] | (base[1] << JO_3D_ENVIRONMENT_GREEN_SHIFT) | (base[2] << JO_3D_ENVIRONMENT_BLUE_SHIFT));
+    // (the table of the polygon in the set of the frame; 2 writes of 32 bits: an access to the VRAM is slow)
+    grda = e->smooth_tables + (*(volatile unsigned int *)JO_CACHE_THROUGH(&__jo_3d_clip_table_base) / JO_3D_CLIP_GOURAUD_TABLES) * e->smooth_polygons + (unsigned int)(p - k->state->polygons);
+    table = (volatile unsigned int *)(JO_VDP1_VRAM + JO_MULT_BY_8(grda));
+    table[0] = (colors[0] << JO_3D_ENVIRONMENT_PAIR_SHIFT) | colors[1];
+    table[1] = (colors[2] << JO_3D_ENVIRONMENT_PAIR_SHIFT) | colors[3];
+    flat.gouraud_table = (unsigned short)(grda - k->state->ctx->gouraud_offset);
+    flat.direction = JO_VDP1_DIRECTION_COMMAND(JO_VDP1_POLYGON);
+    // (a back face would be drawn with its vertices mirrored, the colors of its table in the wrong order)
+    flat.plane = JO_3D_SINGLE_PLANE;
+    return (jo_3d_emit_polygon_call(k->state->ctx, &k->vertices[p->vertices[0]], &k->vertices[p->vertices[1]],
+                                    &k->vertices[p->vertices[2]], &k->vertices[p->vertices[3]], JO_NULL, p, &flat, k->commands,
+                                    k->keys, k->reserved, k->used, k->state->light));
 }
 
 /** @brief A polygon with the tile of the environment map upright on the screen (see jo_3d_draw_environment_polygon())
@@ -7660,6 +8292,11 @@ static bool                                 jo_3d_draw_environment_polygon(const
                    __jo_sprite_mean_color[a->texture_id] == 0 && (ctx->forced_key >= 0 || (a->sort & JO_3D_SORT_MASK) == JO_3D_SORT_CENTER);
         }
     }
+    // Smooth: the colors of the environment at the vertices (all projected: the gouraud colors of the parts of a polygon
+    // clipped by the near plane are not known)
+    if (__jo_3d_environments[ctx->environment].point_normals != JO_NULL &&
+        (unsigned int)(p - k->state->polygons) < __jo_3d_environments[ctx->environment].smooth_polygons && jo_3d_environment_projected(k, p))
+        return (jo_3d_draw_environment_smooth(k, p, a, &__jo_3d_environments[ctx->environment]));
     ctx->texture_words = jo_3d_environment_tile(k->state, p);
     // The tile kept upright on the screen (a reflection doesn't turn with the polygon): its vertices rotated
     q = jo_3d_environment_upright(k, p, a, &upright);
@@ -10437,6 +11074,70 @@ jo_3d_mesh                  *jo_3d_create_sphere(const int radius, const unsigne
     // Closed shape: the back faces are never visible
     for (JO_ZERO(slice); slice < mesh->data.polygon_count; ++slice)
         mesh->data.attributes[slice].plane = JO_3D_SINGLE_PLANE;
+    return (mesh);
+}
+
+jo_3d_mesh                  *jo_3d_create_torus(const int radius, const int tube_radius, const unsigned int segments, const unsigned int sides)
+{
+    jo_3d_mesh              *mesh;
+    jo_3d_polygon           *polygon;
+    jo_pos3D_fixed          *p;
+    jo_fixed                ring_sin;
+    jo_fixed                ring_cos;
+    jo_fixed                tube_sin;
+    jo_fixed                tube_cos;
+    jo_fixed                ring;
+    unsigned int            segment;
+    unsigned int            side;
+    unsigned int            next_segment;
+    unsigned int            next_side;
+
+    if (segments < 3 || sides < 3)
+    {
+#ifdef JO_DEBUG
+        jo_core_error("A torus needs at least 3 segments and 3 sides");
+#endif
+        return (JO_NULL);
+    }
+    // The vertices are shared: a ring of sides points for each segment
+    if ((mesh = jo_3d_allocate_mesh(segments * sides, segments * sides)) == JO_NULL)
+        return (JO_NULL);
+    p = mesh->data.points;
+    for (JO_ZERO(segment); segment < segments; ++segment)
+    {
+        jo_sincos_angle((jo_angle)((segment * JO_ANGLE_TURN) / segments), &ring_sin, &ring_cos);
+        for (JO_ZERO(side); side < sides; ++side, ++p)
+        {
+            jo_sincos_angle((jo_angle)((side * JO_ANGLE_TURN) / sides), &tube_sin, &tube_cos);
+            ring = jo_int2fixed(radius) + tube_radius * tube_cos;
+            p->x = jo_fixed_mult(ring, ring_cos);
+            p->y = tube_radius * tube_sin;
+            p->z = jo_fixed_mult(ring, ring_sin);
+        }
+    }
+    polygon = mesh->data.polygons;
+    for (JO_ZERO(segment); segment < segments; ++segment)
+    {
+        next_segment = segment + 1 < segments ? segment + 1 : 0;
+        jo_sincos_angle((jo_angle)(((2 * segment + 1) * JO_ANGLE_TURN) / (2 * segments)), &ring_sin, &ring_cos);
+        for (JO_ZERO(side); side < sides; ++side, ++polygon)
+        {
+            next_side = side + 1 < sides ? side + 1 : 0;
+            // Clockwise seen from the outside
+            polygon->vertices[0] = (unsigned short)(segment * sides + side);
+            polygon->vertices[1] = (unsigned short)(next_segment * sides + side);
+            polygon->vertices[2] = (unsigned short)(next_segment * sides + next_side);
+            polygon->vertices[3] = (unsigned short)(segment * sides + next_side);
+            // Normal at the center of the quad: across the tube
+            jo_sincos_angle((jo_angle)(((2 * side + 1) * JO_ANGLE_TURN) / (2 * sides)), &tube_sin, &tube_cos);
+            polygon->normal.x = jo_fixed_mult(tube_cos, ring_cos);
+            polygon->normal.y = tube_sin;
+            polygon->normal.z = jo_fixed_mult(tube_cos, ring_sin);
+        }
+    }
+    // Closed shape: the back faces are never visible
+    for (JO_ZERO(side); side < mesh->data.polygon_count; ++side)
+        mesh->data.attributes[side].plane = JO_3D_SINGLE_PLANE;
     return (mesh);
 }
 

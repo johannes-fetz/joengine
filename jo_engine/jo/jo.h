@@ -84,6 +84,7 @@
 #include "path.h"
 #include "decal.h"
 #include "bump.h"
+#include "stereo.h"
 #include "particle.h"
 #include "weapon.h"
 #include "vehicle.h"

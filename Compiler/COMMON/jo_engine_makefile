@@ -194,6 +194,15 @@ ifeq (1,${JO_COMPILE_WITH_3D_FOG_MODULE})
 endif
 endif
 
+# The stereoscopy for red and cyan glasses (with the 3D module, see jo/stereo.h): the 3D drawn once per eye. Off: no code
+# of it in the program, nothing tested while the frames are sent
+ifeq (1,${JO_COMPILE_WITH_3D_MODULE})
+ifeq (1,${JO_COMPILE_WITH_3D_STEREO_MODULE})
+	CCFLAGS += -DJO_COMPILE_WITH_3D_STEREO_SUPPORT
+	SRCS += $(JO_ENGINE_SRC_DIR)/stereo.c
+endif
+endif
+
 # The cel shading (with the 3D module): the light in bands (jo_3d_set_light_bands()) and the outlines of the objects
 # (jo_3d_draw_outline()). Off: no code of the cel shading in the program, the light of the polygons as before
 ifeq (1,${JO_COMPILE_WITH_3D_MODULE})
