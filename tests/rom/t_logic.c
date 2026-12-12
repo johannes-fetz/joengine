@@ -5,6 +5,10 @@
 #include "jt.h"
 #include "tests.h"
 
+/** @brief The random numbers in a range: draws, the range -T_RANDOM_RANGE to T_RANDOM_RANGE (both ends drawn) */
+#define T_RANDOM_RANGE_DRAWS    (200)
+#define T_RANDOM_RANGE          (3)
+
 static void             t_fixed(void)
 {
     jt_group("math.fixed");
@@ -307,6 +311,10 @@ static void             t_helpers(void)
     unsigned int        other;
     jo_3d_polygon_range ranges[4];
     int                 count;
+    int                 value;
+    int                 i;
+    bool                low = false;
+    bool                high = false;
     jo_palette          palette;
 
     jt_group("helpers");
@@ -318,6 +326,14 @@ static void             t_helpers(void)
     jo_random_seeded(&other);
     JT_EQ(jo_random_seeded(&other), 42756);
     JT_EQ(jo_random_seeded(&seed), 54885);
+    for (i = 0; i < T_RANDOM_RANGE_DRAWS; ++i)
+    {
+        value = jo_random_seeded_range(&seed, -T_RANDOM_RANGE, T_RANDOM_RANGE);
+        JT_TRUE(value >= -T_RANDOM_RANGE && value <= T_RANDOM_RANGE);
+        low |= value == -T_RANDOM_RANGE;
+        high |= value == T_RANDOM_RANGE;
+    }
+    JT_TRUE(low && high);
     // The ranges of polygons: joined when they follow each other, nothing added for 0 polygons
     count = 0;
     jo_3d_add_polygon_range(ranges, &count, 0, 3);

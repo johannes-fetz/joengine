@@ -509,6 +509,10 @@ static void                     c_mesh(void)
     JT_TRUE(m != JO_NULL);
     if (m != JO_NULL)
         jo_3d_free_mesh(m);
+    m = jo_3d_create_torus(40, 15, 12, 8);
+    JT_TRUE(m != JO_NULL);
+    if (m != JO_NULL)
+        jo_3d_free_mesh(m);
 }
 
 /** @brief The model files of the tests: read once */

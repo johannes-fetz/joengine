@@ -556,6 +556,148 @@ static void             t_bump(void)
     jo_sprite_free_from(material.sprite_id);
 }
 
+#ifdef JO_COMPILE_WITH_3D_STEREO_SUPPORT
+
+/** @brief Stereoscopy: the copies of a texture tinted for each eye (red for the left eye, cyan for the right eye, brighter:
+ *  c + c (31 - c) / 32),
+ *  everything given back by jo_3d_stereo_disable() */
+# define T_STEREO_WIDTH         (8)
+# define T_STEREO_RED           (10)
+# define T_STEREO_GREEN         (20)
+# define T_STEREO_BLUE          (30)
+# define T_STEREO_COMPONENT_MAX (31)
+# define T_STEREO_RED_SEEN      (16)
+# define T_STEREO_GREEN_SEEN    (26)
+# define T_STEREO_BLUE_SEEN     (30)
+
+static void             t_stereo(void)
+{
+    static jo_color     pixels[T_STEREO_WIDTH];
+    jo_img              img;
+    int                 id;
+    int                 reserve;
+    unsigned int        span;
+    volatile jo_color   *texture;
+    int                 i;
+
+    jt_group("stereo");
+    for (i = 0; i < T_STEREO_WIDTH; ++i)
+        pixels[i] = JO_COLOR_SATURN_RGB(T_STEREO_RED, T_STEREO_GREEN, T_STEREO_BLUE);
+    img.width = T_STEREO_WIDTH;
+    img.height = 1;
+    img.data = pixels;
+    id = jo_sprite_add(&img);
+    if (id < 0)
+        return;
+    if (jo_3d_stereo_enable(JO_3D_STEREO_COLOR))
+    {
+        reserve = jo_get_last_sprite_id();
+        JT_EQ(reserve, id + 1);
+        JT_TRUE(jo_3d_stereo_is_enabled());
+        span = __jo_sprite_def[reserve].adr - JO_DIV_BY_8(JO_VDP1_TEXTURE_DEF_BASE_ADDRESS);
+        texture = (volatile jo_color *)(JO_VDP1_VRAM + JO_MULT_BY_8(__jo_sprite_def[id].adr));
+        JT_EQ(texture[JO_MULT_BY_4(span)], JO_COLOR_SATURN_RGB(0, T_STEREO_GREEN_SEEN, T_STEREO_BLUE_SEEN));
+        JT_EQ(texture[JO_MULT_BY_8(span)], JO_COLOR_SATURN_RGB(T_STEREO_RED_SEEN, 0, 0));
+        jo_3d_stereo_set_glasses(JO_3D_STEREO_GREEN_MAGENTA);
+        JT_EQ(texture[JO_MULT_BY_4(span)], JO_COLOR_SATURN_RGB(T_STEREO_RED_SEEN, 0, T_STEREO_BLUE_SEEN));
+        JT_EQ(texture[JO_MULT_BY_8(span)], JO_COLOR_SATURN_RGB(0, T_STEREO_GREEN_SEEN, 0));
+        jo_3d_stereo_set_glasses(JO_3D_STEREO_RED_GREEN);
+        JT_EQ(texture[JO_MULT_BY_4(span)], JO_COLOR_SATURN_RGB(0, T_STEREO_GREEN_SEEN, 0));
+        JT_EQ(texture[JO_MULT_BY_8(span)], JO_COLOR_SATURN_RGB(T_STEREO_RED_SEEN, 0, 0));
+        jo_3d_stereo_set_glasses(JO_3D_STEREO_RED_CYAN);
+        jo_3d_stereo_set_colors(JO_3D_STEREO_GRAY);
+        JT_EQ(texture[JO_MULT_BY_4(span)] & T_STEREO_COMPONENT_MAX, 0);
+        jo_3d_stereo_disable();
+    }
+    JT_TRUE(!jo_3d_stereo_is_enabled());
+    JT_EQ(jo_get_last_sprite_id(), id);
+    jo_sprite_free_from(id);
+}
+
+#endif
+
+/** @brief Smooth environment map: the normal at the points of a square (welded, the mean of its polygon: its normal), the
+ *  colors of the cells of a picture of one color, the polygon drawn without texture */
+# define T_ENV_TILES            (2)
+# define T_ENV_SIZE             (16)
+# define T_ENV_RED              (20)
+# define T_ENV_GREEN            (10)
+# define T_ENV_BLUE             (5)
+# define T_ENV_ROUNDING         (2)
+/** @brief A torus: its points shared, its normals of length 1 pointing away from the ring (the middle of the tube) */
+# define T_TORUS_RADIUS         (40)
+# define T_TORUS_TUBE           (15)
+# define T_TORUS_SEGMENTS       (12)
+# define T_TORUS_SIDES          (8)
+
+static void             t_environment_smooth(void)
+{
+    static jo_vertice   quad[] = JO_3D_PLANE_VERTICES(T_ENV_SIZE);
+    static jo_color     pixels[T_ENV_SIZE * T_ENV_SIZE];
+    jo_img              img;
+    jo_3d_mesh          *mesh;
+    int                 first;
+    int                 i;
+
+    jt_group("environment smooth");
+    for (i = 0; i < T_ENV_SIZE * T_ENV_SIZE; ++i)
+        pixels[i] = JO_COLOR_SATURN_RGB(T_ENV_RED, T_ENV_GREEN, T_ENV_BLUE);
+    img.width = T_ENV_SIZE;
+    img.height = T_ENV_SIZE;
+    img.data = pixels;
+    first = jo_sprite_add(&img);
+    mesh = jo_3d_create_mesh_from_vertices(1, quad);
+    if (first < 0 || mesh == JO_NULL)
+        return;
+    JT_TRUE(!jo_3d_set_mesh_environment_smooth(mesh, true));
+    JT_TRUE(jo_3d_set_mesh_environment(mesh, first, T_ENV_TILES));
+    JT_TRUE(jo_3d_set_mesh_polygon_environment(mesh, 0));
+    JT_TRUE(jo_3d_set_mesh_environment_smooth(mesh, true));
+    JT_NEAR(JO_ABS(mesh->data.polygons[0].normal.z), JO_FIXED_1, T_ENV_ROUNDING);
+    JT_TRUE(jo_3d_set_mesh_environment_smooth(mesh, false));
+    JT_TRUE(!jo_3d_set_mesh_environment_live(mesh, true) || jo_3d_set_mesh_environment_live(mesh, false));
+    jo_3d_free_mesh(mesh);
+    mesh = jo_3d_create_torus(T_TORUS_RADIUS, T_TORUS_TUBE, T_TORUS_SEGMENTS, T_TORUS_SIDES);
+    JT_TRUE(mesh != JO_NULL);
+    if (mesh != JO_NULL)
+    {
+        const jo_3d_polygon         *p;
+        const jo_pos3D_fixed        *a;
+        jo_vector_fixed             ring;
+        jo_fixed                    length;
+        jo_fixed                    outward;
+        int                         bad;
+
+        JT_EQ(mesh->data.point_count, T_TORUS_SEGMENTS * T_TORUS_SIDES);
+        JT_EQ(mesh->data.polygon_count, T_TORUS_SEGMENTS * T_TORUS_SIDES);
+        bad = 0;
+        for (i = 0; i < (int)mesh->data.polygon_count; ++i)
+        {
+            p = &mesh->data.polygons[i];
+            a = &mesh->data.points[p->vertices[0]];
+            // (the first point: on the tube, the normal points away from the middle of the tube near it)
+            ring.x = a->x;
+            ring.y = 0;
+            ring.z = a->z;
+            length = jo_vector_fixed_length(&ring);
+            ring.x = a->x - jo_fixed_div(jo_fixed_mult(ring.x, JO_INT_TO_FIXED(T_TORUS_RADIUS)), length);
+            ring.z = a->z - jo_fixed_div(jo_fixed_mult(ring.z, JO_INT_TO_FIXED(T_TORUS_RADIUS)), length);
+            outward = jo_fixed_mult(p->normal.x, ring.x) + jo_fixed_mult(p->normal.y, a->y) + jo_fixed_mult(p->normal.z, ring.z);
+            if (JO_ABS(jo_vector_fixed_length((const jo_vector_fixed *)&p->normal) - JO_FIXED_1) > T_ENV_ROUNDING * T_ENV_ROUNDING ||
+                outward <= 0)
+                ++bad;
+        }
+        JT_EQ(bad, 0);
+        JT_TRUE(!jo_3d_set_mesh_all_polygons_environment(mesh));
+        JT_TRUE(jo_3d_set_mesh_environment(mesh, first, T_ENV_TILES));
+        JT_TRUE(jo_3d_set_mesh_all_polygons_environment(mesh));
+        JT_EQ(mesh->data.attributes[mesh->data.polygon_count - 1].texture_id, mesh->data.attributes[0].texture_id);
+        JT_TRUE((mesh->data.attributes[mesh->data.polygon_count - 1].sort & JO_3D_USE_TEXTURE) != 0);
+        jo_3d_free_mesh(mesh);
+    }
+    jo_sprite_free_from(first);
+}
+
 /** @brief The points of the community (CD file names, palettes freed, tiles changed, jo_fixed written) */
 static void             t_community(void)
 {
@@ -640,6 +782,10 @@ void                    t_more(void)
     t_community();
     t_colors();
     t_bump();
+    t_environment_smooth();
+#ifdef JO_COMPILE_WITH_3D_STEREO_SUPPORT
+    t_stereo();
+#endif
     t_list_more();
     t_gun_more();
     t_morph_more();

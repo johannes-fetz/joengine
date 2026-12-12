@@ -202,6 +202,13 @@
    "rodata": 10377,
    "text": 107600
   },
+  "demo - 3D chrome [default]": {
+   "bin": 109548,
+   "bss": 419888,
+   "data": 524,
+   "rodata": 10332,
+   "text": 98484
+  },
   "demo - 3D fog [default]": {
    "bin": 96024,
    "bss": 423024,
@@ -222,6 +229,13 @@
    "data": 184,
    "rodata": 10253,
    "text": 101572
+  },
+  "demo - 3D stereoscopy [default]": {
+   "bin": 101248,
+   "bss": 421612,
+   "data": 528,
+   "rodata": 10160,
+   "text": 90340
   },
   "demo - 3D vertex animation [default]": {
    "bin": 113566,
@@ -581,53 +595,53 @@
    "text": 35740
   },
   "test rom [320x224]": {
-   "bin": 417684,
-   "bss": 436592,
-   "data": 1620,
-   "rodata": 75606,
-   "text": 340228
+   "bin": 424352,
+   "bss": 437304,
+   "data": 1696,
+   "rodata": 76758,
+   "text": 345676
   },
   "test rom [704x480]": {
-   "bin": 417684,
-   "bss": 436592,
-   "data": 1620,
-   "rodata": 75606,
-   "text": 340232
+   "bin": 423932,
+   "bss": 437304,
+   "data": 1692,
+   "rodata": 76594,
+   "text": 345416
   },
   "test rom [all_modules]": {
-   "bin": 427320,
-   "bss": 437120,
-   "data": 1632,
-   "rodata": 79862,
-   "text": 323872
+   "bin": 434020,
+   "bss": 437832,
+   "data": 1708,
+   "rodata": 81014,
+   "text": 329320
   },
   "test rom [all_modules_release]": {
-   "bin": 413420,
-   "bss": 436732,
-   "data": 1628,
-   "rodata": 73156,
-   "text": 315700
+   "bin": 427708,
+   "bss": 438628,
+   "data": 1752,
+   "rodata": 75160,
+   "text": 327816
   },
   "test rom [fuzz]": {
-   "bin": 417684,
-   "bss": 436592,
-   "data": 1620,
-   "rodata": 75606,
-   "text": 340228
+   "bin": 423932,
+   "bss": 437304,
+   "data": 1692,
+   "rodata": 76594,
+   "text": 345412
   },
   "test rom [fuzz_release]": {
-   "bin": 405728,
-   "bss": 436204,
-   "data": 1616,
-   "rodata": 68972,
-   "text": 334928
+   "bin": 411912,
+   "bss": 436916,
+   "data": 1688,
+   "rodata": 69896,
+   "text": 340116
   },
   "test rom [release]": {
-   "bin": 405728,
-   "bss": 436204,
-   "data": 1616,
-   "rodata": 68972,
-   "text": 334928
+   "bin": 411912,
+   "bss": 436916,
+   "data": 1688,
+   "rodata": 69896,
+   "text": 340116
   }
  }
 }
