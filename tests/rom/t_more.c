@@ -814,9 +814,77 @@ static void             t_log(void)
 
 #endif
 
+#ifdef JO_COMPILE_WITH_AUDIO_SUPPORT
+/** @brief The sampling rate at random: in its range, 44100 for a sound without rate, the same rate without a range */
+static void             t_audio_more(void)
+{
+#ifdef JO_COMPILE_WITH_AUDIO_DSP_SUPPORT
+    jo_audio_reverb_response    response;
+#endif
+    jo_sound            sound;
+    unsigned int        rate;
+    bool                in_range;
+    bool                lower;
+    bool                higher;
+    int                 i;
+
+    jt_group("audio_more");
+    jo_memset(&sound, 0, sizeof(sound));
+    JT_EQ(jo_audio_random_sample_rate(&sound, 0), JO_SCSP_BASE_SAMPLING_RATE);
+    sound.sample_rate = 22050;
+    JT_EQ(jo_audio_random_sample_rate(&sound, 0), 22050);
+    in_range = true;
+    lower = false;
+    higher = false;
+    for (i = 0; i < 200; ++i)
+    {
+        rate = jo_audio_random_sample_rate(&sound, 10);
+        in_range = in_range && rate >= 19845 && rate <= 24255;
+        lower = lower || rate < 22050;
+        higher = higher || rate > 22050;
+    }
+    JT_TRUE(in_range && lower && higher);
+    rate = jo_audio_random_sample_rate(&sound, 500);
+    JT_TRUE(rate >= 220 && rate <= 43879);
+#ifdef JO_COMPILE_WITH_AUDIO_DSP_SUPPORT
+    JT_TRUE(jo_audio_reverb_presets[JO_AUDIO_REVERB_STEEL].decay_ms < jo_audio_reverb_presets[JO_AUDIO_REVERB_HALL].decay_ms);
+    JT_TRUE(jo_audio_reverb_presets[JO_AUDIO_REVERB_HALL].decay_ms < jo_audio_reverb_presets[JO_AUDIO_REVERB_CATHEDRAL].decay_ms);
+    jo_audio_get_reverb_response(&jo_audio_reverb_presets[JO_AUDIO_REVERB_HALL], JO_AUDIO_REVERB_SEND_MAX, &response);
+    JT_EQ(response.bass_decay_ms, 1400);
+    JT_TRUE(response.treble_decay_ms > 100 && response.treble_decay_ms < 1400);
+    JT_TRUE(response.early_ms[0] < response.early_ms[JO_AUDIO_REVERB_EARLY_COUNT - 1] && response.tail_start_ms > response.early_ms[0]);
+    // (the first reflection: 60 / 127 x 0.45, -13.5 dB, and the path of the DSP, -6 dB)
+    JT_TRUE(response.early_db[0] >= -21 && response.early_db[0] <= -17);
+    JT_TRUE(response.tail_db > response.early_db[0]);
+    jo_audio_get_reverb_response(&jo_audio_reverb_presets[JO_AUDIO_REVERB_HALL], 0, &response);
+    JT_TRUE(response.tail_db == JO_AUDIO_REVERB_SILENT_DB && response.early_db[0] == JO_AUDIO_REVERB_SILENT_DB);
+    for (i = 0; i < JO_AUDIO_REVERB_PRESET_COUNT; ++i)
+        jo_audio_set_reverb(&jo_audio_reverb_presets[i]);
+    jo_audio_set_reverb(JO_NULL);
+#endif
+}
+#endif
+
+/** @brief The base 2 logarithm: the powers of 2 exactly, a value between them, the limits */
+static void             t_log2(void)
+{
+    jt_group("fixed_log2");
+    JT_EQ(jo_fixed_log2(JO_FIXED_1), 0);
+    JT_EQ(jo_fixed_log2(2 * JO_FIXED_1), JO_FIXED_1);
+    JT_EQ(jo_fixed_log2(JO_FIXED_1 / 2), -JO_FIXED_1);
+    JT_EQ(jo_fixed_log2(1), -16 * JO_FIXED_1);
+    JT_EQ(jo_fixed_log2(0), JO_FIXED_MIN);
+    JT_EQ(jo_fixed_log2(-JO_FIXED_1), JO_FIXED_MIN);
+    // (log2(3) = 1.5849625: 103872.5 / 65536)
+    JT_TRUE(JO_ABS(jo_fixed_log2(3 * JO_FIXED_1) - 103872) <= 2);
+    // (JO_FIXED_MAX: 32767.99998, log2 = 14.99999)
+    JT_TRUE(JO_ABS(jo_fixed_log2(JO_FIXED_MAX) - (15 * JO_FIXED_1 - 1)) <= 2);
+}
+
 void                    t_more(void)
 {
     t_math_more();
+    t_log2();
     t_community();
     t_colors();
     t_bump();
@@ -826,6 +894,9 @@ void                    t_more(void)
 #endif
 #ifdef JO_COMPILE_WITH_LOG_SUPPORT
     t_log();
+#endif
+#ifdef JO_COMPILE_WITH_AUDIO_SUPPORT
+    t_audio_more();
 #endif
     t_list_more();
     t_gun_more();

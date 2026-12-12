@@ -1743,6 +1743,46 @@ static void __attribute__((noinline))   t_nbg1_clip(void)
     jo_clear_background(JO_COLOR_Black);
 }
 
+/** @brief A rectangle filled on NBG1: an odd start and length, cut by the edges of the bitmap (nothing written outside) */
+static void __attribute__((noinline))   t_nbg1_fill_rect(void)
+{
+    unsigned short              saved[2];
+    unsigned int                bad;
+    int                         x;
+
+    jt_group("bugs.nbg1_fill_rect");
+    jo_clear_background(JO_COLOR_Black);
+    saved[0] = T_NBG1(511, 2);
+    saved[1] = T_NBG1(100, 256);
+    T_NBG1(511, 2) = 0x1234;
+    T_NBG1(100, 256) = 0x1234;
+    jo_vdp2_fill_bitmap_nbg1_rect(-2, 3, 7, 2, JO_COLOR_Red);
+    jo_vdp2_fill_bitmap_nbg1_rect(3, 10, 5, 1, JO_COLOR_Green);
+    jo_vdp2_fill_bitmap_nbg1_rect(100, 250, 4, 20, JO_COLOR_Blue);
+    jo_vdp2_fill_bitmap_nbg1_rect(20, 20, 0, 5, JO_COLOR_Red);
+    JO_ZERO(bad);
+    for (x = 0; x < 5; ++x)
+        if (T_NBG1(x, 3) != JO_COLOR_Red || T_NBG1(x, 4) != JO_COLOR_Red)
+            bad |= 1;
+    if (T_NBG1(5, 3) == JO_COLOR_Red || T_NBG1(0, 5) == JO_COLOR_Red)
+        bad |= 2;
+    for (x = 3; x < 8; ++x)
+        if (T_NBG1(x, 10) != JO_COLOR_Green)
+            bad |= 4;
+    if (T_NBG1(2, 10) == JO_COLOR_Green || T_NBG1(8, 10) == JO_COLOR_Green)
+        bad |= 8;
+    if (T_NBG1(100, 250) != JO_COLOR_Blue || T_NBG1(103, 255) != JO_COLOR_Blue || T_NBG1(104, 255) == JO_COLOR_Blue)
+        bad |= 16;
+    if (T_NBG1(511, 2) != 0x1234 || T_NBG1(100, 256) != 0x1234)
+        bad |= 32;
+    if (T_NBG1(20, 20) == JO_COLOR_Red)
+        bad |= 64;
+    T_NBG1(511, 2) = saved[0];
+    T_NBG1(100, 256) = saved[1];
+    JT_EQ(bad, 0);
+    jo_clear_background(JO_COLOR_Black);
+}
+
 #if defined(JO_COMPILE_WITH_AUDIO_SUPPORT) && defined(JO_COMPILE_WITH_FS_SUPPORT)
 /** @brief A silent sound made resident
  *  @param size Bytes
@@ -1869,6 +1909,7 @@ void                    t_bugs(void)
     t_round7_bugs();
     t_map_collision_4bits();
     t_nbg1_clip();
+    t_nbg1_fill_rect();
 #if defined(JO_COMPILE_WITH_AUDIO_SUPPORT) && defined(JO_COMPILE_WITH_FS_SUPPORT)
     t_music_room();
     t_stereo_cut();

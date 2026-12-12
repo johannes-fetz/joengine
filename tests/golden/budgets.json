@@ -293,6 +293,13 @@
    "rodata": 3656,
    "text": 36564
   },
+  "demo - audio reverb [default]": {
+   "bin": 53896,
+   "bss": 413400,
+   "data": 56,
+   "rodata": 5543,
+   "text": 48072
+  },
   "demo - background [default]": {
    "bin": 40272,
    "bss": 411984,
@@ -371,11 +378,11 @@
    "text": 33956
   },
   "demo - first person shooter [default]": {
-   "bin": 261448,
-   "bss": 538288,
-   "data": 520,
-   "rodata": 14268,
-   "text": 246436
+   "bin": 278580,
+   "bss": 538240,
+   "data": 612,
+   "rodata": 14448,
+   "text": 263316
   },
   "demo - gamepad [default]": {
    "bin": 40326,
