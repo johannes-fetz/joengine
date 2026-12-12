@@ -104,6 +104,8 @@ a part that is not used costs no byte.
 | `JO_COMPILE_WITH_STORYBOARD_MODULE` | 0 | Storyboard animations (\ref storyboard.h) |
 | `JO_COMPILE_WITH_TATE_MODULE` | 0 | The vertical screen, the TV on its side: jo_tate_set() (\ref tate.h) |
 | `JO_COMPILE_WITH_PROFILER_MODULE` | 0 | The time of the CPUs and of the VDP1 in each frame (\ref profile.h) |
+| `JO_COMPILE_WITH_LOG_MODULE` | 0 | jo_log(): log lines, the last ones on the error screens (\ref log.h); off: jo_log() makes no code |
+| `JO_LOG_TO_EMULATOR` | 0 | 1: the log lines also in the log console of the Kronos emulator, with its development cartridge |
 | `JO_COMPILE_WITH_KEYBOARD_SUPPORT` | 0 | The Saturn keyboard (\ref keyboard.h) |
 | `JO_COMPILE_WITH_CONSOLE_SUPPORT` | 0 | The debug console (\ref console.h): turns the keyboard and jo_printf() on |
 
@@ -260,6 +262,7 @@ Modules
 | \ref hitbox.h | Hitboxes and collisions |
 | \ref physics.h | Basic physics |
 | \ref profile.h | Profiler: the time of the CPUs and of the VDP1 in each frame |
+| \ref log.h | Log lines: the last ones on the error screens, the log console of an emulator |
 
 File formats
 ------------
@@ -277,6 +280,7 @@ Guides
 | Page | Content |
 |------|---------|
 | \ref water_guide | The sea and its waves, the objects on and under the water, the sun and its lens flare (\ref water.h, \ref sun.h) |
+| \ref porting_guide | Porting a game from another console or a PC: the order of the work, the traps, the functions that replace the usual calls |
 | \ref memory_guide | The memory of a game: the size of the engine, the low work RAM, the tables, a program too big |
 | \ref performance_guide | The settings of the VDP1 on by default (high speed shrink, flat gouraud) and the code in the low work RAM |
 | \ref coordinates_3d_guide | The axes of the 3D (Y down, Z into the screen), its units, the angles and the matrices |
@@ -311,6 +315,7 @@ The Python scripts of `Compiler/COMMON` prepare the assets of a game:
 - `jo_tiled.py`: the maps of the Tiled editor (.tmx) into tile maps (.JTM) (\ref tilemap)
 - `jo_tracker.py`: the MOD and XM songs into .JOT files for jo_audio_play_song() (\ref audio.h)
 - `jo_level`: writes, reads and checks .JOL level files (\ref level_format)
+- `jo_map_report.py`: the memory of a game read in its game.map (program, jo_malloc(), engine work area, biggest functions and data, what grew since another build)
 - `jo_lz.py`: compresses a file for jo_lz_decompress(); with `-f`, jo_fs_read_file() reads it decompressed (\ref tools.h)
 - `scudsp_asm.py` and `scsp_dsp_asm.py`: assemblers of the SCU DSP and of the SCSP DSP
 

@@ -31,11 +31,10 @@
  *  @brief Stereoscopic 3D for anaglyph glasses (see jo/stereo.h)
  */
 
-#include <stdbool.h>
-#include "jo/conf.h"
-
 #if defined(JO_COMPILE_WITH_3D_SUPPORT) && defined(JO_COMPILE_WITH_3D_STEREO_SUPPORT)
 
+#include <stdbool.h>
+#include "jo/conf.h"
 #include "jo/types.h"
 #include "jo/sega_saturn.h"
 #include "jo/smpc.h"

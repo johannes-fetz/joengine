@@ -1,0 +1,152 @@
+Porting a game to the Jo Engine {#porting_guide}
+================================
+
+A game written for another console or for a PC runs on the Saturn once its loop, its files, its graphics, its sound and
+its input go through the engine, and once its arithmetic suits the CPUs of the Saturn. This guide gives the order of the
+work, the traps that cost the most time, and the functions of the engine that replace the usual calls of the other
+platforms.
+
+## 1. The order of the work
+
+1. **Build it as it is.** Put the sources in `SRCS` (`.c` and `.cpp`), replace `main()` by `jo_main()` and the loop by a
+   callback (section 3). Keep the `float` at first: the game runs, slowly. The link lists every function that uses the
+   float emulation (`JO_LINK_WARNINGS = 1`, the default): that list is the work to do.
+2. **Make it show something.** The files through `jo_fs`, the images through the sprites, the input through the pad.
+   `jo_log()` (`JO_COMPILE_WITH_LOG_MODULE = 1`) writes what the game does: the last lines are on the error screens.
+3. **Replace the floats** by `jo_fixed` (16.16) and `jo_angle` (65536 per turn), the hot functions first (the
+   profiler: `JO_COMPILE_WITH_PROFILER_MODULE = 1`, `jo_profile_begin()`).
+4. **Fit the memory**: `python3 Compiler/COMMON/jo_map_report.py game.map` gives what the program takes in the high
+   work RAM and what is left to `jo_malloc()` (\ref memory_guide).
+5. **Share the work** between the 2 CPUs (`jo_core_exec_on_slave()`), then hold a frame rate (`JO_FRAMERATE`,
+   `jo_core_get_late_frame_count()`).
+6. **Check in Mednafen** with a real BIOS: its timings are close to a console.
+
+## 2. The traps
+
+| Trap | On the Saturn | What to do |
+|------|---------------|------------|
+| Byte order | Big endian (the SH-2). The PlayStation, the GBA, the Nintendo DS and the PCs are little endian | Convert the files at build time (the tools of the engine write big endian), or `jo_swap_endian_short()`, `jo_swap_endian_int()` while reading |
+| Floats | No FPU: a `float` operation takes tens to hundreds of cycles | `jo_fixed`, `jo_fixed_mult()`, `jo_fixed_div()`, `JO_FLOAT_TO_FIXED()` for the constants |
+| Fixed point | 16.16 (`JO_FIXED_1` = 65536). The PlayStation uses 4.12 (4096 = 1.0) | 4.12 to 16.16: multiply by 16 (`x * 16`, a shift of a constant) |
+| Angles | `jo_angle`: 65536 per turn (`JO_ANGLE_TURN`, `JO_DEG_TO_ANGLE()`). 4096 per turn on the PlayStation | multiply by 16 |
+| Divisions and shifts | No barrel shifter, a division of 32 bits takes 39 cycles: a shift or a division by a variable calls a routine | Constants, an inverse computed once, `jo_fixed_div_start()` then `jo_fixed_div_result()` |
+| 3D axes | X to the right, Y down, Z into the screen (\ref coordinates_3d_guide) | Change the sign of Y of the models and of the camera of a game with Y up |
+| No z-buffer | The VDP1 draws the polygons from the farthest to the nearest: one depth per polygon | Quads, no polygon laid on another one, `jo_model.py --check-sort` |
+| Textures | The VDP1 maps the whole texture on each quad (no UV), its width a multiple of 8 | A texture per material: a texture atlas cut into textures of their own; `jo_model.py` uses the UV only to turn the texture on the quad |
+| Memory | 1 MB of fast work RAM, 1 MB of slow work RAM, 512 KB for the VDP1 (textures and commands), 512 KB for the VDP2 | \ref memory_guide; big data in files read when needed |
+| 2 CPUs and their caches | Each SH-2 has its 4 KB cache: what one CPU writes, the other one may not see | `JO_SHARED()` for the data shared, `jo_cpu_cache_purge()` after code written in RAM |
+| The CD | 8.3 names (12 characters), a read takes time (2x drive: about 300 KB per second, a seek 100 to 300 ms) | Names converted at build time; files compressed (`jo_lz.py -f`); data read while a loading screen is shown |
+| Stack | 16 KB for the master CPU, less for the slave CPU | No big local arrays: static, or `jo_malloc()` when a level loads |
+
+## 3. The functions of the engine
+
+### The program and its loop
+
+| Usual call | Jo Engine |
+|------------|-----------|
+| `main()` | `jo_main()`: `jo_core_init()`, the loading, `jo_core_add_callback(draw)`, `jo_core_run()` |
+| `while (running) { update(); draw(); vsync(); }` | the callback of `jo_core_run()` is called once per frame; a game that keeps its own loop calls `jo_core_run_frame()` |
+| `VSync()`, `SDL_Delay()`, the frame rate | `JO_FRAMERATE` in the makefile (1: 60 FPS, 2: 30 FPS), `jo_core_get_fps()` |
+| A clock (`SDL_GetTicks()`, `clock()`) | `jo_core_get_vblank_count()` (1/60 s, 1/50 s in PAL) |
+| `rand()`, `srand()` | `jo_random()`, or `jo_random_seeded()` and `jo_random_seeded_range()` for a sequence of its own |
+| `printf()` to a console, `assert()` | `jo_log()`, `jo_printf()` on the screen, `jo_core_error()` (stops with a message, `JO_DEBUG`) |
+| Threads | `jo_core_exec_on_slave()`, `jo_core_wait_for_slave()` |
+
+### The memory and the files
+
+| Usual call | Jo Engine |
+|------------|-----------|
+| `malloc()`, `free()`, `memalign()` | `jo_malloc()`, `jo_free()`, `jo_malloc_aligned()` (not in the loop of each frame) |
+| `memcpy()`, `memset()` | `jo_memcpy()`, `jo_memset()`, `jo_dma_copy()` for the big copies |
+| `fopen()` + `fread()` of a whole file | `jo_fs_read_file()` (a file compressed by `jo_lz.py -f` comes back decompressed) |
+| `fread()` in parts, `fseek()` forward | `jo_fs_open()`, `jo_fs_read_next_bytes()`, `jo_fs_read_exact()`, `jo_fs_seek_forward()`, `jo_fs_close()` |
+| Records read while the game runs | `jo_fs_records_open()`, `jo_fs_records_read()` (\ref streaming_guide) |
+| The save files | `jo_backup_save_file_contents()`, `jo_backup_load_file_contents()` (\ref backup.h) |
+
+### 2D
+
+| Usual call | Jo Engine |
+|------------|-----------|
+| Load an image, a texture | `jo_sprite_add_tga()`, `jo_sprite_add_pack()` (16 colors sprites with their anchors), `jo_sprite_add_4bits_image()` |
+| Blit, draw a sprite | `jo_sprite_draw3D()`, `jo_sprite_draw3D_and_rotate()`, the sprite packs (`jo_sprite_draw_anchored()`) |
+| Hardware sprites, OAM (Mega Drive, SNES, GBA, Neo Geo) | Sprites of the VDP1: no limit per line; a palette swap: `jo_sprite_set_lut()` |
+| Tile maps, background layers | The scroll screens of the VDP2: `jo_tilemap_load()` (maps of the Tiled editor, `jo_tiled.py`), `jo_tilemap_show_layer()`, `jo_tilemap_move_layer()`, `jo_tilemap_set_tile()` (\ref tilemap) |
+| A background image | `jo_set_background_tga()`, `jo_set_background_sprite()`, `jo_move_background()` |
+| Raster effects (H-blank) | `jo_vdp2_enable_nbg1_line_scroll()`, `jo_vdp2_set_line_colors()`, `jo_vdp2_enable_line_color()` |
+| Palettes | `jo_create_palette()`, `jo_palette_set_colors()`; 9 bits (Mega Drive) or 15 bits (SNES, GBA) colors: `JO_COLOR_RGB()` |
+| A frame buffer drawn by the CPU (DOS, a software renderer) | `jo_vdp2_start_framebuffer()` (8 or 16 bits per pixel), `jo_core_split_rows()` to draw it with both CPUs |
+
+### 3D
+
+| Usual call | Jo Engine |
+|------------|-----------|
+| A matrix stack (`glPushMatrix()`, GTE matrices) | `jo_3d_push_matrix()`, `jo_3d_pop_matrix()`, `jo_3d_translate_matrix_fixed()`, `jo_3d_rotate_matrix_angle()`, `jo_3d_set_scale_fixed()` |
+| The camera, the projection | `jo_3d_camera_set_viewpoint()`, `jo_3d_camera_set_target()`, `jo_3d_camera_look_at()`, `jo_3d_set_perspective()` |
+| Draw a mesh (an ordering table, `glDrawArrays()`) | `jo_3d_mesh_draw()`, `jo_3d_model_draw()`: the engine transforms, lights, clips and sorts |
+| Models (OBJ, glTF) | `jo_model.py` (OBJ, glTF with skeletons) then `jo_3d_load_model()` (\ref model_format) |
+| Lights, fog | `jo_3d_light()`, `jo_3d_set_fog()` (`JO_COMPILE_WITH_3D_FOG_MODULE`) |
+
+### Sound and input
+
+| Usual call | Jo Engine |
+|------------|-----------|
+| Play a sound | `jo_audio_load_pcm()`, `jo_audio_play_sound()` |
+| Music streamed from a file | `jo_audio_play_music()` (WAV, IMA ADPCM) |
+| Tracker music (MOD, XM) | `jo_tracker.py`, `jo_audio_play_song()` (`JO_COMPILE_WITH_AUDIO_TRACKER_MODULE`) |
+| CD audio tracks | `jo_audio_play_cd_track()` |
+| Keys, buttons | `jo_is_pad1_key_pressed()` (held), `jo_is_pad1_key_down()` (just pressed); the other ports: `jo_is_input_key_pressed()` |
+| Analog sticks, wheel | `jo_get_input_axis()` |
+
+## 4. From each platform
+
+### SGL (Saturn games of the 90s)
+
+The fixed point (`FIXED`) and the angles (`ANGLE`) are the same as the ones of the engine: `jo_fixed` and `jo_angle`.
+
+| SGL | Jo Engine |
+|-----|-----------|
+| `slInitSystem()`, `slSynch()` | `jo_core_init()`, the callback of `jo_core_run()` |
+| `slPushMatrix()`, `slPopMatrix()`, `slTranslate()`, `slRotX()`, `slRotY()`, `slRotZ()`, `slScale()` | `jo_3d_push_matrix()`, `jo_3d_pop_matrix()`, `jo_3d_translate_matrix_fixed()`, `jo_3d_rotate_matrix_angle_x()`, `jo_3d_rotate_matrix_angle_y()`, `jo_3d_rotate_matrix_angle_z()`, `jo_3d_set_scale_fixed()` |
+| `slPutPolygon()` | `jo_3d_mesh_draw()` |
+| `slPerspective()` | `jo_3d_set_perspective()` |
+| `slSin()`, `slCos()`, `slTan()`, `slMulFX()`, `slDivFX()` | `jo_sin_angle()`, `jo_cos_angle()`, `jo_tan_angle()`, `jo_fixed_mult()`, `jo_fixed_div()` |
+| `toFIXED()`, `DEGtoANG()` | `JO_FLOAT_TO_FIXED()`, `JO_DEG_TO_ANGLE()` |
+| `slPrint()` | `jo_printf()` |
+| `slSlaveFunc()`, `slCashPurge()`, `slDMACopy()` | `jo_core_exec_on_slave()`, `jo_cpu_cache_purge()`, `jo_dma_copy()` |
+| `slLineColTable()`, `slLineColDisp()` | `jo_vdp2_set_line_colors()`, `jo_vdp2_enable_line_color()` |
+| `slRandom()` | `jo_random()` |
+
+### PlayStation
+
+- 4.12 fixed point and 4096 angles: multiply by 16; little endian files: convert them at build time.
+- The ordering tables and the GTE: the engine sorts the polygons and transforms the vertices (`jo_3d_mesh_draw()`).
+- TIM images: into TGA (an image editor), then `jo_sprite_add_tga()` or a sprite pack. TMD models: into OBJ (a
+  modeling tool), then `jo_model.py`. VAG sounds: into WAV, then PCM.
+- The PlayStation maps a part of a texture page (UV); the VDP1 the whole texture on each quad: the parts of a page used
+  by the faces cut into textures of their own, before the conversion of the model.
+
+### 2D consoles (Mega Drive, SNES, GBA, Neo Geo)
+
+- The tiles of 8 x 8 pixels in 4 bits per pixel: the cells of the VDP2 are 8 x 8 too, the tile maps take them
+  (16 colors per tile, \ref tilemap). Planar formats (SNES): into packed pixels at build time.
+- The sprites: no limit per line on the VDP1, a frame is a texture of a sprite pack.
+- The H-blank effects: the line scroll and the line colors of the VDP2.
+
+### PC and DOS
+
+- A game that draws its frame in memory: `jo_vdp2_start_framebuffer()` gives a frame buffer of the VDP2 (8 or 16 bits
+  per pixel), drawn by both CPUs (`jo_core_split_rows()`).
+- The files read with `fopen()`: `jo_fs_read_file()` or `jo_fs_open()`; their names in 8.3.
+- The C++ games: `.cpp` in `SRCS`; the templates of the standard library (`<vector>`, `<algorithm>`...), no exceptions
+  and no RTTI (see the makefile).
+
+## 5. Debug and measure
+
+- `jo_log()` (`JO_COMPILE_WITH_LOG_MODULE = 1`): the last lines on the error screens, also in the log console of the
+  Kronos emulator with its development cartridge (`JO_LOG_TO_EMULATOR = 1`, \ref log.h). Off: no code, the calls stay.
+- `JO_DEBUG = 1`: the checks of the engine, the error screen, the screen of a CPU exception (PC and PR: find them in
+  `game.map`).
+- `python3 Compiler/COMMON/jo_map_report.py game.map`: the memory of the program, its biggest functions and data;
+  `--compare old/game.map`: what grew.
+- The profiler (\ref profile.h): the time of the CPUs and of the VDP1 per frame, the hot instructions.
+- The costs of the CPUs, of the VDP1 and of the VDP2: \ref performance_guide

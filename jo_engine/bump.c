@@ -31,11 +31,10 @@
  *  @brief Bump mapping of the 3D meshes by their colors (see jo/bump.h)
  */
 
-#include <stdbool.h>
-#include "jo/conf.h"
-
 #ifdef JO_COMPILE_WITH_3D_SUPPORT
 
+#include <stdbool.h>
+#include "jo/conf.h"
 #include "jo/types.h"
 #include "jo/sega_saturn.h"
 #include "jo/smpc.h"

@@ -55,6 +55,7 @@
 #include "jo/3d.h"
 #include "jo/transparency.h"
 #include "jo/profile.h"
+#include "jo/log.h"
 #include "internal/smpc.h"
 #include "internal/core.h"
 #include "internal/list.h"
@@ -164,6 +165,11 @@ void                                        (*__jo_core_tunes_update)(void) = JO
 static jo_event_callback                   __jo_cd_tray_open_callback = JO_NULL;
 
 /** @brief CD block: HIRQ register and its "disc changed" flag (set when the tray opens), CR1 (drive status in its high byte) */
+/** @brief The last log lines on the error screens (see jo/log.h): their first line of the screen, and on the screens that
+ *  stop the program (a CPU exception, the watchdog) the number of lines under their text */
+# define JO_CORE_ERROR_LOG_Y                (2)
+# define JO_CORE_EXCEPTION_LOG_Y            (26)
+# define JO_CORE_EXCEPTION_LOG_LINES        (3)
 # define JO_CORE_CD_HIRQ                    (*(volatile unsigned short *)0x25890008)
 # define JO_CORE_CD_HIRQ_DCHG               (0x0020)
 # define JO_CORE_CD_CR1                     (*(volatile unsigned short *)0x25890018)
@@ -1000,6 +1006,9 @@ void            __jo_core_error(char *message, const char *function)
 
     jo_core_error_background(JO_COLOR_Blue);
     jo_set_printf_color_index(0);
+#ifdef JO_COMPILE_WITH_LOG_SUPPORT
+    __jo_log_print_last_lines(JO_CORE_ERROR_LOG_Y, JO_LOG_LINES);
+#endif
     jo_printf(0, 13, "   >>> Jo Engine error handler <<<");
     jo_core_error_show_usage(17);
     jo_printf_with_color(0, 21, JO_COLOR_INDEX_Red, "In %s():", function);
@@ -1281,6 +1290,9 @@ void __attribute__((used, externally_visible, noreturn, noinline, cold))
     }
     jo_printf(0, 20, "Find PC and PR in game.map");
     jo_printf(0, 25, "Program stopped: reset the console");
+#ifdef JO_COMPILE_WITH_LOG_SUPPORT
+    __jo_log_print_last_lines(JO_CORE_EXCEPTION_LOG_Y, JO_CORE_EXCEPTION_LOG_LINES);
+#endif
     // (last: the memory blocks are read, they can be damaged)
     jo_core_error_show_usage(22);
     jo_set_printf_color_index(JO_COLOR_INDEX_White);
@@ -1454,6 +1466,9 @@ static void                                 jo_core_watchdog_screen(const void *
         jo_printf(0, 19, "(the block before: %s)", previous[3] == 0xFFFF ? "free" : "in use");
     jo_printf(0, 18, "Find PC and PR in game.map");
     jo_printf(0, 25, "Program stopped: reset the console");
+#ifdef JO_COMPILE_WITH_LOG_SUPPORT
+    __jo_log_print_last_lines(JO_CORE_EXCEPTION_LOG_Y, JO_CORE_EXCEPTION_LOG_LINES);
+#endif
     jo_core_error_show_usage(22);
     jo_set_printf_color_index(JO_COLOR_INDEX_White);
     __jo_vdp2_set_priority(JO_SPRITE_SCREEN, 0);

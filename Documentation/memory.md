@@ -106,8 +106,9 @@ The link stops with "Program too big" when the program, its static data and the 
 stack (0x060FBC00). A smaller `JO_GLOBAL_MEMORY_SIZE_FOR_MALLOC` only hides it: the game links, but `jo_malloc()` gets
 what the program doesn't leave, and the code keeps growing into it. In this order:
 
-1. **Measure**: in `game.map`, `__etext` is the end of the code and `__bend` the end of the static data. The biggest
-   functions and tables come first.
+1. **Measure**: `python3 Compiler/COMMON/jo_map_report.py game.map` gives the code, the data, the pool of `jo_malloc()`,
+   the engine work area and what is left, then the biggest functions and data (`--compare old/game.map`: what grew).
+   The biggest come first.
 2. **Make the program smaller**: the modules the game needs only, `JO_DEBUG = 0` for the release, the tables of the
    engine sized for the game (section 2).
 3. **Move the code read seldom to the low work RAM**: `JO_COMPILE_WITH_LOW_WORK_RAM_CODE = 1` and `JO_LOW_WORK_RAM_CODE`

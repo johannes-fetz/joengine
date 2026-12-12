@@ -776,6 +776,44 @@ static void             t_community(void)
         jo_palette_free_from(first);
 }
 
+#ifdef JO_COMPILE_WITH_LOG_SUPPORT
+
+/** @brief The log lines: more lines than kept (the oldest ones replaced), a format, lines split, a line cut */
+# define T_LOG_WRITTEN          (JO_LOG_LINES + 3)
+
+static void             t_log(void)
+{
+    char                expected[JO_LOG_LINE_SIZE];
+    const char          *line;
+    int                 i;
+
+    jt_group("log");
+    jo_log_clear();
+    JT_TRUE(jo_log_get_line(0) == JO_NULL);
+    for (i = 0; i < T_LOG_WRITTEN; ++i)
+        jo_log("line %d", i);
+    for (i = 0; i < JO_LOG_LINES; ++i)
+    {
+        jo_sprintf(expected, "line %d", T_LOG_WRITTEN - 1 - i);
+        line = jo_log_get_line(i);
+        JT_TRUE(line != JO_NULL && jo_strcmp(line, expected) == 0);
+    }
+    JT_TRUE(jo_log_get_line(JO_LOG_LINES) == JO_NULL);
+    JT_TRUE(jo_log_get_line(-1) == JO_NULL);
+    jo_log("a %k\nb\n", JO_FIXED_1 + JO_FIXED_1 / 2);
+    line = jo_log_get_line(1);
+    JT_TRUE(line != JO_NULL && jo_strcmp(line, "a 1.500") == 0);
+    line = jo_log_get_line(0);
+    JT_TRUE(line != JO_NULL && jo_strcmp(line, "b") == 0);
+    jo_log("%080d", 1);
+    line = jo_log_get_line(0);
+    JT_TRUE(line != JO_NULL && jo_strlen(line) == JO_LOG_LINE_SIZE - 1);
+    jo_log_clear();
+    JT_TRUE(jo_log_get_line(0) == JO_NULL);
+}
+
+#endif
+
 void                    t_more(void)
 {
     t_math_more();
@@ -785,6 +823,9 @@ void                    t_more(void)
     t_environment_smooth();
 #ifdef JO_COMPILE_WITH_3D_STEREO_SUPPORT
     t_stereo();
+#endif
+#ifdef JO_COMPILE_WITH_LOG_SUPPORT
+    t_log();
 #endif
     t_list_more();
     t_gun_more();

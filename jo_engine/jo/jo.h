@@ -85,6 +85,7 @@
 #include "decal.h"
 #include "bump.h"
 #include "stereo.h"
+#include "log.h"
 #include "particle.h"
 #include "weapon.h"
 #include "vehicle.h"
