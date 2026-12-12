@@ -291,7 +291,7 @@ static void                     play_impact(const jo_pos3D_fixed * const p, cons
     if (metal)
         sound = &sound_hit_metal;
     else
-        sound = &hit_sounds[jo_random(HIT_SOUNDS) - 1];
+        sound = &hit_sounds[jo_random_range(0, HIT_SOUNDS - 1)];
     jo_audio_set_sound_position(sound, p->x, p->z, IMPACT_VOLUME, IMPACT_RANGE);
     if (sound->volume > 0)
     {
@@ -537,8 +537,8 @@ static void                     start_flash(const jo_pos3D_fixed * const eye, co
     flash_frames = JO_MAX(1, FLASH_FRAMES);
     muzzle_position(eye, &muzzle);
     // (each flame a little different: its length and a small turn)
-    flame_scale = 210 + (jo_random(92) - 1);
-    flame_turn = (jo_random(21) - 1) - 10;
+    flame_scale = jo_random_range(210, 301);
+    flame_turn = jo_random_range(-10, 10);
     hit.x = eye->x + jo_fixed_mult(dir->x, last_ray_distance);
     hit.y = eye->y + jo_fixed_mult(dir->y, last_ray_distance);
     hit.z = eye->z + jo_fixed_mult(dir->z, last_ray_distance);
@@ -568,8 +568,8 @@ static void                     fire(void)
     if (spread > 0)
     {
         // (the offset at 1000 units: a random part of it, perpendicular to the view)
-        dir.x += ((jo_random(2 * spread + 1) - 1) - spread) * 65536 / 1000;
-        dir.y += ((jo_random(2 * spread + 1) - 1) - spread) * 65536 / 1000;
+        dir.x += jo_random_range(-spread, spread) * 65536 / 1000;
+        dir.y += jo_random_range(-spread, spread) * 65536 / 1000;
     }
     // The aim assistance: without the aiming mode, a guard near the middle of the view is hit in the
     // chest (in the aiming mode the agent aims himself: the head)
@@ -767,8 +767,8 @@ void                            weapon_draw(void)
         + jo_fixed_mult(target_y, def->z) / def->convergence * AIM_FOLLOW_PERCENT / 100;
     // Breathing: the weapon moves a little all the time, up and down in 3 s, a slow drift
     // on the side (the time: the frames at GAME_FPS)
-    x += jo_sin((frame_counter * 2 * 30 / GAME_FPS + 90) % 360) * BREATH_X / 1000;
-    y += jo_sin((frame_counter * 4 * 30 / GAME_FPS) % 360) * BREATH_Y / 1000;
+    x += jo_sin(frame_counter * 2 * 30 / GAME_FPS + 90) * BREATH_X / 1000;
+    y += jo_sin(frame_counter * 4 * 30 / GAME_FPS) * BREATH_Y / 1000;
     // (the kick: back a little and up, the hand at the bottom of the screen stays in view)
     z = def->z - recoil / 2;
     // The reload: the weapon goes down and comes back

@@ -248,11 +248,6 @@ typedef struct
     int                             commands;       // VDP1 commands of his last drawing (written by the CPU that drew him)
     bool                            commands_far;   // ... with his far model
     int                             drawn_frame;    // The frame of his last drawing (written by the CPU that drew him)
-#ifdef DEMO_BENCH_CHECK
-    int                             check_seen;     // The check of the benchmark (see check_persons()): the frame in which he
-                                                    // was in the view, -1: not in the view
-    int                             check_drawn;    // ... drawn in it (written by the CPU that drew him, without its cache)
-#endif
     bool                            run;            // He runs to the agent (from another room, from far)
     int                             door_wait;      // Milliseconds blocked by a door (open: he goes around its panel)
     int                             detour_time;    // Milliseconds left walking around a piece of furniture
@@ -716,7 +711,7 @@ static bool                         go_to_way(jo_entity * const e, const jo_fixe
 
         for (k = 0; k < 6; ++k)
         {
-            around = (e->yaw + turns[k] * (((int)(e->position.x >> 16) & 64) ? -1 : 1) + 360) % 360;
+            around = jo_wrap_degrees(e->yaw + turns[k] * (((int)(e->position.x >> 16) & 64) ? -1 : 1));
             if (!is_blocked(e, e->position.x + jo_sin(around) * 40, e->position.z + jo_cos(around) * 40) &&
                 move_toward(e, around, run ? GUARD_RUN_SPEED : GUARD_WALK_SPEED, elapsed))
             {
@@ -826,7 +821,7 @@ static void                         shoot_agent_inner(jo_entity * const e, const
         // (from where he is: less loud far away, on the side where he is)
         jo_sound                    *shot;
 
-        shot = &guard_shots[jo_random(GUARD_SHOT_SOUNDS) - 1];
+        shot = &guard_shots[jo_random_range(0, GUARD_SHOT_SOUNDS - 1)];
         jo_audio_set_sound_position(shot, e->position.x, e->position.z, GUARD_SHOT_VOLUME, GUARD_SOUND_RANGE);
         // (never silent: a shot is heard in the whole level)
         shot->volume = (unsigned char)JO_MAX(shot->volume, 25);
@@ -852,9 +847,9 @@ static void                         shoot_agent_inner(jo_entity * const e, const
              (g->winded > 0 ? GUARD_WINDED_PENALTY : 0);
     if (chance < 8)
         chance = 8;
-    if ((jo_random(100) - 1) < chance)
+    if (jo_random_range(0, 99) < chance)
     {
-        hurt_player(GUARD_DAMAGE + (jo_random(4) - 1));
+        hurt_player(GUARD_DAMAGE + jo_random_range(0, 3));
         return;
     }
     // Missed: the bullet goes next to the agent (a mark on the wall behind him; a ray through the cells, 1.5 ms: not for a
@@ -863,9 +858,9 @@ static void                         shoot_agent_inner(jo_entity * const e, const
     if (persons_load < PERSONS_LOAD_MARKS || jo_cells_depth_bias_at(e->position.x, e->position.y - JO_FIXED_1, e->position.z) < 0)
         return;
     player_eye(&target);
-    target.x += jo_int2fixed(jo_random(2) == 2 ? 16 + (jo_random(30) - 1) : -16 - (jo_random(30) - 1));
-    target.y += jo_int2fixed((jo_random(60) - 1) - 20);
-    target.z += jo_int2fixed((jo_random(50) - 1) - 25);
+    target.x += jo_int2fixed(jo_random(2) == 2 ? 16 + jo_random_range(0, 29) : -16 - jo_random_range(0, 29));
+    target.y += jo_int2fixed(jo_random_range(-20, 39));
+    target.z += jo_int2fixed(jo_random_range(-25, 24));
     if ((length = jo_vector_fixed_direction(&muzzle, &target, &dir)) == 0)
         return;
     shoot_ray(&muzzle, &dir, 0, e);
@@ -1024,7 +1019,7 @@ static void                         guard_cry(const jo_entity * const e, jo_soun
 
     // (a copy played at another rate: the same samples, another voice)
     cry = *sound;
-    cry.sample_rate = (unsigned short)(sound->sample_rate * (100 - GUARD_CRY_PITCH_RANGE + jo_random(2 * GUARD_CRY_PITCH_RANGE + 1) - 1) / 100);
+    cry.sample_rate = jo_audio_random_sample_rate(sound, GUARD_CRY_PITCH_RANGE);
     jo_audio_set_sound_position(&cry, e->position.x, e->position.z, GUARD_VOICE_VOLUME, GUARD_SOUND_RANGE);
     jo_audio_stop_channel(GUARD_VOICE_CHANNEL);
     jo_audio_play_sound_on_channel(&cry, GUARD_VOICE_CHANNEL);
@@ -1165,7 +1160,7 @@ static void                         drop_rifle(const jo_entity * const e)
         drops[k].position.x = e->position.x + jo_sin(e->yaw) * 26 + jo_cos(e->yaw) * 10;
         drops[k].position.y = e->position.y;
         drops[k].position.z = e->position.z + jo_cos(e->yaw) * 26 - jo_sin(e->yaw) * 10;
-        drops[k].yaw = (e->yaw + 60 + (jo_random(60) - 1)) % 360;
+        drops[k].yaw = jo_wrap_degrees(e->yaw + 60 + jo_random_range(0, 59));
         return;
     }
 }
@@ -1234,7 +1229,7 @@ static void                         guard_death(jo_entity * const e, jo_entity *
         // (his last cry: one of the 2 longest cries of pain, lower)
         jo_sound                    last;
 
-        last = pain_sounds[jo_random(2) - 1];
+        last = pain_sounds[jo_random_range(0, 1)];
         last.sample_rate = (unsigned short)(last.sample_rate * 90 / 100);
         guard_cry(e, &last);
     }
@@ -1314,7 +1309,7 @@ static void                         next_search_point(const jo_entity * const e,
     }
     if (n == 0)
         return;
-    k = near[jo_random(n) - 1];
+    k = near[jo_random_range(0, n - 1)];
     g->seen_x = points[k].x;
     g->seen_z = points[k].z;
 }
@@ -1381,10 +1376,6 @@ static void                         guard_update_inner(jo_entity * const e, cons
         g->sight_timer = g->state == GUARD_IDLE ? GUARD_IDLE_SIGHT_PERIOD : GUARD_SIGHT_PERIOD;
         // (a scientist notices the agent near him whatever his facing: he hears him, he turns around)
         g->sees = g->scientist ? sees_agent_within(e, SCIENTIST_THREAT_DISTANCE * 2 / 3) : sees_agent(e);
-#ifdef DEMO_BENCH_HIDDEN
-        // (the benchmark: nobody sees the agent, the persons patrol)
-        g->sees = false;
-#endif
     }
     if (g->sees)
     {
@@ -1468,7 +1459,7 @@ static void                         guard_update_inner(jo_entity * const e, cons
             if (g->step > 0)
             {
                 g->step -= elapsed;
-                if (!move_toward(e, (e->yaw + (g->step_side > 0 ? 90 : 270)) % 360, GUARD_STEP_SPEED, elapsed))
+                if (!move_toward(e, jo_wrap_degrees(e->yaw + (g->step_side > 0 ? 90 : 270)), GUARD_STEP_SPEED, elapsed))
                     g->step = 0;
                 if (g->step > 0)
                 {
@@ -1503,8 +1494,8 @@ static void                         guard_update_inner(jo_entity * const e, cons
                 g->timer = GUARD_SHOT_TIME;
             else
             {
-                g->shots = GUARD_BURST - 1 + (jo_random(3) - 1);
-                g->timer = GUARD_BURST_PAUSE + (jo_random(700) - 1);
+                g->shots = GUARD_BURST - 1 + jo_random_range(0, 2);
+                g->timer = GUARD_BURST_PAUSE + jo_random_range(0, 699);
                 // (far from the agent, standing: he closes in between 2 bursts, mostly)
                 if (!g->crouched && g->sees && distance_to_agent(e) > GUARD_CLOSE_DISTANCE && jo_random(3) != 1)
                 {
@@ -1745,30 +1736,6 @@ static void                         add_master_copy(const jo_3d_model * const mo
     master_copies[master_copy_count++] = copy;
 }
 
-#ifdef DEMO_BENCH_CHECK
-int                                 guards_check_seen = 0;
-int                                 guards_check_missed = 0;
-
-/** @brief The check of the benchmark (DEMO_BENCH_CHECK, see main.c): the persons in the view in the last frame, the ones not
- *  drawn in it (none in a still scene with the VDP1 table far from full: a person who vanishes from a frame to the next).
- *  Called once per frame by the master CPU before the plan of the persons (the drawing of the last frame is over) */
-static void                         check_persons(void)
-{
-    jo_entity                       *e;
-    guard                           *g;
-    int                             k;
-
-    for (k = 0; (e = jo_entity_get(k)) != JO_NULL; ++k)
-    {
-        if (!is_person(e) || (g = (guard *)e->data) == JO_NULL || g->check_seen != frame_counter - 1)
-            continue;
-        ++guards_check_seen;
-        if (*(volatile int *)JO_CACHE_THROUGH(&g->check_drawn) != g->check_seen)
-            ++guards_check_missed;
-        g->check_seen = -1;
-    }
-}
-#endif
 
 /** @brief The VDP1 commands left for the persons in this frame (see plan_draw()), the frame of the plan, the polygons of
  *  the cells found in the frame before */
@@ -1812,26 +1779,17 @@ static void                         plan_draw(const jo_entity * const e, guard *
         // (with all the polygons of the cells found, as if each one became a command, the budget was far too small: from
         // the gallery through the 2 doors of the airlock, 750 to 850 polygons of cells for about 400 commands in the
         // frame, nothing left for the guard on the walkway (3 to 54 commands for the 60 of his far model): he vanished and
-        // came back as the agent moved. DEMO_BENCH_CHECK, view 7, 7/11/2026: FAIL before this budget, 576 persons in the view
-        // and 0 missed after, 0 late frame)
+        // came back as the agent moved)
         persons_plan_frame = frame_counter;
         cells = jo_cells_prepared_polygon_count();
         others = jo_vdp1_command_count() - persons_commands_of(frame_counter - 1) + JO_MAX(cells - persons_cells_before, 0);
         persons_cells_before = cells;
         persons_commands_left = jo_vdp1_command_max() - GUARD_RESERVE_COMMANDS - others;
-#ifdef DEMO_BENCH_CHECK
-        check_persons();
-#endif
     }
-#ifdef DEMO_BENCH_CHECK
-    // (in the view of the camera: he must be drawn in this frame)
-    g->check_seen = jo_entity_view_distance(e) >= 0 ? frame_counter : -1;
-#endif
     // Out of the view: not drawn, nothing taken from the budget. (jo_entities_prepare_draw() calls the tint of every
     // entity of a seen cell and gives the distance 0 to the ones out of the view: the guards of the bottling room below the
     // walkway, drawn last with 0 commands, were counted for 2/3 of their near model (141 commands each) and the guard in
-    // front of the agent on the walkway, planned after them, vanished: 83 persons in the view not drawn in 192 frames
-    // (DEMO_BENCH_CHECK, view 6), the far guard and him, 0 after.
+    // front of the agent on the walkway, planned after them, vanished.
     // jo_actor_draw() draws nothing out of the view either; jo_actor_draw_slave() only checks the distance: it posed and
     // projected them for nothing)
     if (e->view_distance == 0 && jo_entity_view_distance(e) < 0)
@@ -1890,9 +1848,6 @@ static void                         guard_draw(jo_entity * const e)
             return;
         e->far_distance = g->draw_mode == 1 ? 0 : g->far_distance;
         g->drawn_frame = frame_counter;
-#ifdef DEMO_BENCH_CHECK
-        *(volatile int *)JO_CACHE_THROUGH(&g->check_drawn) = g->check_seen;
-#endif
         commands = jo_vdp1_frame_command_count();
         // (the copies of the models of the master CPU: only this CPU writes their faces)
         model = g->actor.model;
@@ -1934,9 +1889,6 @@ static void                         guard_draw_slave(jo_entity * const e)
             return;
         far_distance = g->draw_mode == 1 ? 0 : g->far_distance;
         *(volatile int *)JO_CACHE_THROUGH(&g->drawn_frame) = frame_counter;
-#ifdef DEMO_BENCH_CHECK
-        *(volatile int *)JO_CACHE_THROUGH(&g->check_drawn) = *(volatile int *)JO_CACHE_THROUGH(&g->check_seen);
-#endif
         set_face(g->actor.model, g->face, false);
         set_face(g->actor.far_model, g->face, false);
         commands = jo_3d_slave_get_current_command_count();
@@ -1955,55 +1907,6 @@ static const jo_entity_class        guard_class = {"guard", sizeof(guard), guard
 static const jo_entity_class        scientist_class = {"scientist", sizeof(guard), scientist_spawn, guard_update, JO_NULL, guard_death,
                                                        guard_draw, guard_draw_slave, guard_tint};
 
-#ifdef DEMO_BENCH
-void                                guards_bench_gather(const jo_fixed x, const jo_fixed z, const int view_yaw, const int count,
-                                                        const bool scientists)
-{
-    int                             k;
-    int                             n;
-    int                             forward;
-    int                             side;
-    jo_entity                       *e;
-    guard                           *g;
-    const guard                     *model;
-
-    // (the model of the scientists: the first one)
-    model = JO_NULL;
-    for (k = 0; k < jo_entity_count() && model == JO_NULL; ++k)
-        if (jo_entity_get(k)->cls == &scientist_class && jo_entity_get(k)->data != JO_NULL)
-            model = (const guard *)jo_entity_get(k)->data;
-    // (the scientists first, then the guards)
-    n = 0;
-    for (k = 0; k < 2 * jo_entity_count() && n < count; ++k)
-    {
-        e = jo_entity_get(k % jo_entity_count());
-        if ((k < jo_entity_count()) != (e->cls == &scientist_class) || !is_person(e) || e->data == JO_NULL)
-            continue;
-        g = (guard *)e->data;
-        if (scientists && !g->scientist && model != JO_NULL)
-        {
-            e->cls = &scientist_class;
-            g->scientist = true;
-            g->hatless = true;
-            g->state = SCIENTIST_WALK;
-            g->actor.model = model->actor.model;
-            g->actor.far_model = model->actor.far_model;
-            jo_actor_restart(e, "idle", 0);
-        }
-        forward = 170 + (n / 3) * 120;
-        side = ((n % 3) - 1) * 120 + ((n / 3) & 1) * 50;
-        e->position.x = x + jo_sin(view_yaw) * forward + jo_cos(view_yaw) * side;
-        e->position.z = z + jo_cos(view_yaw) * forward - jo_sin(view_yaw) * side;
-        e->yaw = (view_yaw + 180) % 360;
-        g->home_x = e->position.x;
-        g->home_z = e->position.z;
-        g->home_yaw = e->yaw;
-        g->patrol_x = e->position.x + jo_cos(view_yaw) * 70;
-        g->patrol_z = e->position.z - jo_sin(view_yaw) * 70;
-        ++n;
-    }
-}
-#endif
 
 /** @brief Blood: drops flying out of the hit, falling */
 static void                         add_blood(const jo_pos3D_fixed * const p, const jo_pos3D_fixed * const dir)
@@ -2016,10 +1919,10 @@ static void                         add_blood(const jo_pos3D_fixed * const p, co
         b = jo_particle_add(&blood);
         b->position = *p;
         // (along the bullet, a little up and aside)
-        b->speed.x = dir->x * (40 + (jo_random(60) - 1)) + jo_int2fixed((jo_random(61) - 1) - 30);
-        b->speed.y = dir->y * 40 - jo_int2fixed(30 + (jo_random(40) - 1));
-        b->speed.z = dir->z * (40 + (jo_random(60) - 1)) + jo_int2fixed((jo_random(61) - 1) - 30);
-        b->life = BLOOD_TIME - (jo_random(120) - 1);
+        b->speed.x = dir->x * (40 + jo_random_range(0, 59)) + jo_int2fixed(jo_random_range(-30, 30));
+        b->speed.y = dir->y * 40 - jo_int2fixed(30 + jo_random_range(0, 39));
+        b->speed.z = dir->z * (40 + jo_random_range(0, 59)) + jo_int2fixed(jo_random_range(-30, 30));
+        b->life = BLOOD_TIME - jo_random_range(0, 119);
     }
 }
 
@@ -2043,7 +1946,7 @@ static void                         knock_cap(const jo_entity * const e, const j
     c->speed.y = -jo_int2fixed(160);
     c->speed.z = dir->z * 140;
     c->yaw = (short)e->yaw;
-    c->spin_pitch = (short)(500 + (jo_random(300) - 1));
+    c->spin_pitch = (short)(500 + jo_random_range(0, 299));
     // (on the floor: the half height of the cap)
     c->floor = (jo_cells_floor(e->position.x, e->position.y, e->position.z, 8, &floor) ? jo_int2fixed(floor) : e->position.y) -
                jo_int2fixed(CAP_FLOOR_HEIGHT);
@@ -2161,7 +2064,7 @@ bool                                guards_shot(jo_entity * const e, const jo_po
     // Hit: he cries, his body jerks (the head, a side or the chest)
     if (sounds_loaded)
     {
-        guard_cry(e, &pain_sounds[jo_random(PAIN_SOUND_COUNT) - 1]);
+        guard_cry(e, &pain_sounds[jo_random_range(0, PAIN_SOUND_COUNT - 1)]);
     }
     // (where: the head, a leg, an arm (a side of the body: the hit across his facing), the chest)
     lateral = jo_fixed2int(jo_fixed_mult(hit->x - e->position.x, jo_cos(e->yaw)) - jo_fixed_mult(hit->z - e->position.z, jo_sin(e->yaw)));

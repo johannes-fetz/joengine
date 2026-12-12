@@ -93,7 +93,7 @@ a part that is not used costs no byte.
 | `JO_COMPILE_WITH_AUDIO_MODULE` | 0 | PCM sounds, streamed music, CD audio tracks (\ref audio.h) |
 | `JO_COMPILE_WITH_AUDIO_DRIVER_MODULE` | 0 | The 68000 runs a sound driver: glides, tones, IMA ADPCM (needs the audio module) |
 | `JO_COMPILE_WITH_AUDIO_TRACKER_MODULE` | 0 | MOD and XM songs converted by `jo_tracker.py`: jo_audio_play_song() (turns the sound driver on) |
-| `JO_COMPILE_WITH_AUDIO_DSP_MODULE` | 0 | The DSP of the SCSP adds a reverberation: jo_audio_set_reverb() (the last 16 KB of the sound RAM) |
+| `JO_COMPILE_WITH_AUDIO_DSP_MODULE` | 0 | The DSP of the SCSP adds a reverberation: jo_audio_set_reverb(), the usual rooms in jo_audio_reverb_presets (the last 16 KB of the sound RAM) |
 | `JO_COMPILE_WITH_VIDEO_MODULE` | 0 | Sega FILM (CPK) videos (\ref video.h) |
 | `JO_COMPILE_WITH_3D_MODULE` | 0 | 3D meshes, matrices, camera, models, lights, glows, water, transparency, bump mapping (\ref 3d.h, \ref model.h) |
 | `JO_COMPILE_WITH_3D_FOG_MODULE` | 0 | The fog of the 3D polygons: jo_3d_set_fog() (needs the 3D module) |
@@ -298,7 +298,7 @@ Samples
 -------
 
 The `Samples` folder contains about 65 demos (sprites, 3D, 3D models, environment mapping, chrome, bump mapping,
-stereoscopy, cel shading, VDP2 planes, tile maps, mode 7, audio, tracker music, video, backup, gamepads, mouse,
+stereoscopy, cel shading, VDP2 planes, tile maps, mode 7, audio, reverberation, tracker music, video, backup, gamepads, mouse,
 keyboard, a first person shooter, C++, etc). They are the best way to learn how
 to use each module.
 

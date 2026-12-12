@@ -505,10 +505,6 @@ static void                     door_update(jo_entity * const entity, const int 
             // (it closes after a while, not while someone is near it)
             if (someone_near(entity))
                 d->wait = DOOR_OPEN_TIME;
-#ifdef DEMO_BENCH_DOORS_OPEN
-            // (the benchmark: kept open, see doors_bench_open())
-            d->wait = DOOR_OPEN_TIME;
-#endif
             d->wait -= elapsed;
             if (d->wait <= 0)
                 door_start_closing(entity, d);
@@ -607,17 +603,6 @@ static bool                     door_action(jo_entity * const entity, const int 
     return (true);
 }
 
-#ifdef DEMO_BENCH_DOORS_OPEN
-void                            doors_bench_open(void)
-{
-    jo_entity                   *e;
-    int                         k;
-
-    for (k = 0; (e = jo_entity_get(k)) != JO_NULL; ++k)
-        if (e->cls == &door_class && e->state == DOOR_CLOSED)
-            door_action(e, JO_LEVEL_ACTION_TRIGGER, 0, JO_NULL);
-}
-#endif
 
 int                             doors_depth_bias(const jo_entity * const entity)
 {
@@ -894,16 +879,16 @@ void                            glass_burst(const jo_pos3D_fixed * const center,
     for (k = 0; k < count && k < GLASS_SHARDS; ++k)
     {
         s = jo_particle_add(&shards);
-        s->position.x = center->x + jo_int2fixed(jo_random(2 * spread + 1) - 1 - spread);
-        s->position.y = center->y - jo_int2fixed(jo_random(spread + 1) - 1);
-        s->position.z = center->z + jo_int2fixed(jo_random(2 * spread + 1) - 1 - spread);
+        s->position.x = center->x + jo_int2fixed(jo_random_range(-spread, spread));
+        s->position.y = center->y - jo_int2fixed(jo_random_range(0, spread));
+        s->position.z = center->z + jo_int2fixed(jo_random_range(-spread, spread));
         // (with the shot, spread, up a little more than the panes: they jump off the table)
-        s->speed.x = jo_fixed_mult(dir->x, jo_int2fixed(GLASS_SHARD_SPEED / 2)) + jo_int2fixed(jo_random(80) - 40);
+        s->speed.x = jo_fixed_mult(dir->x, jo_int2fixed(GLASS_SHARD_SPEED / 2)) + jo_int2fixed(jo_random_range(-39, 40));
         s->speed.y = -jo_int2fixed(40 + jo_random(60));
-        s->speed.z = jo_fixed_mult(dir->z, jo_int2fixed(GLASS_SHARD_SPEED / 2)) + jo_int2fixed(jo_random(80) - 40);
+        s->speed.z = jo_fixed_mult(dir->z, jo_int2fixed(GLASS_SHARD_SPEED / 2)) + jo_int2fixed(jo_random_range(-39, 40));
         s->yaw = (short)jo_random(360);
         s->pitch = (short)jo_random(360);
-        s->spin_yaw = (short)(jo_random(720) - 360);
+        s->spin_yaw = (short)(jo_random_range(-359, 360));
         s->spin_pitch = s->spin_yaw / 2;
         s->floor = jo_cells_floor(s->position.x + s->speed.x / 4, s->position.y, s->position.z + s->speed.z / 4, 0x7fff, &floor) ?
                    jo_int2fixed(floor) - JO_FIXED_1 : center->y + jo_int2fixed(100);
@@ -944,12 +929,12 @@ static void                     glass_break(jo_entity * const entity, const jo_p
         s->position.y = entity->position.y - jo_int2fixed(up);
         s->position.z = entity->position.z + az * along;
         // (with the shot, spread, up a little)
-        s->speed.x = jo_fixed_mult(dir->x, jo_int2fixed(GLASS_SHARD_SPEED)) + jo_int2fixed(jo_random(80) - 40);
+        s->speed.x = jo_fixed_mult(dir->x, jo_int2fixed(GLASS_SHARD_SPEED)) + jo_int2fixed(jo_random_range(-39, 40));
         s->speed.y = -jo_int2fixed(jo_random(60));
-        s->speed.z = jo_fixed_mult(dir->z, jo_int2fixed(GLASS_SHARD_SPEED)) + jo_int2fixed(jo_random(80) - 40);
+        s->speed.z = jo_fixed_mult(dir->z, jo_int2fixed(GLASS_SHARD_SPEED)) + jo_int2fixed(jo_random_range(-39, 40));
         s->yaw = (short)jo_random(360);
         s->pitch = (short)jo_random(360);
-        s->spin_yaw = (short)(jo_random(720) - 360);
+        s->spin_yaw = (short)(jo_random_range(-359, 360));
         s->spin_pitch = s->spin_yaw / 2;
         s->floor = jo_cells_floor(s->position.x + s->speed.x / 4, s->position.y, s->position.z + s->speed.z / 4, 0x7fff, &floor) ?
                    jo_int2fixed(floor) - JO_FIXED_1 : entity->position.y + jo_int2fixed(100);

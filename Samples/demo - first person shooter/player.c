@@ -57,9 +57,7 @@ static jo_fixed                 walk_amount = 0;
 /** @brief The agent on the floors of the cells: his fall (the drop from the duct: no move on the ground in the air, he falls
  *  straight down through the hole), see jo_cells_walker_move() */
 static jo_cells_walker          walker = {.radius = PLAYER_RADIUS, .step = PLAYER_STEP};
-static bool                     c_was_down = false;
 static bool                     was_in_duct = false;
-static bool                     b_was_down = false;
 static int                      turn_delta = 0;
 
 void                            player_init(void)
@@ -119,8 +117,6 @@ void                            player_update(void)
     bool                        right;
     bool                        l;
     bool                        r;
-    bool                        c;
-    bool                        b;
     int                         forward;
     int                         side;
     int                         speed;
@@ -138,15 +134,12 @@ void                            player_update(void)
     right = jo_is_pad1_key_pressed(JO_KEY_RIGHT);
     l = jo_is_pad1_key_pressed(JO_KEY_L);
     r = jo_is_pad1_key_pressed(JO_KEY_R);
-    c = jo_is_pad1_key_pressed(JO_KEY_C);
-    b = jo_is_pad1_key_pressed(JO_KEY_B);
     stick_x = jo_get_input_stick(0, JoAxis1, STICK_DEAD_ZONE);
     stick_y = jo_get_input_stick(0, JoAxis2, STICK_DEAD_ZONE);
     previous_yaw = yaw;
     // Crouch (a toggle); in a duct (a narrow cell), the agent crawls
-    if (c && !c_was_down)
+    if (jo_is_pad1_key_down(JO_KEY_C))
         crouched = !crouched;
-    c_was_down = c;
     if (player_in_duct())
     {
         crouched = true;
@@ -159,9 +152,8 @@ void                            player_update(void)
         was_in_duct = false;
     }
     // B pressed: the door in front of the agent; with no door there, the reload of the weapon
-    if (b && !b_was_down && !doors_use())
+    if (jo_is_pad1_key_down(JO_KEY_B) && !doors_use())
         weapon_request_reload();
-    b_was_down = b;
     // The aiming mode: L + R held
     aiming = l && r;
     forward = 0;
@@ -242,7 +234,7 @@ void                            player_update(void)
         yaw += yaw_fraction / 256;
         yaw_fraction %= 256;
     }
-    yaw = (yaw % 360 + 360) % 360;
+    yaw = jo_wrap_degrees(yaw);
     pitch = JO_MAX(-60, JO_MIN(60, pitch));
     turn_delta = yaw - previous_yaw;
     if (turn_delta > 180)
@@ -279,7 +271,7 @@ void                            player_update(void)
     target_amount = JO_MAX(JO_ABS(forward), JO_ABS(side)) * JO_FIXED_1 / STICK_FULL;
     walk_amount += (target_amount - walk_amount) * 8 / GAME_FPS;
     if (walk_amount > JO_FIXED_1 / 20)
-        walk_phase = (walk_phase + jo_fixed2int(walk_amount * 270) / GAME_FPS) % 360;
+        walk_phase = jo_wrap_degrees(walk_phase + jo_fixed2int(walk_amount * 270) / GAME_FPS);
 }
 
 /*
