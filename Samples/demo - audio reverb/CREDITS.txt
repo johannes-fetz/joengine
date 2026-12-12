@@ -1,0 +1,12 @@
+Credits of the reverb demo
+
+The image (cd/BG.TGA) and the hand clap, the plucked string and the snare drum (cd/CLAP.WAV, cd/PLUCK.WAV, cd/DRUM.WAV):
+made for this demo (procedural, see tools/make_assets.py).
+
+The voice, the pistol shot, the broken glass and the door (cd/HURT.WAV, cd/SHOT.WAV, cd/GLASS.WAV, cd/DOOR.WAV): the dry
+sounds of the first person shooter demo, made from free recordings of Pixabay (Pixabay Content License: free to use,
+attribution not required):
+    "Grunt sound"           freesound_community, 91784
+    "9mm gunshot"           freesound_community, 104571
+    "Broken glass impact"   universfield, 454859
+    "Door open close"       freesound_community, 45475
