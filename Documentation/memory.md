@@ -99,3 +99,49 @@ Other ways to save memory:
 - **While the game runs**: `jo_memory_usage_percent()`, `jo_malloc_largest_free_block(JO_MALLOC_HIGH_WORK_RAM)` (the
   biggest block left in the high work RAM, `JO_MALLOC_SLOW_MEMORY` for the others), `jo_malloc_walk()` (each block; the
   code that asked for it with `JO_DEBUG` and `JO_CORE_WATCHDOG`).
+
+## 4. A program too big for the high work RAM
+
+The link stops with "Program too big" when the program, its static data and the work tables of the engine reach the
+stack (0x060FBC00). A smaller `JO_GLOBAL_MEMORY_SIZE_FOR_MALLOC` only hides it: the game links, but `jo_malloc()` gets
+what the program doesn't leave, and the code keeps growing into it. In this order:
+
+1. **Measure**: in `game.map`, `__etext` is the end of the code and `__bend` the end of the static data. The biggest
+   functions and tables come first.
+2. **Make the program smaller**: the modules the game needs only, `JO_DEBUG = 0` for the release, the tables of the
+   engine sized for the game (section 2).
+3. **Move the code read seldom to the low work RAM**: `JO_COMPILE_WITH_LOW_WORK_RAM_CODE = 1` and `JO_LOW_WORK_RAM_CODE`
+   on the functions of the loadings, of the creation of the objects, of the menus, of the options. Their place in the
+   high work RAM goes to `jo_malloc()`. Not the code of each frame: an instruction read from the low work RAM takes about
+   twice the time (the 4 KB cache of the CPU only keeps small loops).
+4. **The data out of the program**: the big tables written in the source (levels, texts, animations) as compressed files
+   (`jo_lz.py -f`) read when they are needed and freed after, rather than constants linked in the program.
+
+### The code of a part of the game, read from the CD (an overlay)
+
+The engine doesn't load code from the CD. A game whose parts are big and played one at a time (a level, a mini-game, a
+cut scene) can do it by itself: the code of a part is read into the RAM when it starts, and its place is given back
+when it ends. Two ways:
+
+- **At a fixed address** (the `OVERLAY` command of the linker): the parts are linked in the program at the same
+  address, in a zone reserved for the biggest one; `objcopy` writes each part in its own file. The loader only reads the
+  file of a part into the zone. No relocation, the calls are direct; but the zone stays reserved, the size of the
+  biggest part.
+- **Relocatable** (a module): the part is linked twice against the program, at 2 addresses; the words that differ are
+  the addresses to fix. The loader allocates a block (`jo_malloc_aligned()`), reads the module (`jo_fs_open()`,
+  `jo_fs_read_exact()`), clears its `.bss`, adds the address of the block to the words to fix. The program calls it
+  through a table of function pointers at its start. Its block goes back to `jo_malloc()` after the part.
+
+The rules of both:
+
+- **`jo_cpu_cache_purge()`** after the code is written in the RAM, before calling it: the cache of the CPU may still
+  hold the old instructions at these addresses. A job of the slave CPU in a part is safe: the slave CPU purges its cache
+  before each job.
+- **A part never frees its own code** while it runs: it returns, then the program frees it.
+- **The part and the program from the same build**: a part calls the functions of the program at their addresses. Keep
+  the end of the code (`__etext`) and of the static data (`__bend`) of the program in the file of the part, and refuse
+  a part that doesn't match.
+- **With LTO** (`-flto`), the functions of the program that a part calls must stay global: list them with `EXTERN()` in
+  a linker script given **before** the objects on the link line, or LTO makes them local and the part doesn't link.
+- **The reading time**: compress the file of a part (`jo_lz.py -f`, read decompressed by `jo_fs_read_file()`) and read
+  it while a loading screen is shown.
