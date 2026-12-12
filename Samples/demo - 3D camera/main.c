@@ -106,10 +106,7 @@ void			            my_gamepad(void)
         camera_angle -= 2;
     if (jo_is_pad1_key_pressed(JO_KEY_R))
         camera_angle += 2;
-    if (camera_angle < 0)
-        camera_angle += 360;
-    else if (camera_angle >= 360)
-        camera_angle -= 360;
+    camera_angle = jo_wrap_degrees(camera_angle);
     if (jo_is_pad1_key_pressed(JO_KEY_UP) && camera_distance > MIN_DISTANCE)
         camera_distance -= 2;
     if (jo_is_pad1_key_pressed(JO_KEY_DOWN) && camera_distance < MAX_DISTANCE)

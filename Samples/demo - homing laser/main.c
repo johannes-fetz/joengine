@@ -34,7 +34,7 @@ jo_homing_laser         laser;
 
 static void             compute_random_target(void)
 {
-    laser.target.x = jo_int2fixed(jo_random(280) - 140);
+    laser.target.x = jo_int2fixed(jo_random_range(-139, 140));
     laser.intermediate_point_a.x = (laser.source.x + laser.target.x) / 2;
 }
 

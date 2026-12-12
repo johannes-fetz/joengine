@@ -90,7 +90,7 @@ static void                     transform_dsp_setup(void)
     unsigned int                table[2 * VERTICES_PER_BATCH];
     int                         i;
 
-    jo_dsp_load_program(dsp_xform, sizeof(dsp_xform) / sizeof(dsp_xform[0]));
+    jo_dsp_load_program(dsp_xform, JO_COUNT_OF(dsp_xform));
     jo_dsp_write_data(BANK_MATRIX, 0, (const unsigned int *)matrix, 9);
     for (i = 0; i < VERTICES_PER_BATCH; ++i)
         table[2 * i] = table[2 * i + 1] = 3 * i;

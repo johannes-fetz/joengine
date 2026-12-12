@@ -119,7 +119,7 @@ void                            my_camera(void)
     jo_tilemap_move_layer(&level_view, camera_x, 0);
     jo_tilemap_move_layer(&forest_view, camera_x >> FOREST_SHIFT, 0);
     jo_tilemap_move_layer(&castle_view, camera_x >> CASTLE_SHIFT, 0);
-    jo_vdp2_set_nbg1_line_scroll_bands(sky_bands, sizeof(sky_bands) / sizeof(sky_bands[0]), camera_x, 0);
+    jo_vdp2_set_nbg1_line_scroll_bands(sky_bands, JO_COUNT_OF(sky_bands), camera_x, 0);
 }
 
 void                            jo_main(void)
@@ -131,7 +131,7 @@ void                            jo_main(void)
         jo_core_run();
         return;
     }
-    jo_color_gradient(sky_stops, sizeof(sky_stops) / sizeof(sky_stops[0]), sky_colors, JO_TV_HEIGHT);
+    jo_color_gradient(sky_stops, JO_COUNT_OF(sky_stops), sky_colors, JO_TV_HEIGHT);
     jo_set_background_line_colors(sky_colors);
     jo_tilemap_show_layer(&sky, 0, JO_NBG1_SCREEN, true, &sky_view);
     jo_tilemap_show_layer(&castle, 0, JO_NBG3_SCREEN, true, &castle_view);

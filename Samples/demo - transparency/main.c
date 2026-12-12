@@ -388,10 +388,7 @@ static void                 input(void)
         distance += 4;
     if (rotate)
         ++angle;
-    if (angle >= 360)
-        angle -= 360;
-    if (angle < 0)
-        angle += 360;
+    angle = jo_wrap_degrees(angle);
 }
 
 void                        jo_main(void)

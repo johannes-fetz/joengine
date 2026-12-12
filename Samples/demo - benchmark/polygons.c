@@ -185,8 +185,13 @@ static void                     draw_bounded_mesh(const char * const name, const
                       if (jo_3d_is_bounding_box_seen(&texture_center, &texture_half_size))
                           jo_3d_mesh_draw(mesh_texture));
     jo_3d_pop_matrix();
+#ifdef JO_DEBUG
     if (jo_3d_get_displayed_polygon_count() - before != expected)
         jo_core_error("Unexpected polygon count: %s", name);
+#else
+    JO_UNUSED_ARG(before);
+    JO_UNUSED_ARG(expected);
+#endif
 }
 
 bool                            polygon_benchmark_step(const int step)
