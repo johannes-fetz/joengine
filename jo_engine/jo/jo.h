@@ -74,6 +74,8 @@
 #include "model.h"
 #include "light.h"
 #include "glow.h"
+#include "light_trails.h"
+#include "box_shadow.h"
 #include "level.h"
 #include "water.h"
 #include "sun.h"
