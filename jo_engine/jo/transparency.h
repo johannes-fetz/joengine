@@ -54,6 +54,9 @@
  *    free bank of the VRAM (NBG1: its bitmap of the banks A0 and A1 if free), its color calculation, and the levels 1 and
  *    2 of the SCU DMA
  *  - The blend mode (ratio or additive) is the same for all the VDP2 screens (see jo_vdp2_set_blend_mode())
+ *  - The color offset of the sprites (a tint: jo_effect_tint(), jo_set_screen_color_filter_b()) is set on the layer too:
+ *    the VDP2 applies the offset of the top screen to the mix. The mix saturates before the offset: with a tint of -52,
+ *    the brightest light added shows at 203
  *  - Not with the render to image (see jo/render_to_image.h): they use the same part of the frame buffer
  *
  *  Usage:
@@ -84,6 +87,13 @@ extern "C" {
 # define JO_3D_TRANSPARENCY_MAX_HEIGHT      (160)
 /** @brief Default blend ratio (JO_VDP2_BLEND_RATIO mode): 0 opaque to 31 almost invisible, 16 half and half */
 # define JO_3D_TRANSPARENCY_DEFAULT_RATIO   (14)
+/** @brief Sort depth behind everything else in the layer (only its clear is farther): a light on the ground (the pool of
+ *  light of headlights, a glow under a lamp) drawn with a depth bias up to this depth is drawn first in the layer, and the
+ *  masks (jo_3d_transparency_mask()) of the walls and the vehicles erase it where they stand. Sorted by its own depth, a
+ *  wide light on the ground was drawn over the mask of a wall it goes behind: the light through the wall. A point of
+ *  the ground that the camera sees is never behind a mask, its light stays (see jo_3d_set_depth_bias(): bias = this
+ *  depth - the farthest depth of the light from the camera) */
+# define JO_3D_TRANSPARENCY_BACK_DEPTH      (0x7FFE)
 
 /** @brief Start the transparency layer (or change its width or its screen)
  *  @param width Width of the layer in the frame buffer: 0 (JO_3D_TRANSPARENCY_DEFAULT_WIDTH) to

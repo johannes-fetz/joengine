@@ -4645,6 +4645,12 @@ static unsigned short               __jo_vdp2_glow_saved_prinb;
 static unsigned short               __jo_vdp2_glow_saved_craofa;
 static bool                         __jo_vdp2_glow_saved_rbg0;
 
+/** @brief CRAOFA: the color RAM offsets of NBG0 and NBG1 (bits 0 to 7), with NBG3 (bits 12 to 14); the shifts of NBG2, NBG3 */
+# define JO_VDP2_CRAOFA_NBG01_MASK          (0x00FF)
+# define JO_VDP2_CRAOFA_NBG013_MASK         (0x70FF)
+# define JO_VDP2_CRAOFA_NBG2_SHIFT          (8)
+# define JO_VDP2_CRAOFA_NBG3_SHIFT          (12)
+
 /** @brief Show the glow layers (internal usage, see glow.c)
  *  @param cells Characters (16 colors, in the VRAM bank B0)
  *  @param map2 Map of NBG2 (1 page of 64 x 64 cells, in the bank B0)
@@ -4679,8 +4685,10 @@ void                                __jo_vdp2_glow_layers_show(const void *cells
     }
     // Over the sprites (priority 6), under the text (NBG0, same priority: NBG0 first)
     JO_VDP2_SET(JO_VDP2_PRINB, JO_VDP2_PRIORITY_PAIR(7, 7));
-    // Their colors in the block of the color RAM
-    JO_VDP2_SET(JO_VDP2_CRAOFA, (__jo_vdp2_glow_saved_craofa & 0x00FF) | ((cram_block & 7) << 8) | ((cram_block & 7) << 12));
+    // Their colors in the block of the color RAM (NBG3 keeps its own when it is not a glow layer: a screen of the game)
+    JO_VDP2_SET(JO_VDP2_CRAOFA, (__jo_vdp2_glow_saved_craofa & (map3 != JO_NULL ? JO_VDP2_CRAOFA_NBG01_MASK : JO_VDP2_CRAOFA_NBG013_MASK)) |
+                                ((cram_block & 7) << JO_VDP2_CRAOFA_NBG2_SHIFT) |
+                                (map3 != JO_NULL ? (cram_block & 7) << JO_VDP2_CRAOFA_NBG3_SHIFT : 0));
     // Color calculation of the layers: added to the image under them
     JO_VDP2_SET(JO_VDP2_CCCTL, (__jo_vdp2_glow_saved_ccctl & ~(JO_VDP2_CCCTL_MODE_MASK | layers)) | JO_VDP2_CCCTL_ADD | layers);
     JO_ADD_FLAG(screen_flags, layers);
@@ -4918,29 +4926,54 @@ void                            jo_disable_all_screen_mozaic(void)
  ╚═════╝ ╚═════╝ ╚══════╝ ╚═════╝ ╚═╝  ╚═╝    ╚═╝     ╚═╝╚══════╝╚═╝   ╚══════╝╚═╝  ╚═╝
 */
 
+/** @brief The screens that take the color offset of the sprites (see __jo_vdp2_set_sprite_followers()) */
+static unsigned short           jo_vdp2_sprite_followers = 0;
+
+/** @brief The screens of a color offset and the ones that follow the sprites when the sprites are in them */
+static unsigned short           jo_vdp2_offset_screens(const jo_scroll_screen screens)
+{
+    if (screens & JO_SPRITE_SCREEN)
+        return ((screens | jo_vdp2_sprite_followers) & JO_VDP2_ALL_SCREENS_MASK);
+    return (screens & JO_VDP2_ALL_SCREENS_MASK);
+}
+
+void                            __jo_vdp2_set_sprite_followers(const jo_scroll_screen screens)
+{
+    const unsigned short        sprites = JO_SPRITE_SCREEN & JO_VDP2_ALL_SCREENS_MASK;
+
+    JO_VDP2_SET_BITS(JO_VDP2_CLOFSL, jo_vdp2_sprite_followers, 0);
+    jo_vdp2_sprite_followers = screens & JO_VDP2_ALL_SCREENS_MASK & ~sprites;
+    JO_VDP2_SET_BITS(JO_VDP2_CLOFEN, jo_vdp2_sprite_followers, (JO_VDP2_GET(JO_VDP2_CLOFEN) & sprites) ? jo_vdp2_sprite_followers : 0);
+    JO_VDP2_SET_BITS(JO_VDP2_CLOFSL, jo_vdp2_sprite_followers, (JO_VDP2_GET(JO_VDP2_CLOFSL) & sprites) ? jo_vdp2_sprite_followers : 0);
+}
+
 void                            jo_set_screen_color_filter_a(const jo_scroll_screen screens, const short r, const short g, const short b)
 {
+    const unsigned short        offset_screens = jo_vdp2_offset_screens(screens);
+
     JO_VDP2_SET(JO_VDP2_COAR, r & JO_VDP2_COLOR_OFFSET_MASK);
     JO_VDP2_SET(JO_VDP2_COAG, g & JO_VDP2_COLOR_OFFSET_MASK);
     JO_VDP2_SET(JO_VDP2_COAB, b & JO_VDP2_COLOR_OFFSET_MASK);
     // Use color offset A and enable color offset
-    JO_VDP2_SET_BITS(JO_VDP2_CLOFSL, screens & JO_VDP2_ALL_SCREENS_MASK, 0);
-    JO_VDP2_SET_BITS(JO_VDP2_CLOFEN, screens & JO_VDP2_ALL_SCREENS_MASK, screens & JO_VDP2_ALL_SCREENS_MASK);
+    JO_VDP2_SET_BITS(JO_VDP2_CLOFSL, offset_screens, 0);
+    JO_VDP2_SET_BITS(JO_VDP2_CLOFEN, offset_screens, offset_screens);
 }
 
 void                            jo_set_screen_color_filter_b(const jo_scroll_screen screens, const short r, const short g, const short b)
 {
+    const unsigned short        offset_screens = jo_vdp2_offset_screens(screens);
+
     JO_VDP2_SET(JO_VDP2_COBR, r & JO_VDP2_COLOR_OFFSET_MASK);
     JO_VDP2_SET(JO_VDP2_COBG, g & JO_VDP2_COLOR_OFFSET_MASK);
     JO_VDP2_SET(JO_VDP2_COBB, b & JO_VDP2_COLOR_OFFSET_MASK);
     // Use color offset B and enable color offset
-    JO_VDP2_SET_BITS(JO_VDP2_CLOFSL, screens & JO_VDP2_ALL_SCREENS_MASK, screens & JO_VDP2_ALL_SCREENS_MASK);
-    JO_VDP2_SET_BITS(JO_VDP2_CLOFEN, screens & JO_VDP2_ALL_SCREENS_MASK, screens & JO_VDP2_ALL_SCREENS_MASK);
+    JO_VDP2_SET_BITS(JO_VDP2_CLOFSL, offset_screens, offset_screens);
+    JO_VDP2_SET_BITS(JO_VDP2_CLOFEN, offset_screens, offset_screens);
 }
 
 void                            jo_disable_screen_color_filter(const jo_scroll_screen screens)
 {
-    JO_VDP2_SET_BITS(JO_VDP2_CLOFEN, screens & JO_VDP2_ALL_SCREENS_MASK, 0);
+    JO_VDP2_SET_BITS(JO_VDP2_CLOFEN, jo_vdp2_offset_screens(screens), 0);
 }
 
 void                            jo_fade_screens(const jo_scroll_screen screens, const short from, const short to, const int frames)

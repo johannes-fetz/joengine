@@ -44,7 +44,7 @@
 /** @brief Width of a line of the frame buffer (pixels) */
 # define FB_WIDTH               JO_VDP1_FB_WIDTH
 /** @brief Depth of the polygon that clears the off screen part: behind everything (the far limit of its window) */
-# define CLEAR_DEPTH            (0x7FFF)
+# define CLEAR_DEPTH            (JO_3D_TRANSPARENCY_BACK_DEPTH + 1)
 
 /** @brief A transfer of an indirect table of the SCU DMA (a row of the off screen part) */
 typedef struct
@@ -671,6 +671,7 @@ bool                            jo_3d_transparency_init(const int width, const j
     if (vblank_event < 0)
         vblank_event = jo_core_add_vblank_callback(jo_3d_transparency_vblank);
     arm_read();
+    __jo_vdp2_set_sprite_followers(layer_screen);
     running = true;
     return (true);
 }
@@ -693,6 +694,7 @@ void                            jo_3d_transparency_stop(void)
     running = false;
     in_layer = false;
     __jo_vdp1_set_off_screen_window(false);
+    __jo_vdp2_set_sprite_followers(0);
     free_bitmap();
     free_block();
     if (mask_attributes != JO_NULL)

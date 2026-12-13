@@ -96,6 +96,15 @@ unsigned short  __jo_vdp2_get_priority(const jo_scroll_screen screen);
  */
 void            *__jo_vdp2_set_rgb_bitmap(const jo_scroll_screen screen, const unsigned int rows);
 
+/** @brief Screens that take the color offset of the sprites (Internal usage): a screen that shows the image of the VDP1
+ *  mixed with the sprites (the transparency layer, see jo/transparency.h). The VDP2 applies the color offset of the top
+ *  screen to the mix: without it, a tint of the sprites (jo_effect_tint(), jo_set_screen_color_filter_b()) was lost
+ *  under every pixel of the layer (the 3D under a halo 52 levels too bright at night: pink trails, light squares)
+ *  @param screens The screens (0: none); the previous ones take the offset A again
+ *  @remarks Copies the color offset of the sprites now, then each color filter set on the sprites is set on them too
+ */
+void            __jo_vdp2_set_sprite_followers(const jo_scroll_screen screens);
+
 /** @brief Give back a bitmap of __jo_vdp2_set_rgb_bitmap() (Internal usage): NBG0 shows the text of jo_printf() again
  *  (empty); the bitmap of NBG1 in A0 stays (the drawing functions of NBG1 use it)
  *  @param screen JO_NBG0_SCREEN or JO_NBG1_SCREEN
