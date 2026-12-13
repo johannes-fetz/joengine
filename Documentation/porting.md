@@ -59,6 +59,7 @@ platforms.
 | `malloc()`, `free()`, `memalign()` | `jo_malloc()`, `jo_free()`, `jo_malloc_aligned()` (not in the loop of each frame) |
 | `memcpy()`, `memset()` | `jo_memcpy()`, `jo_memset()`, `jo_dma_copy()` for the big copies |
 | `fopen()` + `fread()` of a whole file | `jo_fs_read_file()` (a file compressed by `jo_lz.py -f` comes back decompressed) |
+| A file built into the program (`bin2c`, `incbin`, `xxd -i`) | `#embed "file"` in an array, C and C++: small data only, it stays in the high work RAM (\ref memory_guide) |
 | `fread()` in parts, `fseek()` forward | `jo_fs_open()`, `jo_fs_read_next_bytes()`, `jo_fs_read_exact()`, `jo_fs_seek_forward()`, `jo_fs_close()` |
 | Records read while the game runs | `jo_fs_records_open()`, `jo_fs_records_read()` (\ref streaming_guide) |
 | The save files | `jo_backup_save_file_contents()`, `jo_backup_load_file_contents()` (\ref backup.h) |
@@ -137,8 +138,8 @@ The fixed point (`FIXED`) and the angles (`ANGLE`) are the same as the ones of t
 - A game that draws its frame in memory: `jo_vdp2_start_framebuffer()` gives a frame buffer of the VDP2 (8 or 16 bits
   per pixel), drawn by both CPUs (`jo_core_split_rows()`).
 - The files read with `fopen()`: `jo_fs_read_file()` or `jo_fs_open()`; their names in 8.3.
-- The C++ games: `.cpp` in `SRCS`; the templates of the standard library (`<vector>`, `<algorithm>`...), no exceptions
-  and no RTTI (see the makefile).
+- The C++ games: `.cpp` in `SRCS`, compiled in C++23; the templates of the standard library (`<vector>`,
+  `<algorithm>`, `std::expected`, `std::flat_map`...), no exceptions and no RTTI (see the makefile).
 
 ## 5. Debug and measure
 

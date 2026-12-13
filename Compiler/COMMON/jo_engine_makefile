@@ -421,11 +421,12 @@ SYSOBJS += $(JO_ENGINE_SRC_DIR)/link_warnings.o
 endif
 
 # C++: the .cpp files of the game in SRCS (main.cpp...), compiled by the same compiler (the compilers of the engine have
-# cc1plus: Compiler/WINDOWS/src/build_gcc.sh, Compiler/MACOS/build_toolchain.sh). The options of the C, without the C
-# ones, and no exceptions, no RTTI, no locks around the static local variables (one thread): the code is as fast as the
-# C. The engine adds new and delete (on jo_malloc() and jo_free()) and the functions the C++ compiler calls
-# (jo_engine/cpp_support.cpp). The constructors of the global objects run before main(), before jo_core_init(): they
-# can't call the engine (jo_malloc() and new give JO_NULL there). _CXXFLAGS: options of the game for its C++ files only.
+# cc1plus: Compiler/WINDOWS/src/build_gcc.sh, Compiler/MACOS/build_toolchain.sh), in C++23 (-std=gnu++23: a game gives
+# another one in _CXXFLAGS, -std=gnu++26 for C++26). The options of the C, without the C ones, and no exceptions, no
+# RTTI, no locks around the static local variables (one thread): the code is as fast as the C. The engine adds new and
+# delete (on jo_malloc() and jo_free()) and the functions the C++ compiler calls (jo_engine/cpp_support.cpp). The
+# constructors of the global objects run before main(), before jo_core_init(): they can't call the engine (jo_malloc()
+# and new give JO_NULL there). _CXXFLAGS: options of the game for its C++ files only.
 # A game without .cpp file is compiled as before (the start code finds no constructor).
 # The C++ standard library (libstdc++: the one of GCC 16.2.0 in Compiler/WINDOWS/sh-elf on Windows and Linux, the one of
 # the compiler on macOS): its templates (<vector>, <array>, <algorithm>, <memory>, <optional>, <functional>...), their
@@ -437,7 +438,7 @@ SRCS += $(JO_ENGINE_SRC_DIR)/cpp_support.cpp
 LIBS += $(JO_CXX_LIBS)
 endif
 CXXFLAGS = $(filter-out -std=gnu99 -Wbad-function-cast -Werror=incompatible-pointer-types $(JO_NEWLIB_INCLUDE),$(CCFLAGS)) \
-	$(JO_CXX_INCLUDES) -std=gnu++17 -fno-exceptions -fno-rtti -fno-threadsafe-statics
+	$(JO_CXX_INCLUDES) -std=gnu++23 -fno-exceptions -fno-rtti -fno-threadsafe-statics
 
 OBJS = $(patsubst %.cpp,%.o,$(SRCS:.c=.o))
 
@@ -479,9 +480,10 @@ else
 	JO_NEWLIB_INCLUDE = "-I$(COMPILER_DIR)/WINDOWS/sh-elf/include"
 	CCFLAGS += $(JO_NEWLIB_INCLUDE)
 	# C++: the headers and libstdc++ of GCC 16.2.0 in Compiler/WINDOWS/sh-elf (target files, the same for both compilers),
-	# the C headers after them (their <cstdlib>... include the C headers with #include_next)
-	JO_CXX_INCLUDES = -I"$(COMPILER_DIR)/WINDOWS/sh-elf/include/c++/16.2.0" \
-		-I"$(COMPILER_DIR)/WINDOWS/sh-elf/include/c++/16.2.0/sh-elf" -idirafter "$(COMPILER_DIR)/WINDOWS/sh-elf/include"
+	# the C headers after them (their <cstdlib>... include the C headers with #include_next). System headers
+	# (-isystem), as on Windows: the warnings of the game only, not those of the library
+	JO_CXX_INCLUDES = -isystem "$(COMPILER_DIR)/WINDOWS/sh-elf/include/c++/16.2.0" \
+		-isystem "$(COMPILER_DIR)/WINDOWS/sh-elf/include/c++/16.2.0/sh-elf" -idirafter "$(COMPILER_DIR)/WINDOWS/sh-elf/include"
 	JO_CXX_LIBS = "$(COMPILER_DIR)/WINDOWS/sh-elf/lib/libstdc++.a"
 	# The C library (newlib) of Compiler/WINDOWS/sh-elf too
 	LIBS += -L"$(COMPILER_DIR)/WINDOWS/sh-elf/lib"

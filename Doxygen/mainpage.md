@@ -72,7 +72,7 @@ a part that is not used costs no byte.
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `SRCS` | | The source files of the game (`main.c other.c`); `.cpp` files are compiled in C++ (no exceptions, no RTTI) |
+| `SRCS` | | The source files of the game (`main.c other.c`); `.cpp` files are compiled in C++23 (no exceptions, no RTTI) |
 | `JO_ENGINE_SRC_DIR` | `../../jo_engine` | The folder of the engine |
 | `COMPILER_DIR` | `../../Compiler` | The folder of the compilers |
 | `_CCFLAGS`, `_CXXFLAGS` | | Options of the compiler for the C files, for the C++ files of the game |

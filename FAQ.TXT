@@ -22,9 +22,12 @@ A:	Take the following files from the demo1 sample and copy them in your project:
 
 Q:	Can I write my game in C++?
 A:	Yes: put the .cpp files in SRCS in your makefile (SRCS=main.cpp game.cpp, C and C++ files can be mixed).
+	They are compiled in C++23 (-std=gnu++23; another version in _CXXFLAGS, -std=gnu++26 for C++26).
 	Classes, templates, virtual functions, new and delete (on jo_malloc() and jo_free()) work.
 	No exceptions and no RTTI. The templates of the C++ standard library work: std::vector, std::array,
 	std::sort and <algorithm>, std::unique_ptr, std::optional, std::function, std::string_view...
+	Useful on the Saturn: std::expected (errors without exceptions), std::flat_map (instead of
+	std::unordered_map), std::byteswap (the little endian files of a PC on the big endian SH-2).
 	Their memory comes from jo_malloc(): reserve() the containers when a level is loaded, not in the frame loop.
 	An error of the library (at() out of range, a vector too big) stops the game on the error screen.
 	Not for a Saturn game: <iostream>, <thread>, std::unordered_map (float computations, emulated).
