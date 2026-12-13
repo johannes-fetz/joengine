@@ -149,6 +149,7 @@ typedef struct
     short                           placed_x;       // The top left pixel of its star in the frame before (see
     short                           placed_y;       // jo_glow_sticky_cell())
     bool                            placed;
+    bool                            always_seen;    // Not hidden by the occlusion (see jo_3d_glow_set_always_seen())
 }                                   jo_glow;
 
 /** @brief A glow in the cells of a frame: a box of cells (screen cells, the grid moved by the scroll of the frame) */
@@ -1489,6 +1490,12 @@ void                                jo_3d_glow_set_shape(const int id, const jo_
     __jo_glows[id].height = (short)JO_MAX(height, 0);
 }
 
+void                                jo_3d_glow_set_always_seen(const int id, const bool always_seen)
+{
+    if (id >= 0 && id < JO_3D_GLOW_MAX)
+        __jo_glows[id].always_seen = always_seen;
+}
+
 void                                jo_3d_glow_set_anchor(const int id, const bool anchor)
 {
     if (id >= 0 && id < JO_3D_GLOW_MAX)
@@ -1533,6 +1540,27 @@ void                                jo_3d_glows_set_occlusion(bool (*hit)(const 
                                                                           const jo_fixed max_t))
 {
     __jo_glow_hit = hit;
+}
+
+/** @brief The mesh that hides the glows behind its polygons (see jo_3d_glows_set_occlusion_mesh()) */
+static const jo_3d_mesh             *__jo_glow_occluder = JO_NULL;
+static const jo_3d_ray_plane        *__jo_glow_occluder_planes = JO_NULL;
+
+static bool                         jo_glow_hit_mesh(const jo_pos3D_fixed * const origin, const jo_pos3D_fixed * const dir,
+                                                     const jo_fixed max_t)
+{
+    jo_pos3D_fixed                  normal;
+    jo_fixed                        best;
+
+    best = max_t;
+    return (jo_3d_mesh_ray_hit_with_planes(__jo_glow_occluder, __jo_glow_occluder_planes, origin, dir, &best, &normal));
+}
+
+void                                jo_3d_glows_set_occlusion_mesh(const jo_3d_mesh * const mesh, const jo_3d_ray_plane * const planes)
+{
+    __jo_glow_occluder = mesh;
+    __jo_glow_occluder_planes = planes;
+    __jo_glow_hit = mesh != JO_NULL ? jo_glow_hit_mesh : JO_NULL;
 }
 
 void                                jo_3d_glows_set_clip(bool (*clip)(const jo_pos3D_fixed * const position, jo_3d_rect * const rect))
@@ -1608,8 +1636,9 @@ bool                                jo_3d_glows_enable(const bool enabled)
  *  @remarks One point was a light on or off: a lamp at the edge of a wall (the ceiling of a room seen through a door, far
  *  away) was seen and hidden in turn as the camera moved by a few units, its glow appeared and vanished (the alarms of the
  *  FPS demo). Its points seen in part: its glow dimmed in part (see the fade in jo_3d_glows_draw())
+ *  @return true if a ray was cast (not for a glow always seen, nor for a lamp next to the camera)
  */
-static void                         jo_glow_test(jo_glow * const glow, const jo_pos3D_fixed * const camera)
+static bool                         jo_glow_test(jo_glow * const glow, const jo_pos3D_fixed * const camera)
 {
     jo_pos3D_fixed                  dir;
     int                             length;
@@ -1621,13 +1650,15 @@ static void                         jo_glow_test(jo_glow * const glow, const jo_
     int                             scaled;
     int                             point;
     bool                            seen;
+    bool                            cast;
 
+    JO_ZERO(cast);
     point = glow->tested ? glow->next_point : 0;
     glow->next_point = (unsigned char)((point + 1) % JO_GLOW_POINTS);
     dx = jo_fixed2int(glow->position.x - camera->x);
     dy = jo_fixed2int(glow->position.y - camera->y);
     dz = jo_fixed2int(glow->position.z - camera->z);
-    if (__jo_glow_hit == JO_NULL || (JO_ABS(dx) <= JO_GLOW_LAMP_SIZE && JO_ABS(dy) <= JO_GLOW_LAMP_SIZE && JO_ABS(dz) <= JO_GLOW_LAMP_SIZE))
+    if (__jo_glow_hit == JO_NULL || glow->always_seen || (JO_ABS(dx) <= JO_GLOW_LAMP_SIZE && JO_ABS(dy) <= JO_GLOW_LAMP_SIZE && JO_ABS(dz) <= JO_GLOW_LAMP_SIZE))
         seen = true;
     else
     {
@@ -1665,6 +1696,7 @@ static void                         jo_glow_test(jo_glow * const glow, const jo_
             dir.y = jo_int_div(jo_int2fixed(dy), scaled);
             dir.z = jo_int_div(jo_int2fixed(dz), scaled);
             seen = !__jo_glow_hit(camera, &dir, jo_int2fixed(JO_MIN(length - JO_GLOW_LAMP_SIZE, 32767)));
+            cast = true;
         }
     }
     if (!glow->tested)
@@ -1674,6 +1706,7 @@ static void                         jo_glow_test(jo_glow * const glow, const jo_
     else
         glow->seen_points &= (unsigned char)~(1 << point);
     glow->tested = true;
+    return (cast);
 }
 
 /** @brief The nearest size of disc
@@ -1861,27 +1894,22 @@ void                                jo_3d_glows_draw(const jo_pos3D_fixed * cons
     }
     // The rays (the glows on the screen not tested first, from the one after the last tested: the glows moved at each
     // frame (the lights of a car) took all the rays, the others were never tested; then in turn). No occlusion: all
-    // seen
-    for (rays = 0, j = 0; j < JO_3D_GLOW_MAX && rays < JO_GLOW_RAYS_PER_FRAME; ++j)
+    // seen. The glows moved get all the rays but one: the glows that move at each frame (a sun, the lights of the cars)
+    // took them all, the lamps hidden while the camera was out of a tunnel stayed hidden in it (the demo 3D racing
+    // effects, 13/12/2026); the glows that cast no ray (always seen) cost none
+    for (rays = 0, j = 0; j < JO_3D_GLOW_MAX && rays < JO_GLOW_RAYS_PER_FRAME - 1; ++j)
     {
         i = (__jo_glow_ray_cursor + 1 + j) % JO_3D_GLOW_MAX;
-        if (on_screen[i] && (!__jo_glows[i].tested || __jo_glow_hit == JO_NULL))
-        {
-            jo_glow_test(&__jo_glows[i], camera);
-            if (__jo_glow_hit != JO_NULL)
-                ++rays;
-        }
+        if (on_screen[i] && (!__jo_glows[i].tested || __jo_glow_hit == JO_NULL) && jo_glow_test(&__jo_glows[i], camera))
+            ++rays;
     }
-    for (j = 0; j < JO_3D_GLOW_MAX && rays < JO_GLOW_RAYS_PER_FRAME; ++j)
+    for (j = 0; __jo_glow_hit != JO_NULL && j < JO_3D_GLOW_MAX && rays < JO_GLOW_RAYS_PER_FRAME; ++j)
     {
         __jo_glow_ray_cursor = (__jo_glow_ray_cursor + 1) % JO_3D_GLOW_MAX;
         // (cast again even when the camera didn't move: what is between the camera and the lamp may have moved. A door that
         // opened in front of the agent standing still: the glows behind it stayed hidden until the agent moved)
-        if (on_screen[__jo_glow_ray_cursor])
-        {
-            jo_glow_test(&__jo_glows[__jo_glow_ray_cursor], camera);
+        if (on_screen[__jo_glow_ray_cursor] && jo_glow_test(&__jo_glows[__jo_glow_ray_cursor], camera))
             ++rays;
-        }
     }
     if (__jo_glow_mode == JO_3D_GLOW_LAYER)
     {

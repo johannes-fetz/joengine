@@ -111,6 +111,14 @@ void                                jo_3d_glow_set_shape(const int id, const jo_
  */
 void                                jo_3d_glow_set_anchor(const int id, const bool anchor);
 
+/** @brief A glow never hidden by the occlusion (see jo_3d_glows_set_occlusion()): a piece of a lens flare (a reflection in
+ *  the lens, in front of everything), the lights of a car on the road (a point of the occlusion under the light, in the
+ *  ground, dimmed it)
+ *  @param id Glow
+ *  @param always_seen true: never hidden, false: hidden by the walls (default)
+ */
+void                                jo_3d_glow_set_always_seen(const int id, const bool always_seen);
+
 /** @brief Change the size of a glow
  *  @param id Id of the glow
  *  @param radius Radius (world units, see jo_3d_glow_add()); a rectangle: the width of the light around it
@@ -175,6 +183,14 @@ bool                                jo_3d_glows_enable(const bool enabled);
  */
 void                                jo_3d_glows_set_occlusion(bool (*hit)(const jo_pos3D_fixed * const origin, const jo_pos3D_fixed * const dir,
                                                                           const jo_fixed max_t));
+
+/** @brief The polygons of a mesh hide the glows behind them (see jo_3d_glows_set_occlusion(): the rays hit its front faces):
+ *  the scenery of a level made of one mesh (a circuit, a tunnel, its walls). The glows are drawn over the 3D by the VDP2:
+ *  without occlusion, the halo of a lamp is seen through the walls in front of it
+ *  @param mesh Mesh in world space (JO_NULL: no occlusion)
+ *  @param planes Its planes (jo_3d_mesh_create_ray_planes(): faster rays), JO_NULL: without them
+ */
+void                                jo_3d_glows_set_occlusion_mesh(const jo_3d_mesh * const mesh, const jo_3d_ray_plane * const planes);
 
 /** @brief The glows are seen only in a rectangle of the screen: the rectangle where the place of the lamp is seen (a lamp
  *  in a room seen through a door: its glow stays in the door, see jo_cells_view_rect_at()). The cells of the glow out of
