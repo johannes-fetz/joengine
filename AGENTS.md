@@ -3,7 +3,9 @@
 The Jo Engine is a C engine for the Sega Saturn: 2 SH-2 CPUs at 28 MHz **without FPU**, no barrel shifter, 4 KB of cache
 each, 2 MB of work RAM, a VDP1 that draws the sprites and polygons (no z-buffer) and a VDP2 for the backgrounds. Code
 that is fine on a PC is often 10 to 100 times too slow there. Read this page before writing or porting a game with the
-engine. For Claude Code, the skill `.claude/skills/jo-engine` has the details.
+engine. The details are plain Markdown files that any coding assistant can read (Claude Code loads them as the skill
+`jo-engine`): `.claude/skills/jo-engine/SKILL.md` and its references (`references/3d.md`: 3D without glitches,
+`references/performance.md`, `references/assets.md`, `references/porting.md`, `references/diagnose.md`).
 
 ## 1. Use the engine, don't write it again
 
@@ -84,7 +86,13 @@ texture on each quad (no UV coordinates). Build the models for it:
 - big faces next to small objects: cut them, or sort the small object on its nearest point (`jo_sort min` in the MTL;
   without `jo_sort`, `jo_model.py` chooses the sort of each polygon by itself);
 - the gouraud doesn't saturate (a channel over 31 wraps around to dark): keep it at most 1.0 on light textures;
-- check each model with `python3 Compiler/COMMON/jo_model.py --check-sort MODEL.JOM`.
+- check each model with `python3 Compiler/COMMON/jo_model.py --check-sort MODEL.JOM`;
+- a scenery (a circuit, a tunnel, buildings, lamps) is made by a Python generator with `Compiler/COMMON/jo_mesh.py`,
+  never built in C: its checks stop the build (overlapping quads, folded bands, the painter's sort from the cameras of
+  the game, thin lines in the ground textures);
+- halos and lights come from the faces that emit light (`jo_mesh.emitters()`), never placed by hand; drawn at the pixel
+  in the additive transparency layer, with the walls and the vehicles as masks; soft shadows on the ground
+  (`jo_3d_create_soft_box_shadow()`). The full rules: `.claude/skills/jo-engine/references/3d.md`.
 
 ## 4. Build, run, check
 

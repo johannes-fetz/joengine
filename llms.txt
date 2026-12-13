@@ -13,6 +13,7 @@ Key facts:
 ## Docs
 
 - [Rules for coding assistants](https://github.com/johannes-fetz/joengine/blob/master/AGENTS.md): How to use the engine, the performance rules of the Saturn, 3D without glitches, build and check
+- [3D without glitches (full rules)](https://github.com/johannes-fetz/joengine/blob/master/.claude/skills/jo-engine/references/3d.md): Models, scenery generators and their checks, textures, sorts, halos and lights, shadows, levels of detail
 - [API index](https://github.com/johannes-fetz/joengine/blob/master/Documentation/api_index.md): One line per function, macro and type of the engine
 - [API reference](https://www.jo-engine.org/doxygen/): Doxygen documentation generated from the headers
 - [FAQ](https://github.com/johannes-fetz/joengine/blob/master/FAQ.TXT): Memory, resolution, frame rate, CD audio, burning, porting from SGL

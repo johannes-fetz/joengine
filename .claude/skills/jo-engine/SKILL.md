@@ -116,8 +116,9 @@ Details and the costs: `references/performance.md`.
 The VDP1 has no z-buffer: the engine draws the polygons from the farthest to the nearest, one depth per polygon, and
 maps the whole texture on each quad. So: quads rather than triangles, no polygon laid on another one, nothing hidden
 inside a volume, the corners in order (they orient the texture and the face), the right sort for the small parts, a
-gouraud that never goes over 1.0 on light textures. Check each model with `jo_model.py --check-sort`.
-Details: `references/3d.md`.
+gouraud that never goes over 1.0 on light textures. Check each model with `jo_model.py --check-sort`. A scenery is
+made by a Python generator (`jo_mesh.py`, its checks stop the build), never built in C; its halos come from the faces
+that emit light, drawn in the additive transparency layer with masks. Details: `references/3d.md`.
 
 ## References
 
