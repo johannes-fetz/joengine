@@ -340,6 +340,11 @@ typedef struct
 /** @brief Commands of the frame over which the polygons are not cut for the perspective any more (see
  *  jo_3d_subdivision_level()) */
 # define JO_3D_SUBDIVISION_BUDGET           (jo_vdp1_command_max() * 3 / 5)
+/** @brief Commands of the frame over which the polygons that cross the near plane are cut in 2 x 2 parts only instead of
+ *  4 x 4: the last 64 commands (a few polygons, the nearest ones: the most seen). Cut in 2 x 2 as soon as the perspective
+ *  budget was spent, the ground next to the camera had its texture squeezed by up to half of it (streaks, a road
+ *  marking in diagonals), in a racing game with 900 commands per frame */
+# define JO_3D_NEAR_SUBDIVISION_BUDGET      (jo_vdp1_command_max() - 64)
 /** @brief Size on the screen under which a texture copy of a size is used: 11/16 of the next bigger copy (see jo_3d_mipmap()) */
 # define JO_3D_MIPMAP_LIMIT(SIZE)           (JO_MULT_BY_2(SIZE) - JO_DIV_BY_2(SIZE) - JO_DIV_BY_8(SIZE))
 
@@ -4424,7 +4429,7 @@ static  __jo_force_inline int               jo_3d_subdivision_level(const jo_3d_
     // (the parts that cross the near plane are drawn in smaller parts, see jo_3d_emit_tile(); the frame nearly full: 2 x 2
     // parts, they still get their part of the texture)
     if (any & (JO_3D_CODE_NEAR | JO_3D_CODE_VIEW))
-        return (JO_3D_TILE_LEVEL_COUNT(tiles) >= 2 && jo_3d_frame_command_total(ctx, used) <= JO_3D_SUBDIVISION_BUDGET ? 4 : 2);
+        return (JO_3D_TILE_LEVEL_COUNT(tiles) >= 2 && jo_3d_frame_command_total(ctx, used) <= JO_3D_NEAR_SUBDIVISION_BUDGET ? 4 : 2);
     level = jo_3d_subdivision_level_unbudgeted(v, any, a, tiles);
     return (level != 0 && jo_3d_frame_command_total(ctx, used) > JO_3D_SUBDIVISION_BUDGET ? 0 : level);
 }
@@ -5954,7 +5959,7 @@ static  __jo_force_inline bool              jo_3d_emit_tile_part(const jo_3d_sub
  *  lines pulled in with its texture (see jo_3d_pull_in_part(): the texture squeezed by up to a tile, 8 texels of a 4 x 4
  *  tile, a wall 25 units in front of the camera, tests/harness/glitch.py), or distorted by the perspective as a polygon cut
  *  in parts (see jo_3d_subdivision_level_unbudgeted(): a part of 8 x 8 texels of a magnified texture is still big); not
- *  when the frame is nearly full (see JO_3D_SUBDIVISION_BUDGET)
+ *  when the frame is nearly full (see JO_3D_NEAR_SUBDIVISION_BUDGET for a part pulled in, JO_3D_SUBDIVISION_BUDGET else)
  */
 static bool                                 jo_3d_fine_part(const jo_3d_subdivision * const s, jo_3d_vertex * const corners[4],
                                                             const unsigned int any)
@@ -5969,7 +5974,7 @@ static bool                                 jo_3d_fine_part(const jo_3d_subdivis
 
     // (the budget last: 3 reads without the cache)
     if ((any & JO_3D_CODE_SCREEN) && jo_3d_part_is_big(corners) && jo_3d_part_is_pulled_in(corners, s->right, s->bottom))
-        return (jo_3d_frame_command_total(s->ctx, *s->used) <= JO_3D_SUBDIVISION_BUDGET);
+        return (jo_3d_frame_command_total(s->ctx, *s->used) <= JO_3D_NEAR_SUBDIVISION_BUDGET);
     for (JO_ZERO(k); k < 4; ++k)
     {
         x[k] = JO_3D_VERTEX_X(corners[k]);
@@ -7150,7 +7155,8 @@ static  __jo_force_inline bool              jo_3d_is_sliver(jo_3d_vertex * const
 
 /** @brief The color of a textured polygon drawn as a thin line (see jo_3d_emit_sliver()): the mean color of its
  *  texture, with the light of its copy of the color lookup table (jo_3d_set_uniform_gouraud_skipped(): the light is in the
- *  copy, the polygon has no gouraud table any more)
+ *  copy). A polygon lit again by point lights (jo_3d_point_lights_add_mesh()) has a gouraud table over its copy: the copy
+ *  counts too (without it, the night baked in the copy of a ground was lost: a pale band in the headlights)
  *  @param a Attribute of the polygon
  *  @param mean Mean color of its texture
  *  @return The color
@@ -7168,7 +7174,7 @@ static unsigned short                       jo_3d_lit_lut_color(const jo_3d_poly
     int                                     i;
 
     color = mean;
-    if ((a->draw_mode & JO_VDP1_COLOR_MODE_MASK) != JO_VDP1_COLOR_MODE_16_LOOKUP || (a->draw_mode & JO_VDP1_COLOR_CALC_GOURAUD) ||
+    if ((a->draw_mode & JO_VDP1_COLOR_MODE_MASK) != JO_VDP1_COLOR_MODE_16_LOOKUP ||
         __jo_sprite_lut[a->texture_id] == 0 || a->color == __jo_sprite_lut[a->texture_id])
         return ((unsigned short)color);
     lut = (const volatile unsigned short *)(JO_VDP1_VRAM + JO_MULT_BY_8(__jo_sprite_lut[a->texture_id]));
@@ -9710,6 +9716,9 @@ static bool                                 jo_3d_draw_polygons(jo_3d_cpu_contex
     // (a tint: the tinted copy of the gouraud tables of the object, see jo_3d_set_tint(); both loops add the offset. The
     // tinted objects went through the C loop: the characters of a lit room, 19 microseconds per polygon instead of 5)
     ctx->gouraud_offset = ctx->slave ? jo_3d_slave_tint_offset(pdata) : jo_3d_tint_offset(pdata);
+    // (no tint: the copy of the tables of this frame, a mesh lit by point lights, see __jo_3d_gouraud_frame_offset)
+    if (ctx->gouraud_offset == 0 && __jo_3d_gouraud_frame_offset != JO_NULL)
+        ctx->gouraud_offset = __jo_3d_gouraud_frame_offset(pdata);
     loop.gouraud_offset = ctx->gouraud_offset;
     // (the budget of the subdivisions spent (a room with many polygons near the camera, characters): the polygons that may
     // need parts for the perspective stay in the assembly loop, drawn as one (the C code of the slow path found that for
@@ -10167,6 +10176,7 @@ bool                                        __jo_3d_draw_ranges(const jo_3d_poly
 }
 
 const jo_3d_polygon_data                    *(*__jo_3d_master_polygon_filter)(const jo_3d_polygon_data * const pdata) = JO_NULL;
+unsigned short                              (*__jo_3d_gouraud_frame_offset)(const jo_3d_polygon_data * const pdata) = JO_NULL;
 
 #ifdef JO_COMPILE_WITH_3D_CEL_SHADING_SUPPORT
 /** @brief The polygon data drawn last by the master CPU (see __jo_3d_draw_ranges_from()): its vertices are those of the

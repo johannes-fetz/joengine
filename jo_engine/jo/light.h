@@ -45,6 +45,9 @@
  *  - Usage: jo_3d_point_lights_add_mesh() for each mesh (or jo_cells_add_point_light_meshes()), jo_3d_point_light_add()
  *    for each light, then jo_3d_point_lights_update() at each frame. jo_3d_point_lights_clear() before the meshes are freed
  *  - Option: jo_3d_point_lights_enable(false) gives the meshes their colors back (no point light)
+ *  - A light that moves at each frame (the headlights of a car, a torch): jo_3d_point_light_set_shadows(false) and
+ *    jo_3d_point_light_set_sampled(false), then jo_3d_point_light_set_position() and jo_3d_point_light_set_spot() each frame:
+ *    only the polygons in its reach are computed (about 1 ms for a circuit of 500 polygons)
  */
 
 #ifndef __JO_LIGHT_H__
@@ -99,10 +102,34 @@ void                                jo_3d_point_light_set_position(const int id,
 /** @brief A spot light (a torch, a lamp with a shade): the light goes in a cone; or all around (a bulb, the default)
  *  @param id Id of the light
  *  @param direction Direction of the cone (world, unit vector Q16.16), JO_NULL: all around (a bulb)
- *  @param angle Angle of the cone (degrees, 1 to 179): full light in its inner 3/4, none outside of it
+ *  @param angle Angle of the cone (degrees, 1 to 179): full light in its inner 3/4, none outside of it (see
+ *  jo_3d_point_light_set_spot_fade())
  *  @remarks The light is computed again on all the meshes (costly, like jo_3d_point_light_set_position())
  */
 void                                jo_3d_point_light_set_spot(const int id, const jo_pos3D_fixed * const direction, const int angle);
+
+/** @brief How softly the light of a spot fades to its edge (see jo_3d_point_light_set_spot())
+ *  @param id Id of the light
+ *  @param fade The part of the half angle of the cone where its light fades to nothing (x 256: 64 by default, its outer
+ *  quarter; 256: from its axis to its edge). A narrow cone with the default lights a ground of big quads with a hard
+ *  edge (its fade within one row of corners): the headlights of a car, 60 to 90 degrees, fade from their middle
+ *  @remarks Set before jo_3d_point_light_set_spot() (it computes the cone)
+ */
+void                                jo_3d_point_light_set_spot_fade(const int id, const int fade);
+
+/** @brief How much light the faces that a light grazes take: at least light, none when turned less than cut toward it
+ *  @param id Id of the light
+ *  @param light The light of a face at a grazing angle (x 256, 0 to 256: 38 by default, a little light on the floor along a
+ *  wall)
+ *  @param cut A face turned less than this toward the light gets none of it, more turned its light rises from 0 to all
+ *  of it (x 256: the cosine of the angle between its normal and the way to the light; 0 by default: no cut, at least
+ *  light)
+ *  @remarks The light of a polygon is in its corners: a moving lamp near a ground of big quads (the headlights of a car
+ *  over a road of 8 meters long quads) lights them in steps, a line at each row of corners. Its light on the ground is
+ *  better drawn by a texture (a pool of light) and the lamp lights only the faces turned toward it: cut 128 (60 degrees)
+ *  @remarks The light is computed again on all the meshes (costly, like jo_3d_point_light_set_position())
+ */
+void                                jo_3d_point_light_set_grazing(const int id, const int light, const int cut);
 
 /** @brief Shadows of a light (on by default when jo_3d_point_lights_set_occlusion() is set): off for a light that moves
  *  at each frame (a muzzle flash, an explosion): its light is computed again faster (no ray)
@@ -135,7 +162,11 @@ void                                jo_3d_point_lights_enable(const bool enabled
  *  @return true if added
  *  @remarks Each polygon needs its own table (the light of each polygon is written in it): the polygons of a mesh that share
  *           a table (a model loaded by jo_3d_load_model(): the same colors, one table) get a table each here, in a new block
- *           of the VRAM (the models of the cells: loaded with a table per polygon)
+ *           of the VRAM (the models of the cells: loaded with a table per polygon). The polygons without gouraud get one too
+ *           (jo_3d_load_model() takes the gouraud off the polygons whose 4 corners have the same color), in the color modes
+ *           the VDP1 shades (RGB, 16 colors with a table)
+ *  @remarks A light never brightens a texel over 31 (the VDP1 adds the gouraud without saturation: a bright texel would
+ *           wrap to dark): the brightest texel of each texture is read once
  */
 bool                                jo_3d_point_lights_add_mesh(jo_3d_mesh * const mesh);
 

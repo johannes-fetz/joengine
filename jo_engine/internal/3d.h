@@ -45,6 +45,12 @@
  */
 extern const jo_3d_polygon_data     *(*__jo_3d_master_polygon_filter)(const jo_3d_polygon_data * const pdata);
 
+/** @brief The offset to the gouraud tables of a mesh for this frame (Internal usage: the point lights write the tables of
+ *  a lit mesh in 2 copies in turn, the frame drawn by the VDP1 reads the other one, see jo/light.h), JO_NULL: none
+ *  @return Added to the address of the tables of its polygons (0: the first copy)
+ */
+extern unsigned short               (*__jo_3d_gouraud_frame_offset)(const jo_3d_polygon_data * const pdata);
+
 /** @brief Called when sprites are freed (Internal usage, see __jo_3d_forget_sprites_from()), JO_NULL: none. Set by the
  *  modules that keep the ids of sprites they added, when they add them: the glows of the transparency layer (their
  *  textures and their color lookup tables, written at each frame), the masks of the layer and the colors seen through the
