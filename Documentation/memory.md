@@ -146,3 +146,25 @@ The rules of both:
   a linker script given **before** the objects on the link line, or LTO makes them local and the part doesn't link.
 - **The reading time**: compress the file of a part (`jo_lz.py -f`, read decompressed by `jo_fs_read_file()`) and read
   it while a loading screen is shown.
+
+## 5. A file built into the program: `#embed`
+
+`#embed` puts the bytes of a file in an array of the program, at the compilation. No tool and no generated header
+(`bin2c`, `xxd -i`), the file is the source:
+
+```c
+static const unsigned char font[] = {
+#embed "font.bin"
+};
+```
+
+It works in C (`gnu99`, the option of the engine) and in C++ (`gnu++17`): GCC 16 accepts it before C23 and C++26 as an
+extension (a warning with `-pedantic` only). The program is the same, byte for byte, as with a
+generated array, and the compilation faster. The path is searched from the directory of the source, then in the `-I`
+directories.
+
+The bytes are part of the program: read from the CD at the boot with it, then **in the high work RAM for the whole
+game**, taken from `jo_malloc()` (a picture of 230 KB: 230 KB less for the game). A loading from them costs only the
+decoding (`jo_sprite_add_tga_from_stream()`: 5 vblanks for a TGA of 320 x 240, 57 vblanks read from the CD), but the
+CD time is paid at the boot. So `#embed` for small data needed all the time (a font, palettes, tables, small sprites,
+a DSP program); the big ones (backgrounds, levels, sounds) stay files of the CD read when they are needed (section 4).
