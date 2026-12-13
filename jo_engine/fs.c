@@ -426,12 +426,11 @@ static int                      jo_cd_init(void)
 /** @brief Stop the current data read and drop the buffered sectors */
 static void                     jo_cd_stop_read(void)
 {
-    jo_cd_response              r;
-
     if (!__jo_cd_play_end_fad)
         return;
-    // Pause the drive at the current position and drop the buffered sectors
-    jo_cd_command(JO_CD_CR1_VALUE(JO_CD_COMMAND_SEEK, JO_CD_POSITION_HIGH(JO_CD_POSITION_PAUSE)), JO_CD_POSITION_LOW(JO_CD_POSITION_PAUSE), 0, 0, 0, &r);
+    // Pause the drive at the current position and drop the buffered sectors (the pause sent again while WAIT: a play left
+    // running filled the partition with the sectors of the old read)
+    jo_cd_command_done(JO_CD_CR1_VALUE(JO_CD_COMMAND_SEEK, JO_CD_POSITION_HIGH(JO_CD_POSITION_PAUSE)), JO_CD_POSITION_LOW(JO_CD_POSITION_PAUSE), 0, 0, 0);
     jo_cd_reset_partition();
     JO_ZERO(__jo_cd_play_next_fad);
     JO_ZERO(__jo_cd_play_end_fad);
@@ -448,11 +447,13 @@ static int                      jo_cd_start_read(const unsigned int fad, const u
     jo_cd_stop_read();
     if (jo_cd_reset_partition() < 0)
         return (-1);
-    // Filter range, all the sectors go to the partition
-    jo_cd_command_done(JO_CD_CR1_VALUE(JO_CD_COMMAND_SET_FILTER_RANGE, JO_CD_POSITION_HIGH(fad)), JO_CD_POSITION_LOW(fad),
-                       (JO_CD_FILTER << 8) | JO_CD_POSITION_HIGH(count), JO_CD_POSITION_LOW(count), JO_CD_HIRQ_ESEL);
-    jo_cd_command_done(JO_CD_CR1_VALUE(JO_CD_COMMAND_SET_FILTER_CONNECTION, JO_CD_FILTER_TRUE_CONNECTION), JO_CD_PARTITION << 8, JO_CD_FILTER << 8, 0, JO_CD_HIRQ_ESEL);
-    jo_cd_command_done(JO_CD_CR1_VALUE(JO_CD_COMMAND_SET_DEVICE_CONNECTION, 0), 0, JO_CD_FILTER << 8, 0, JO_CD_HIRQ_ESEL);
+    // Filter range, all the sectors go to the partition (a filter not set kept the range of the previous read: its
+    // sectors were taken for this one, a wrong header for the music, a level read wrong)
+    if (jo_cd_command_done(JO_CD_CR1_VALUE(JO_CD_COMMAND_SET_FILTER_RANGE, JO_CD_POSITION_HIGH(fad)), JO_CD_POSITION_LOW(fad),
+                           (JO_CD_FILTER << 8) | JO_CD_POSITION_HIGH(count), JO_CD_POSITION_LOW(count), JO_CD_HIRQ_ESEL) < 0 ||
+        jo_cd_command_done(JO_CD_CR1_VALUE(JO_CD_COMMAND_SET_FILTER_CONNECTION, JO_CD_FILTER_TRUE_CONNECTION), JO_CD_PARTITION << 8, JO_CD_FILTER << 8, 0, JO_CD_HIRQ_ESEL) < 0 ||
+        jo_cd_command_done(JO_CD_CR1_VALUE(JO_CD_COMMAND_SET_DEVICE_CONNECTION, 0), 0, JO_CD_FILTER << 8, 0, JO_CD_HIRQ_ESEL) < 0)
+        return (-1);
     // Play from fad, count sectors (the end position is a sector count when the FAD flag is set); still WAIT: the read is
     // lost, started again by jo_cd_read_lost()
     if (jo_cd_command_done(JO_CD_CR1_VALUE(JO_CD_COMMAND_PLAY, JO_CD_POSITION_HIGH(JO_CD_POSITION_FAD(fad))), JO_CD_POSITION_LOW(fad),

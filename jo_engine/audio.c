@@ -2149,6 +2149,9 @@ _Static_assert(JO_AUDIO_MUSIC_BUFFER_SIZE >= 16384 && (JO_AUDIO_MUSIC_BUFFER_SIZ
 /** @brief After such a read that got nothing, the VBLANKs the file has the drive for itself (otherwise each poll of the
  *  file read started the music again, then the file again: neither got a sector) */
 # define JO_AUDIO_MUSIC_URGENT_BACKOFF      (60)
+/** @brief A header of a music read wrong (sectors of another read, on the optical drive emulators: no music for the
+ *  whole mission) is read again from the start of the file, this many times in all */
+# define JO_AUDIO_MUSIC_HEADER_TRIES        (4)
 /** @brief No limit to the samples decoded (see jo_audio_music_decode()) */
 # define JO_AUDIO_MUSIC_NO_QUOTA            (0xFFFFFFFF)
 
@@ -2195,6 +2198,7 @@ static struct
     volatile bool                   ended;
     unsigned char                   volume;
     bool                            starting;       // Read without stopping the game, then played (jo_audio_music_start())
+    unsigned char                   header_tries;   // Its header read wrong (JO_AUDIO_MUSIC_HEADER_TRIES)
     bool                            urgent_failed;  // An urgent read got nothing at urgent_vblank (JO_AUDIO_MUSIC_URGENT_BACKOFF)
     unsigned int                    urgent_vblank;
     bool                            priming;        // Its first samples decoded (jo_audio_music_start())
@@ -2854,7 +2858,16 @@ static void                         jo_audio_music_start(void)
             return;
         if (!jo_audio_music_read_header())
         {
-            jo_audio_stop_music();
+            if (++__jo_audio_music.header_tries >= JO_AUDIO_MUSIC_HEADER_TRIES)
+            {
+                jo_audio_stop_music();
+                return;
+            }
+            __jo_fs_stream_stop();
+            JO_ZERO(__jo_audio_music.cursor);
+            JO_ZERO(__jo_audio_music.in);
+            JO_ZERO(__jo_audio_music.out);
+            __jo_audio_music.reading_sector = 0xFFFFFFFF;
             return;
         }
     }
@@ -3026,6 +3039,7 @@ bool                                jo_audio_play_music(const char * const filen
     // (the file read from its start: its header first, see jo_audio_music_start())
     __jo_audio_music.starting = true;
     __jo_audio_music.priming = false;
+    JO_ZERO(__jo_audio_music.header_tries);
     JO_ZERO(__jo_audio_music.data_start);
     __jo_audio_music.data_end = __jo_audio_music.file_size;
     JO_ZERO(__jo_audio_music.cursor);
