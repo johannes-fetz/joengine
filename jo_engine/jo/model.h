@@ -141,6 +141,9 @@ extern "C" {
 /** @brief Material: the VDP1 reads every other texel of a texture drawn smaller than it is (JO_VDP1_HIGH_SPEED_SHRINK,
  *  MTL: jo_high_speed_shrink 1; all the textures: jo_3d_set_high_speed_shrink()) */
 # define JO_3D_MATERIAL_HIGH_SPEED_SHRINK       (1 << 13)
+/** @brief Material: the finer tiles of the texture too (jo_3d_set_texture_subdivision_fine(), MTL: jo_subdivision 3): the part
+ *  of a polygon through the near plane squeezed by 2 texels at most instead of 8 (a ground magnified next to the camera) */
+# define JO_3D_MATERIAL_SUBDIVISION_FINE        (1 << 14)
 /** @brief First flag of the program (bits 16 to 31, MTL: jo_user) */
 # define JO_3D_MATERIAL_USER(N)                 (1 << (16 + (N)))
 

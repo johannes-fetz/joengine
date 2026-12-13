@@ -70,6 +70,7 @@ Material options (MTL, after newmtl, besides Kd, Ns, d and map_Kd):
     jo_high_speed_shrink 1  the VDP1 reads every other texel of the texture drawn smaller than it is: faster far away,
                             a little less sharp (all the textures: jo_3d_set_high_speed_shrink())
     jo_subdivision 2        only the polygons that cross the near plane (jo_3d_set_texture_subdivision_near_only())
+    jo_subdivision 3        with the finer tiles too (jo_3d_set_texture_subdivision_fine()): a ground next to the camera
     jo_subdivision_error N  distortion in pixels over which the polygons are drawn in parts (1 to 255, default 8, see
                             jo_3d_set_texture_subdivision_error()): 4 for a pattern with straight lines (a tiled floor)
     jo_lut 1                the texture is embedded in 16 colors with a color lookup table (4 bits per pixel: 4 times
@@ -147,6 +148,7 @@ MAT_MIPMAPS = 1 << 10
 MAT_SUBDIVISION = 1 << 11
 MAT_HIGH_SPEED_SHRINK = 1 << 13
 MAT_SUBDIVISION_NEAR = 1 << 12
+MAT_SUBDIVISION_FINE = 1 << 14
 
 
 class ModelError(Exception):
@@ -234,7 +236,8 @@ def read_mtl(path, materials, warnings):
                 elif key == 'jo_mipmaps' and int(args[0]):
                     current.flags |= MAT_MIPMAPS
                 elif key == 'jo_subdivision' and int(args[0]):
-                    current.flags |= MAT_SUBDIVISION_NEAR if int(args[0]) == 2 else MAT_SUBDIVISION
+                    current.flags |= {2: MAT_SUBDIVISION_NEAR, 3: MAT_SUBDIVISION | MAT_SUBDIVISION_FINE}.get(int(args[0]),
+                                                                                             MAT_SUBDIVISION)
                 elif key == 'jo_subdivision_error':
                     if not 0 <= int(args[0]) <= 255:
                         raise ValueError('jo_subdivision_error: 0 to 255')
@@ -1160,6 +1163,8 @@ SORT_CHECK_AZIMUTHS = 24                # Views around the model
 SORT_CHECK_ELEVATIONS = (10, 25, 40, 60)    # Degrees above the model (default)
 SORT_CHECK_MAX_PART = 0.002             # Part of the pixels of the model drawn wrong over which a view fails
 SORT_MAT_SORT = MAT_SORT_MIN | MAT_SORT_MAX
+# The plane near the camera of the views of the game (SortScene(cameras=...)): units of the Saturn in front of the eye
+SORT_CHECK_NEAR = 4.0
 # The sorts chosen by the converter (auto_sort()): fewer views, smaller (it draws them many times)
 AUTO_SORT_SIZE = (320, 240)
 AUTO_SORT_ELEVATIONS = (10, 25, 40, 60)
@@ -1284,6 +1289,19 @@ def vdp1_quad_pixels(np, xs, ys, xx, yy, w, h):
     return np.unique(np.concatenate(out))
 
 
+def near_cut_polygon(np, corners, near):
+    """A polygon (corners in the axes of a camera: x, y, z ahead) cut by the plane z = near: the part in front of it"""
+    out = []
+    for k in range(len(corners)):
+        a, b = corners[k], corners[(k + 1) % len(corners)]
+        if a[2] > near:
+            out.append(a)
+        if (a[2] > near) != (b[2] > near):
+            t = (near - a[2]) / (b[2] - a[2])
+            out.append(tuple(a[j] + (b[j] - a[j]) * t for j in range(3)))
+    return out
+
+
 class SortScene:
     """Views of a model all around it (its points in the axes of the Saturn, its quads, the flags of their materials),
     drawn like the VDP1 (no z-buffer: the painter's sort with one key per polygon, its center or with jo_sort min / max
@@ -1294,82 +1312,115 @@ class SortScene:
     its 2 triangles (0 1 2, 0 2 3), the same pixels as the z-buffer. Needs numpy"""
 
     def __init__(self, points, quads, flags, center, radius, elevations=SORT_CHECK_ELEVATIONS,
-                 azimuths=SORT_CHECK_AZIMUTHS, size=None, holes=False, vdp1=False):
+                 azimuths=SORT_CHECK_AZIMUTHS, size=None, holes=False, vdp1=False, cameras=None):
+        """cameras: the views of the game instead of the views around the model, [(eye, target)] in the axes of the
+        Saturn (a scene seen from inside: a circuit from its cars, a room): the polygons that cross the plane near the
+        camera are cut there (SORT_CHECK_NEAR)"""
         import numpy as np
         self.np = np
         pts = np.asarray(points, dtype=float)
         w, h = size or SORT_CHECK_SIZE
         self.size = (w, h)
-        focal = SORT_CHECK_FOCAL * w / 2
+        self.focal = SORT_CHECK_FOCAL * w / 2
         center = np.asarray(center, dtype=float)
         self.views = []         # (elevation, azimuth, [(polygon, z min, z max, z mean, pixels)], z-buffer ids, holes)
-        yy, xx = np.mgrid[0:h, 0:w] + 0.5
-        for el in elevations:
-            for k in range(azimuths):
-                az = 2 * math.pi * k / azimuths
-                e = math.radians(el)
-                # Camera: Saturn axes (X right, Y down, Z forward, left handed): above the model is -Y
-                fwd = np.array([-math.sin(az) * math.cos(e), math.sin(e), -math.cos(az) * math.cos(e)])
-                eye = center - fwd * radius * SORT_CHECK_DISTANCE
-                right = np.cross(fwd, np.array([0.0, -1.0, 0.0]))
-                right /= np.linalg.norm(right)
-                down = np.cross(fwd, right)
-                v = pts - eye
-                vx, vy, vz = v @ right, v @ down, v @ fwd
-                sx = w / 2 + focal * vx / vz
-                sy = h / 2 + focal * vy / vz
-                polys = []
-                zbuf = np.full(w * h, np.inf)
-                zid = np.full(w * h, -1)
-                # (holes: the faces turned away too; a pixel where the nearest face is turned away shows its back:
-                # nothing is drawn there, the model is seen through)
-                zall = np.full(w * h, np.inf)
-                back = np.zeros(w * h, dtype=bool)
-                for i, (q, f) in enumerate(zip(quads, flags)):
-                    q = list(q)
-                    xs, ys, zs = sx[q], sy[q], vz[q]
-                    if zs.min() <= 0:
-                        continue
-                    # (front faces: clockwise on the screen, Y down; a quad is kept when one of its 2 triangles faces)
-                    t1 = (xs[1] - xs[0]) * (ys[2] - ys[0]) - (ys[1] - ys[0]) * (xs[2] - xs[0])
-                    t2 = (xs[2] - xs[0]) * (ys[3] - ys[0]) - (ys[2] - ys[0]) * (xs[3] - xs[0])
-                    away = not (f & MAT_DUAL_PLANE) and t1 <= 0 and t2 <= 0
-                    if away and not holes:
-                        continue
-                    pix = []
-                    for a, b, c in ((0, 1, 2), (0, 2, 3)):
-                        x0, x1, x2 = xs[a], xs[b], xs[c]
-                        y0, y1, y2 = ys[a], ys[b], ys[c]
-                        area = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0)
-                        if abs(area) < 1e-9:
-                            continue
-                        lo_x, hi_x = max(0, int(min(x0, x1, x2))), min(w, int(max(x0, x1, x2)) + 1)
-                        lo_y, hi_y = max(0, int(min(y0, y1, y2))), min(h, int(max(y0, y1, y2)) + 1)
-                        if lo_x >= hi_x or lo_y >= hi_y:
-                            continue
-                        px, py = xx[lo_y:hi_y, lo_x:hi_x], yy[lo_y:hi_y, lo_x:hi_x]
-                        l1 = ((x2 - x1) * (py - y1) - (y2 - y1) * (px - x1)) / area
-                        l2 = ((x0 - x2) * (py - y2) - (y0 - y2) * (px - x2)) / area
-                        l3 = 1 - l1 - l2
-                        inside = (l1 >= 0) & (l2 >= 0) & (l3 >= 0)
-                        idx = ((py[inside] - 0.5).astype(int) * w + (px[inside] - 0.5).astype(int))
-                        # (1/z is linear on the screen)
-                        z = 1 / (l1[inside] / zs[a] + l2[inside] / zs[b] + l3[inside] / zs[c])
-                        if holes:
-                            near_all = z < zall[idx]
-                            zall[idx[near_all]] = z[near_all]
-                            back[idx[near_all]] = away
-                        if away:
-                            continue
-                        nearer = z < zbuf[idx]
-                        zbuf[idx[nearer]] = z[nearer]
-                        zid[idx[nearer]] = i
-                        pix.append(idx)
-                    if pix and vdp1:
-                        pix = [vdp1_quad_pixels(np, xs, ys, xx, yy, w, h)]
-                    if pix:
-                        polys.append((i, zs.min(), zs.max(), zs.mean(), np.concatenate(pix)))
-                self.views.append((el, math.degrees(az), polys, zid, back if holes else None))
+        self.grid = np.mgrid[0:h, 0:w] + 0.5
+        poses = []
+        if cameras is not None:
+            for k, (eye, target) in enumerate(cameras):
+                eye = np.asarray(eye, dtype=float)
+                fwd = np.asarray(target, dtype=float) - eye
+                fwd /= np.linalg.norm(fwd)
+                poses.append((math.degrees(math.asin(max(-1.0, min(1.0, fwd[1])))), float(k), eye, fwd))
+        else:
+            for el in elevations:
+                for k in range(azimuths):
+                    az = 2 * math.pi * k / azimuths
+                    e = math.radians(el)
+                    # Camera: Saturn axes (X right, Y down, Z forward, left handed): above the model is -Y
+                    fwd = np.array([-math.sin(az) * math.cos(e), math.sin(e), -math.cos(az) * math.cos(e)])
+                    poses.append((el, math.degrees(az), center - fwd * radius * SORT_CHECK_DISTANCE, fwd))
+        for el, az, eye, fwd in poses:
+            self.views.append(self.view(pts, quads, flags, el, az, eye, fwd, holes, vdp1, cameras is not None))
+
+    def view(self, pts, quads, flags, el, az, eye, fwd, holes, vdp1, near_cut):
+        """A view: the pixels of each polygon (painter) and the z-buffer"""
+        np = self.np
+        w, h = self.size
+        focal = self.focal
+        yy, xx = self.grid
+        right = np.cross(fwd, np.array([0.0, -1.0, 0.0]))
+        right /= np.linalg.norm(right)
+        down = np.cross(fwd, right)
+        v = pts - eye
+        vx, vy, vz = v @ right, v @ down, v @ fwd
+        polys = []
+        zbuf = np.full(w * h, np.inf)
+        zid = np.full(w * h, -1)
+        # (holes: the faces turned away too; a pixel where the nearest face is turned away shows its back:
+        # nothing is drawn there, the model is seen through)
+        zall = np.full(w * h, np.inf)
+        back = np.zeros(w * h, dtype=bool)
+        for i, (q, f) in enumerate(zip(quads, flags)):
+            q = list(q)
+            zs = vz[q]
+            if zs.max() <= SORT_CHECK_NEAR or (zs.min() <= SORT_CHECK_NEAR and not near_cut):
+                continue
+            if zs.min() <= SORT_CHECK_NEAR:
+                corners = near_cut_polygon(np, [(vx[k], vy[k], vz[k]) for k in q], SORT_CHECK_NEAR)
+                if len(corners) < 3:
+                    continue
+                cut = True
+            else:
+                corners = [(vx[k], vy[k], vz[k]) for k in q]
+                cut = False
+            xs = np.array([w / 2 + focal * c[0] / c[2] for c in corners])
+            ys = np.array([h / 2 + focal * c[1] / c[2] for c in corners])
+            cz = np.array([c[2] for c in corners])
+            # (front faces: clockwise on the screen, Y down; a quad is kept when one of its triangles faces)
+            facing = False
+            for t in range(1, len(corners) - 1):
+                if (xs[t] - xs[0]) * (ys[t + 1] - ys[0]) - (ys[t] - ys[0]) * (xs[t + 1] - xs[0]) > 0:
+                    facing = True
+            away = not (f & MAT_DUAL_PLANE) and not facing
+            if away and not holes:
+                continue
+            pix = []
+            for t in range(1, len(corners) - 1):
+                a, b, c = 0, t, t + 1
+                x0, x1, x2 = xs[a], xs[b], xs[c]
+                y0, y1, y2 = ys[a], ys[b], ys[c]
+                area = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0)
+                if abs(area) < 1e-9:
+                    continue
+                lo_x, hi_x = max(0, int(min(x0, x1, x2))), min(w, int(max(x0, x1, x2)) + 1)
+                lo_y, hi_y = max(0, int(min(y0, y1, y2))), min(h, int(max(y0, y1, y2)) + 1)
+                if lo_x >= hi_x or lo_y >= hi_y:
+                    continue
+                px, py = xx[lo_y:hi_y, lo_x:hi_x], yy[lo_y:hi_y, lo_x:hi_x]
+                l1 = ((x2 - x1) * (py - y1) - (y2 - y1) * (px - x1)) / area
+                l2 = ((x0 - x2) * (py - y2) - (y0 - y2) * (px - x2)) / area
+                l3 = 1 - l1 - l2
+                inside = (l1 >= 0) & (l2 >= 0) & (l3 >= 0)
+                idx = ((py[inside] - 0.5).astype(int) * w + (px[inside] - 0.5).astype(int))
+                # (1/z is linear on the screen)
+                z = 1 / (l1[inside] / cz[a] + l2[inside] / cz[b] + l3[inside] / cz[c])
+                if holes:
+                    near_all = z < zall[idx]
+                    zall[idx[near_all]] = z[near_all]
+                    back[idx[near_all]] = away
+                if away:
+                    continue
+                nearer = z < zbuf[idx]
+                zbuf[idx[nearer]] = z[nearer]
+                zid[idx[nearer]] = i
+                pix.append(idx)
+            if pix and vdp1 and not cut:
+                pix = [vdp1_quad_pixels(np, xs, ys, xx, yy, w, h)]
+            if pix:
+                # (the keys of a polygon cut near the camera: its corners in front of the plane)
+                polys.append((i, cz.min(), cz.max(), cz.mean(), np.concatenate(pix)))
+        return (el, az, polys, zid, back if holes else None)
 
     def draw(self, view, sorts):
         """The painter's view of a view (ids of the polygons, -1: none) with the sort of each polygon (its flags:

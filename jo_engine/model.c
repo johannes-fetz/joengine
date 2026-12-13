@@ -1113,6 +1113,8 @@ static void                                 jo_3d_model_set_texture_options(cons
             jo_3d_set_texture_subdivision_near_only(texture);
         else if (m->flags & JO_3D_MATERIAL_SUBDIVISION)
             jo_3d_set_texture_subdivision(texture);
+        if (m->flags & JO_3D_MATERIAL_SUBDIVISION_FINE)
+            jo_3d_set_texture_subdivision_fine(texture);
         if (m->subdivision_error != 0)
             jo_3d_set_texture_subdivision_error(texture, m->subdivision_error);
         if (m->flags & JO_3D_MATERIAL_MIPMAPS)
