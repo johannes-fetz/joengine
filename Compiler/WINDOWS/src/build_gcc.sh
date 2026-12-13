@@ -137,10 +137,11 @@ copy_host windows .exe $WINDOWS_HOST-strip liblto_plugin.dll
 copy_host linux "" strip liblto_plugin.so
 
 # The C++ headers and library, for every platform, without the folders of headers that a Saturn game doesn't use
+# (pstl stays: <algorithm>, <memory> and <numeric> include it)
 OUT=$WORK/windows
 mkdir -p "$OUT/$TARGET/include/c++" "$OUT/$TARGET/lib"
 cp -r "$NATIVE/$TARGET/include/c++/$GCC_VERSION" "$OUT/$TARGET/include/c++/"
-for d in ext/pb_ds parallel tr2 decimal experimental pstl; do
+for d in ext/pb_ds parallel tr2 decimal experimental; do
     rm -rf "$OUT/$TARGET/include/c++/$GCC_VERSION/$d"
 done
 # (installed in the folder of the multilib m2: lib/!m2, the driver also looks in lib)
