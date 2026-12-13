@@ -258,7 +258,7 @@ static int                  __internal_jo_sprite_add_prefix(void * const data, c
     if ((__jo_sprite_id + 1) >= JO_MAX_SPRITE)
     {
 #ifdef JO_DEBUG
-        jo_core_error("Too many sprites");
+        jo_core_error("Too many sprites: raise JO_MAX_SPRITE (%d) in the makefile", JO_MAX_SPRITE);
 #endif
         return (-1);
     }

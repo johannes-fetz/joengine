@@ -168,6 +168,11 @@ static jo_event_callback                   __jo_cd_tray_open_callback = JO_NULL;
 /** @brief The last log lines on the error screens (see jo/log.h): their first line of the screen, and on the screens that
  *  stop the program (a CPU exception, the watchdog) the number of lines under their text */
 # define JO_CORE_ERROR_LOG_Y                (2)
+/** @brief The message of an error: its first line, the characters of a line (a longer message goes on the next lines, cut
+ *  at a space), its last line (the line of [START] is under it) */
+# define JO_CORE_ERROR_MESSAGE_Y            (23)
+# define JO_CORE_ERROR_COLUMNS              (40)
+# define JO_CORE_ERROR_MESSAGE_LAST_Y       (25)
 # define JO_CORE_EXCEPTION_LOG_Y            (26)
 # define JO_CORE_EXCEPTION_LOG_LINES        (3)
 # define JO_CORE_CD_HIRQ                    (*(volatile unsigned short *)0x25890008)
@@ -993,6 +998,37 @@ static void                                 jo_core_error_show_usage(const int y
 
 #endif // JO_COMPILE_WITH_PRINTF_SUPPORT
 
+#ifdef JO_COMPILE_WITH_PRINTF_SUPPORT
+
+/** @brief The message of an error on its lines (a line of the screen cut it: the advice at its end was lost) */
+static void     jo_core_error_show_message(char *message)
+{
+    char        line[JO_CORE_ERROR_COLUMNS + 1];
+    int         length;
+    int         cut;
+    int         y;
+
+    for (y = JO_CORE_ERROR_MESSAGE_Y; *message != '\0' && y <= JO_CORE_ERROR_MESSAGE_LAST_Y; ++y)
+    {
+        for (length = 0; length < JO_CORE_ERROR_COLUMNS && message[length] != '\0'; ++length)
+            ;
+        cut = length;
+        if (message[length] != '\0')
+            while (cut > 0 && message[cut] != ' ')
+                --cut;
+        if (cut == 0)
+            cut = length;
+        jo_memcpy(line, message, (unsigned int)cut);
+        line[cut] = '\0';
+        jo_printf_with_color(0, y, JO_COLOR_INDEX_Red, "%s", line);
+        message += cut;
+        while (*message == ' ')
+            ++message;
+    }
+}
+
+#endif // JO_COMPILE_WITH_PRINTF_SUPPORT
+
 void            __jo_core_error(char *message, const char *function)
 {
     if (__jo_core_error_handler != JO_NULL)
@@ -1012,7 +1048,7 @@ void            __jo_core_error(char *message, const char *function)
     jo_printf(0, 13, "   >>> Jo Engine error handler <<<");
     jo_core_error_show_usage(17);
     jo_printf_with_color(0, 21, JO_COLOR_INDEX_Red, "In %s():", function);
-    jo_printf_with_color(0, 23, JO_COLOR_INDEX_Red, "%s", message);
+    jo_core_error_show_message(message);
     jo_set_printf_color_index(0);
     jo_printf(2, 27, "Press [START] to continue...");
     jo_core_suspend();
