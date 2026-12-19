@@ -74,6 +74,44 @@ bool                                        jo_fs_cd(const char *const sub_dir);
  */
 bool                                        jo_fs_file_exists(const char *const filename);
 
+/** @brief Most characters of a name of a file or of a directory of the CD ("LEVEL1.BIN": 12, the dot included) */
+# define JO_FS_MAX_FILENAME_LENGTH                  (12)
+
+/** @brief An entry of the current directory of the CD (see jo_fs_get_dir_entry()) */
+typedef struct
+{
+    /** @brief Name, terminated (without the version ";1" of the CD, and without the dot of a name without extension) */
+    char                                    name[JO_FS_MAX_FILENAME_LENGTH + 1];
+    /** @brief Size in bytes (the size of its records for a directory) */
+    unsigned int                            size;
+    /** @brief true for a directory ("." and ".." included) */
+    bool                                    is_directory;
+}                                           jo_fs_dir_entry_info;
+
+/** @brief Count the entries of the current directory of the CD (see jo_fs_cd())
+ *  @return Count of the entries, "." and ".." included (0 when the CD can't be read)
+ *  @remarks At most JO_FS_MAX_FILES entries: the next ones of a bigger directory are not counted (set JO_FS_MAX_FILES in
+ *  the makefile above the count of the files of the directory)
+ *  @remarks No read of the CD: the directory was read by jo_fs_cd() (or at the start, for the root directory)
+ */
+int                                         jo_fs_get_dir_entry_count(void);
+
+/** @brief An entry of the current directory of the CD, in the order of the CD (the names sorted, as ISO 9660 stores them)
+ *  @param index Entry from 0 to jo_fs_get_dir_entry_count() - 1 (0 and 1 are "." and "..")
+ *  @param info Output: the name, the size and whether it is a directory
+ *  @return false if index is out of the directory
+ *  @code
+ *  jo_fs_dir_entry_info info;
+ *  jo_fs_cd("SAVES");
+ *  for (int i = 0; jo_fs_get_dir_entry(i, &info); ++i)
+ *      if (!info.is_directory)
+ *          jo_printf(0, i, "%s %d", info.name, info.size);
+ *  jo_fs_cd(JO_PARENT_DIR);
+ *  @endcode
+ *  @remarks The entries change with jo_fs_cd(): read them before going to another directory
+ */
+bool                                        jo_fs_get_dir_entry(const int index, jo_fs_dir_entry_info * const info);
+
 /** @brief Read a file on the CD
  *  @param filename Filename (upper case and shorter as possible like "A.TXT")
  *  @param sub_dir Sub directory name (use JO_ROOT_DIR if the file is on the root directory)
