@@ -151,6 +151,10 @@ endif
 SRCS += $(JO_ENGINE_SRC_DIR)/backup.c
 SRCS += $(JO_ENGINE_SRC_DIR)/serial.c
 SRCS += $(JO_ENGINE_SRC_DIR)/vcd_card.c
+# The Saturn modem (jo/modem.h, jo/modem_hw.h): always compiled like the serial link, no option
+# (a game makefile that still sets JO_COMPILE_WITH_MODEM_MODULE changes nothing)
+SRCS += $(JO_ENGINE_SRC_DIR)/modem.c
+SRCS += $(JO_ENGINE_SRC_DIR)/modem_hw.c
 
 ifeq (1,${JO_COMPILE_WITH_TGA_MODULE})
 	CCFLAGS += -DJO_COMPILE_WITH_TGA_SUPPORT
