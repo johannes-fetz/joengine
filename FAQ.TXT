@@ -154,6 +154,14 @@ A:	The polygons of a flat light are drawn without gouraud by default (the light 
 		jo_3d_set_uniform_gouraud_skipped(true);
 	See Documentation/performance.md and the sample "demo - first person shooter" (weapon.c).
 
+Q:	How do I light a level? My game slows down when I add lights.
+A:	Bake the light: the tool that makes the level computes the lamps and their shadows in the colors of the corners
+	of the polygons (no cost in the game); the lamps that flicker or pulse use color lookup tables (jo/lamp.h).
+	A flash is the color offset of the VDP2 (jo_effect_flash()), a halo is a glow (jo/glow.h).
+	The point lights (jo/light.h) are cheap while they stay where they are; one that moves is computed at each frame
+	on every polygon in its reach: use one or two at most, with a small radius.
+	See Documentation/lighting.md, Documentation/scene.md and the samples "demo - 3D baked lights" and "demo - 3D lights".
+
 Q:	My 3D game is short of high work RAM. Can the engine use the low work RAM for its code?
 A:	Yes, for the functions read rarely (loading, creation of the models, menus). Add in your makefile:
 		JO_COMPILE_WITH_LOW_WORK_RAM_CODE = 1
@@ -161,3 +169,18 @@ A:	Yes, for the functions read rarely (loading, creation of the models, menus). 
 	The low work RAM free then starts at JO_LOW_WORK_RAM_FREE, not at 0x00200000: jo_add_memory_zone() skips the code
 	by itself, but a buffer of your game at a fixed address of the low work RAM would write over it.
 	See Documentation/performance.md and Documentation/memory.md.
+
+Q:	Which version of the engine was my game built with?
+A:	JO_ENGINE_VERSION_STRING in jo_engine/jo/core.h ("2026.13": the year, then the revision of the engine in
+	this year). jo_core_get_engine_version() returns it (an about screen, a bug report), the error screens show it,
+	and the program of every game holds the text "Jo Engine 2026.13": search game.bin (or cd/0.bin) for "Jo Engine ".
+	A game that builds with several versions tests JO_ENGINE_VERSION_NUMBER (2026013) with #if.
+	Before reporting a glitch or a bug, look whether the last release fixes it:
+	https://github.com/johannes-fetz/joengine/releases/latest
+
+Q:	The textures of my walls bend or move next to the camera. What do I do?
+A:	The VDP1 maps a texture without perspective. The engine cuts the near polygons in parts by itself; keep the
+	parts of the textures the camera comes near to with "jo_subdivision 1" in the MTL file
+	(jo_3d_set_texture_subdivision()), give the textures widths that are multiples of 32, and never use
+	"jo_subdivision 2" on quads longer than the camera is near.
+	See Documentation/texture_perspective.md.

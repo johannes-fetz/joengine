@@ -17,6 +17,9 @@ Key facts:
 - [API index](https://github.com/johannes-fetz/joengine/blob/master/Documentation/api_index.md): One line per function, macro and type of the engine
 - [API reference](https://www.jo-engine.org/doxygen/): Doxygen documentation generated from the headers
 - [FAQ](https://github.com/johannes-fetz/joengine/blob/master/FAQ.TXT): Memory, resolution, frame rate, CD audio, burning, porting from SGL
+- [Perspective of the textures](https://github.com/johannes-fetz/joengine/blob/master/Documentation/texture_perspective.md): What the engine corrects by itself, the settings of a texture (`jo_subdivision`), their cost, the size of the quads
+- [Lighting](https://github.com/johannes-fetz/joengine/blob/master/Documentation/lighting.md): The ways to light a game and their cost: baked light, color lookup tables, the VDP2, point lights (the ones that move: sparingly), glows, shadows
+- [Scenes](https://github.com/johannes-fetz/joengine/blob/master/Documentation/scene.md): A level drawn by the engine from its `.JOL` file: models, lamps, reflection, collisions
 - [Performance](https://github.com/johannes-fetz/joengine/blob/master/Documentation/performance.md): Making a game fast on the Saturn
 - [Memory](https://github.com/johannes-fetz/joengine/blob/master/Documentation/memory.md): Where the RAM goes, the low work RAM for jo_malloc(), the sizes of the engine tables
 - [VDP2 memory](https://github.com/johannes-fetz/joengine/blob/master/Documentation/vdp2_memory.md): The banks of the VRAM used by the engine, the modes of the color RAM

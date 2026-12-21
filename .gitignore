@@ -43,3 +43,4 @@ game.ip.o
 /Samples/*/debug.txt
 /Compiler/COMMON/__pycache__/*.*
 /Claude outputs/
+/Compiler/COMMON/jo_level/__pycache__/

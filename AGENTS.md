@@ -28,6 +28,9 @@ engine. The details are plain Markdown files that any coding assistant can read 
   | Sprites, 2D | `jo_sprite_add_tga()`, `jo_sprite_draw3D()`; a game's 16 colors sprites with their anchors: `jo_sprite_add_pack()`, `jo_sprite_draw_anchored()`; collisions: `jo_hitbox_detection()`; a platform game: `physics.h` |
   | Backgrounds | the VDP2 planes and bitmaps (`vdp2.h`), not big sprites |
   | 3D | `jo_3d_load_model()` (`.JOM`), `jo_3d_model_draw()`, the camera (`jo_3d_camera_*`), the matrices (`jo_3d_push_matrix()`...); skip the objects out of view: `jo_3d_is_bounding_sphere_seen()`, `jo_3d_is_bounding_box_seen()` (long or flat objects, `jo_3d_mesh_get_bounding_box()`); the objects smaller than a pixel are skipped by default (`jo_3d_set_min_screen_size()`); a draw distance that follows the load: `jo_3d_set_auto_depth_limit()` |
+  | A camera | walked or flown: `jo_3d_free_camera` (`jo_3d_free_camera_move_with_pad()`); around a target: `jo_3d_orbit_camera`; 2 keys as an input: `jo_input_keys_axis()` |
+  | A room, a hall, a street | the scene of a level (`scene.h`): `jo_3d_scene_load(jo_level_load("X.JOL"))`, `jo_3d_scene_draw()`, `jo_3d_scene_push_out()`: models, lamps, reflection and collisions from the file (`Documentation/scene.md`) |
+  | Light | baked in the models first; lamps of a level: `lamp.h`; a flash, a mood: `jo_effect_flash()`, `jo_effect_tint()`; halos: `glow.h`; point lights: `light.h` (`Documentation/lighting.md`) |
   | Files | `jo_fs_read_file()` (reads the files compressed by `jo_lz.py` as they are) |
   | Sound | `jo_audio_play_sound()`, the CD tracks: `jo_audio_play_cd_track()` |
   | The second CPU | `jo_core_exec_on_slave()`, `jo_core_wait_for_slave()` |
@@ -38,7 +41,7 @@ engine. The details are plain Markdown files that any coding assistant can read 
   `Compiler/COMMON/jo_mesh.py` (models built by a Python program), `Compiler/COMMON/jo_level` (levels `.JOL`),
   `Compiler/COMMON/jo_sprite_pack.py` (16 colors sprites with their anchors `.SPR`, from images or a Python program),
   `Compiler/COMMON/jo_lz.py` (compression). The formats: `Documentation/model_format.md`, `Documentation/level_format.md`,
-  `Documentation/sprite_pack_format.md`.
+  `Documentation/sprite_pack_format.md`. A level drawn by the engine (models, lamps, collisions): `Documentation/scene.md`.
 - A feature that the engine doesn't have yet but that any game could use belongs in the engine (`jo_engine/`), with its
   documentation in the header, not copied in each game.
 
@@ -69,6 +72,11 @@ engine. The details are plain Markdown files that any coding assistant can read 
   sprites, no half transparency on big surfaces (the screen doors instead: `jo_3d_set_mesh_screen_doors()`, MTL
   `jo_screen_doors 1`), reduced copies of the far textures (`jo_3d_set_texture_mipmaps()`), levels of detail and a draw
   distance.
+- **Light is baked**: the lamps of a level are computed by its generator in the colors of the corners of the polygons
+  (no cost), the ones that flicker or pulse in color lookup tables (`lamp.h`: a few hundred words per frame). A point
+  light (`light.h`) that stays where it is costs little; **a point light that moves is computed at each frame on every
+  polygon in its reach: one or two at most, small, never for a flash** (`jo_effect_flash()`). The same hall with 7 lamps:
+  about 13 ms of each CPU per frame baked, about 29 ms with point lights. See `Documentation/lighting.md`.
 - **Static backgrounds on the VDP2** (planes, bitmaps, the 3D planes of `background.h`), not with sprites.
 - **`JO_FRAMERATE`** in the makefile: the game runs every n VBLANK (1: 60 images per second in NTSC, 2: 30, 3: 20).
   Choose the one the game holds everywhere; `jo_core_get_fps()` and `jo_core_get_late_frame_count()` tell if it does.
@@ -86,6 +94,13 @@ texture on each quad (no UV coordinates). Build the models for it:
 - big faces next to small objects: cut them, or sort the small object on its nearest point (`jo_sort min` in the MTL;
   without `jo_sort`, `jo_model.py` chooses the sort of each polygon by itself);
 - the gouraud doesn't saturate (a channel over 31 wraps around to dark): keep it at most 1.0 on light textures;
+- a texture is drawn without perspective on each polygon: the engine cuts the near polygons in parts by itself (bands,
+  tiles made in the VRAM left). Keep the tiles of what the camera comes near to (walls, facades, ground, road):
+  `jo_subdivision 1` (`SUBDIVISION`), texture widths multiples of 32. `jo_subdivision 2` (`SUBDIVISION_NEAR`) turns
+  this correction off: only for quads shorter than the camera is near (1 m quads for a camera 1 m away), or the lines
+  of the texture bend next to the camera (the windows of a facade); `jo_mesh.write()` stops on it
+  (`check_perspective()`). Never turn a correction off to save time without measuring it and looking at the nearest
+  view. All the settings and their cost: `Documentation/texture_perspective.md`;
 - check each model with `python3 Compiler/COMMON/jo_model.py --check-sort MODEL.JOM`;
 - a scenery (a circuit, a tunnel, buildings, lamps) is made by a Python generator with `Compiler/COMMON/jo_mesh.py`,
   never built in C: its checks stop the build (overlapping quads, folded bands, the painter's sort from the cameras of
@@ -104,3 +119,17 @@ texture on each quad (no UV coordinates). Build the models for it:
 - Test in an emulator (`run_with_*.bat`): Mednafen has the timings closest to the console (CPU, VDP1), the other
   emulators are often faster than a Saturn.
 - One game per folder in `Projects/` (copy a sample of `Samples/`: one sample per feature of the engine).
+
+## 5. The version of the engine
+
+- The version of the engine of a game: `JO_ENGINE_VERSION_STRING` in `jo_engine/jo/core.h` (the year, then the
+  revision of the engine in this year), `jo_core_get_engine_version()`, the error screens, and the text after "Jo Engine " in `game.bin`
+  (`JO_ENGINE_VERSION_MARK`).
+- **At the start of a work on a game, and again from time to time on a long one**, compare it with the last version
+  published (https://github.com/johannes-fetz/joengine/releases/latest, or `JO_ENGINE_VERSION_NUMBER` in
+  `jo_engine/jo/core.h` of the `master` branch). Tell the developer when a newer one exists and what it brings; never
+  update the engine of a game without being asked to.
+- **A glitch, a crash or a slow down that the rules of this page do not explain**: before working around it in the
+  game, look whether a newer version fixes it (the notes of the releases, the history of the file of the engine
+  involved). Say so in the report: the version used, the version that has the fix.
+- A report of a bug of the engine (https://github.com/johannes-fetz/joengine/issues) gives the version.

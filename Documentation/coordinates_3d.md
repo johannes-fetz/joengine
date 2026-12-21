@@ -27,8 +27,12 @@
   `jo_3d_get_projection_distance()` gives the distance (pixels, `jo_fixed`): half the width of the screen divided by
   the tangent of half the angle of view (`jo_3d_perspective_angle()`, 90 degrees by default: 160 in 320 x 224).
 - **The near plane**: nothing is drawn nearer than the projection distance divided by 2^level
-  (`jo_3d_display_level()`, 1 by default: 80 in 320 x 224). **The far limit**: the depth limit of the window
+  (`jo_3d_display_level()`, 4 by default: 10 units in 320 x 224). **The far limit**: the depth limit of the window
   (`jo_3d_window()`).
+  - **Breaking change**: the default level was 3 (20 units). A game that counted on it calls
+    `jo_3d_display_level(3)`.
+  - A polygon cut by the near plane on the screen is seen through and costs about a millisecond of clipping at each
+    frame: keep the near plane nearer than the camera can come to a wall, the polygons then cross it beside the screen.
 - **The range of the coordinates**: `jo_fixed` holds -32768 to 32767 units. A product of 2 `jo_fixed` in 32 bits
   overflows from about 180 x 180: `jo_fixed_mult()` (64 bits). A distance squared overflows from 181 units: compare the
   distances themselves (`jo_vector_fixed_length()`), or the squares of smaller units.
