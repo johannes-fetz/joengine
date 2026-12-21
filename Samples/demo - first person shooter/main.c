@@ -216,15 +216,6 @@ static void                     set_camera(void)
     jo_3d_translate_matrix_fixed(-eye.x, -eye.y, -eye.z);
 }
 
-/** @brief The share of the entities drawn by the slave CPU in this frame (see jo_entities_auto_slave_share()) */
-static int                      entities_slave_share(void)
-{
-    int                         share;
-
-    share = jo_entities_auto_slave_share();
-    return (share);
-}
-
 /** @brief What the slave CPU draws before its part of the cells: its entities (the job of the slave CPU) */
 static void                     slave_entities(void)
 {
@@ -243,7 +234,7 @@ static void                     draw_world(void)
         jo_3d_set_depth_bias(WORLD_DEPTH_BIAS);
         jo_cells_prepare(&eye);
         // The entities seen, their tints, the ones of the slave CPU (before its job)
-        jo_entities_prepare_draw(entities_slave_share());
+        jo_entities_prepare_draw(jo_entities_auto_slave_share());
         jo_3d_slave_begin();
         // (the entities of the slave CPU, then the cells shared by the 2 CPUs: half of the polygons of the frame to each
         // one, the share balanced at each frame)

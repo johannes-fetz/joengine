@@ -47,6 +47,8 @@ void                create_plane(void)
 {
     jo_3d_create_plane(&plane, plane_vertices);
     jo_3d_set_texture(&plane, 1);
+    // Keep every tile of the floor behind the cube and the ghost.
+    jo_3d_set_sort(&plane, JO_3D_SORT_MAX);
 }
 
 void                create_ghost(void)

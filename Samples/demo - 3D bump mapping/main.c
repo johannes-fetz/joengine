@@ -121,6 +121,13 @@ void                        jo_main(void)
         jo_printf(1, 1, "STONE.JBM not loaded");
         return;
     }
+    // The stone joints span most of the screen. Load the tiles before the first rotation.
+    if (!jo_3d_set_texture_subdivision(stone.sprite_id))
+    {
+        jo_printf(1, 1, "Stone tiles not loaded");
+        return;
+    }
+    jo_3d_set_texture_subdivision_error(stone.sprite_id, 1);
     jo_bump_material_flatten(&stone_flat, &stone);
     jo_bump_set_light(AMBIENT, DIFFUSE, SPECULAR, SHININESS);
     light_sprite = jo_sprite_add_tga(JO_ROOT_DIR, "LIGHT.TGA", JO_COLOR_Black);

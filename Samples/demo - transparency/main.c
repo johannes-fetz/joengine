@@ -24,6 +24,15 @@
 #define MODE_HALF_TRANSPARENCY (3)
 #define MODE_MESH           (4)
 #define MODE_COUNT          (5)
+/* The camera around the scene: its distance, its height for a distance of 1, what it looks at, how it turns on its own at
+   each frame */
+#define CAMERA_DISTANCE     (420)
+#define CAMERA_DISTANCE_MIN (200)
+#define CAMERA_DISTANCE_MAX (700)
+#define CAMERA_SLOPE        JO_FLOAT_TO_FIXED(0.4f)
+#define CAMERA_TARGET_Y     (20)
+#define CAMERA_START_ANGLE  JO_DEG_TO_ANGLE(30)
+#define CAMERA_AUTO_TURN    JO_DEG_TO_ANGLE(1)
 
 static const char *mode_names[MODE_COUNT] = { "LAYER: WATER, ONE COLOR      ", "LAYER: WATER, TEXTURE+GOURAUD",
                                               "LAYER: ADDITIVE FLAMES, HALOS", "VDP1 HALF TRANSPARENCY       ",
@@ -113,9 +122,7 @@ static int                  flame_anim;             /* their animation (jo_creat
 static unsigned short       flame_gouraud;          /* their gouraud table: neutral at the bottom, darker at the top */
 static int                  halo_tex;
 
-static jo_camera            cam;
-static int                  angle = 30;
-static int                  distance = 420;
+static jo_3d_orbit_camera   cam;
 static bool                 rotate = true;
 #ifndef DEMO_START_MODE
 # define DEMO_START_MODE    MODE_LAYER_FLAT
@@ -318,9 +325,8 @@ static void                 draw(void)
     int                     w;
     int                     h;
 
-    jo_3d_camera_set_viewpoint(&cam, jo_sin_mult(distance, angle), -distance * 2 / 5, -jo_cos_mult(distance, angle));
-    jo_3d_camera_set_target(&cam, 0, 20, 0);
-    jo_3d_camera_look_at(&cam);
+    cam.height = jo_fixed_mult(cam.distance, CAMERA_SLOPE) + cam.target.y;
+    jo_3d_orbit_camera_look_at(&cam);
 
     // The opaque scene
     jo_3d_mesh_draw(floor_mesh);
@@ -378,23 +384,20 @@ static void                 input(void)
         jo_3d_transparency_init(w == JO_3D_TRANSPARENCY_MAX_WIDTH ? JO_3D_TRANSPARENCY_DEFAULT_WIDTH : JO_3D_TRANSPARENCY_MAX_WIDTH,
                                 JO_NBG1_SCREEN);
     }
-    if (jo_is_pad1_key_pressed(JO_KEY_LEFT))
-        angle -= 2;
-    if (jo_is_pad1_key_pressed(JO_KEY_RIGHT))
-        angle += 2;
-    if (jo_is_pad1_key_pressed(JO_KEY_UP) && distance > 200)
-        distance -= 4;
-    if (jo_is_pad1_key_pressed(JO_KEY_DOWN) && distance < 700)
-        distance += 4;
+    jo_3d_orbit_camera_move(&cam, jo_input_keys_axis(JO_INPUT_PORT1_FIRST_DEVICE, JO_KEY_RIGHT, JO_KEY_LEFT),
+                            jo_input_keys_axis(JO_INPUT_PORT1_FIRST_DEVICE, JO_KEY_UP, JO_KEY_DOWN), 0);
     if (rotate)
-        ++angle;
-    angle = jo_wrap_degrees(angle);
+        cam.yaw -= CAMERA_AUTO_TURN;
 }
 
 void                        jo_main(void)
 {
     jo_core_init(JO_COLOR_RGB(20, 18, 30));
-    jo_3d_camera_init(&cam);
+    jo_3d_orbit_camera_init(&cam, jo_int2fixed(CAMERA_DISTANCE), 0);
+    cam.distance_min = jo_int2fixed(CAMERA_DISTANCE_MIN);
+    cam.distance_max = jo_int2fixed(CAMERA_DISTANCE_MAX);
+    cam.target.y = jo_int2fixed(CAMERA_TARGET_Y);
+    cam.yaw = (jo_angle)-CAMERA_START_ANGLE;
     build_scene();
     create_meshes();
     jo_3d_transparency_init(0, JO_NBG1_SCREEN);

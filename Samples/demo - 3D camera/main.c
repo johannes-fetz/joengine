@@ -31,7 +31,7 @@
 /*
 ** This demo shows:
 **  - jo_3d_create_sphere() to create a sphere programmatically (with normals for the lighting)
-**  - A camera turning around a target (like Burning Rangers or Sonic Jam with the L and R buttons)
+**  - A camera turning around a target (jo_3d_orbit_camera)
 **
 ** L / R        : Turn the camera around the target
 ** UP / DOWN    : Move the camera closer / farther
@@ -42,25 +42,15 @@
 # define SPHERE_DISTANCE    (90)
 # define MIN_DISTANCE       (80)
 # define MAX_DISTANCE       (400)
+/* The camera around the target (0, 0, 0) when the demo starts */
+# define START_DISTANCE     (220)
+# define START_HEIGHT       (60)
+# define DEGREES_PER_TURN   (360)
+# define ANGLE_SHIFT        (16)
 
-static jo_camera            cam;
+static jo_3d_orbit_camera   cam;
 static jo_3d_mesh           *sphere;
 static jo_3d_mesh           *small_sphere;
-/* Camera position around the target */
-static int                  camera_angle = 0;
-static int                  camera_distance = 220;
-static int                  camera_height = -60;
-
-static void                 update_camera(void)
-{
-    // The camera turns on a circle around the target (0, 0, 0). Y goes down, so a negative height is above the ground
-    jo_3d_camera_set_viewpoint(&cam,
-                               jo_sin_mult(camera_distance, camera_angle),
-                               camera_height,
-                               -jo_cos_mult(camera_distance, camera_angle));
-    jo_3d_camera_set_target(&cam, 0, 0, 0);
-}
-
 void			            my_draw(void)
 {
     static short            spin = 0;
@@ -69,8 +59,7 @@ void			            my_draw(void)
     jo_printf(10, 1, "*Camera & sphere demo*");
     jo_printf(1, 25, "L/R: turn  UP/DOWN: zoom  A/B: height");
 
-    update_camera();
-    jo_3d_camera_look_at(&cam);
+    jo_3d_orbit_camera_look_at(&cam);
     // Light going down (Y goes down) and toward the back: call it after jo_3d_camera_look_at() so it stays in world space
     jo_3d_light(0, 1, 0);
 
@@ -94,7 +83,8 @@ void			            my_draw(void)
     }
     ++spin;
 
-    jo_printf(1, 27, "Angle:%3d  Distance:%3d  Height:%4d ", camera_angle, camera_distance, camera_height);
+    jo_printf(1, 27, "Angle:%3d  Distance:%3d  Height:%4d ", ((int)(unsigned short)-cam.yaw * DEGREES_PER_TURN) >> ANGLE_SHIFT,
+              jo_fixed2int(cam.distance), jo_fixed2int(cam.height));
     jo_printf(1, 28, "Polygons: %d / %d  ", jo_3d_get_displayed_polygon_count(), jo_3d_get_polygon_count());
 }
 
@@ -102,19 +92,9 @@ void			            my_gamepad(void)
 {
     if (!jo_is_pad1_available())
         return ;
-    if (jo_is_pad1_key_pressed(JO_KEY_L))
-        camera_angle -= 2;
-    if (jo_is_pad1_key_pressed(JO_KEY_R))
-        camera_angle += 2;
-    camera_angle = jo_wrap_degrees(camera_angle);
-    if (jo_is_pad1_key_pressed(JO_KEY_UP) && camera_distance > MIN_DISTANCE)
-        camera_distance -= 2;
-    if (jo_is_pad1_key_pressed(JO_KEY_DOWN) && camera_distance < MAX_DISTANCE)
-        camera_distance += 2;
-    if (jo_is_pad1_key_pressed(JO_KEY_A))
-        camera_height -= 2;
-    if (jo_is_pad1_key_pressed(JO_KEY_B))
-        camera_height += 2;
+    jo_3d_orbit_camera_move(&cam, jo_input_keys_axis(JO_INPUT_PORT1_FIRST_DEVICE, JO_KEY_R, JO_KEY_L),
+                            jo_input_keys_axis(JO_INPUT_PORT1_FIRST_DEVICE, JO_KEY_UP, JO_KEY_DOWN),
+                            jo_input_keys_axis(JO_INPUT_PORT1_FIRST_DEVICE, JO_KEY_A, JO_KEY_B));
 }
 
 void			            jo_main(void)
@@ -122,7 +102,9 @@ void			            jo_main(void)
     int                     i;
 
     jo_core_init(JO_COLOR_Black);
-    jo_3d_camera_init(&cam);
+    jo_3d_orbit_camera_init(&cam, jo_int2fixed(START_DISTANCE), jo_int2fixed(START_HEIGHT));
+    cam.distance_min = jo_int2fixed(MIN_DISTANCE);
+    cam.distance_max = jo_int2fixed(MAX_DISTANCE);
 
     // 12 slices x 8 stacks = 96 polygons
     sphere = jo_3d_create_sphere(40, 12, 8);

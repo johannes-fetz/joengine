@@ -66,7 +66,8 @@
 #define CAMERA_DISTANCE_STEP        (2)
 #define CAMERA_HEIGHT               (58)
 #define CAMERA_TARGET_HEIGHT        (46)
-#define CAMERA_START_ANGLE          (JO_DEG_TO_ANGLE(150))
+/* (where the camera looks) */
+#define CAMERA_START_ANGLE          (JO_DEG_TO_ANGLE(330))
 #define CAMERA_TURN_STEP            (JO_DEG_TO_ANGLE(1))
 /* Ticks (1/60 s) between 2 changes of the character, until C is pressed */
 #define SHOW_TICKS                  (4 * JO_3D_ANIMATION_TICKS_PER_SECOND)
@@ -84,7 +85,7 @@ enum
     CHARACTER_COUNT
 };
 
-static jo_camera                    cam;
+static jo_3d_orbit_camera           cam;
 static jo_3d_model                  *characters[CHARACTER_COUNT];
 static jo_3d_model                  *ground;
 static int                          walks[CHARACTER_COUNT];     /* Index of the animation "walk" of each one */
@@ -93,8 +94,6 @@ static unsigned int                 draw_time[CHARACTER_COUNT]; /* Time of the m
 static int                          walk_ticks;                 /* Time in the animation (1/60 s) */
 static jo_fixed                     ground_offset;              /* Where the ground is under the character (0 to a tile) */
 static jo_fixed                     ground_per_tick;
-static jo_angle                     camera_angle = CAMERA_START_ANGLE;
-static int                          camera_distance = CAMERA_DISTANCE;
 static int                          shown = MORPH;
 static int                          show_ticks;                 /* Time since the last change of the character */
 static bool                         manual;                     /* C was pressed: no more changes */
@@ -106,14 +105,8 @@ static void                         update(void)
     int                             ticks;
 
     ticks = jo_core_get_frame_ticks();
-    if (jo_is_pad1_key_pressed(JO_KEY_LEFT))
-        camera_angle -= CAMERA_TURN_STEP;
-    if (jo_is_pad1_key_pressed(JO_KEY_RIGHT))
-        camera_angle += CAMERA_TURN_STEP;
-    if (jo_is_pad1_key_pressed(JO_KEY_UP) && camera_distance > CAMERA_DISTANCE_MIN)
-        camera_distance -= CAMERA_DISTANCE_STEP;
-    if (jo_is_pad1_key_pressed(JO_KEY_DOWN) && camera_distance < CAMERA_DISTANCE_MAX)
-        camera_distance += CAMERA_DISTANCE_STEP;
+    jo_3d_orbit_camera_move(&cam, jo_input_keys_axis(JO_INPUT_PORT1_FIRST_DEVICE, JO_KEY_LEFT, JO_KEY_RIGHT),
+                            jo_input_keys_axis(JO_INPUT_PORT1_FIRST_DEVICE, JO_KEY_UP, JO_KEY_DOWN), 0);
     if (jo_is_pad1_key_down(JO_KEY_A))
         paused = !paused;
     if (jo_is_pad1_key_down(JO_KEY_B))
@@ -142,10 +135,7 @@ static void                         my_draw(void)
     int                             k;
 
     update();
-    jo_3d_camera_set_viewpoint(&cam, jo_fixed2int(camera_distance * jo_sin_angle(camera_angle)), -CAMERA_HEIGHT,
-                               jo_fixed2int(camera_distance * jo_cos_angle(camera_angle)));
-    jo_3d_camera_set_target(&cam, 0, -CAMERA_TARGET_HEIGHT, 0);
-    jo_3d_camera_look_at(&cam);
+    jo_3d_orbit_camera_look_at(&cam);
     jo_3d_push_matrix();
     {
         jo_3d_translate_matrix_fixed(0, 0, ground_offset);
@@ -185,7 +175,13 @@ void                                jo_main(void)
     int                             k;
 
     jo_core_init(JO_COLOR_RGB(150, 186, 228));
-    jo_3d_camera_init(&cam);
+    jo_3d_orbit_camera_init(&cam, jo_int2fixed(CAMERA_DISTANCE), jo_int2fixed(CAMERA_HEIGHT - CAMERA_TARGET_HEIGHT));
+    cam.distance_min = jo_int2fixed(CAMERA_DISTANCE_MIN);
+    cam.distance_max = jo_int2fixed(CAMERA_DISTANCE_MAX);
+    cam.zoom_speed = jo_int2fixed(CAMERA_DISTANCE_STEP);
+    cam.turn_speed = CAMERA_TURN_STEP;
+    cam.target.y = -jo_int2fixed(CAMERA_TARGET_HEIGHT);
+    cam.yaw = CAMERA_START_ANGLE;
     ground = jo_3d_load_model("GROUND.JOM");
     characters[MORPH] = jo_3d_load_model("WALKER.JOM");
     characters[SKELETON] = jo_3d_load_model("WALKSKIN.JOM");
