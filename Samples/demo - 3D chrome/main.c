@@ -110,9 +110,9 @@ static void                 my_draw(void)
     read_pad();
     if (moving)
     {
-        torus_x += TORUS_SPEED_X;
-        torus_y += TORUS_SPEED_Y;
-        cube_orbit += CUBE_SPEED;
+        torus_x += 2 * TORUS_SPEED_X;
+        torus_y += 2 * TORUS_SPEED_Y;
+        cube_orbit += 2 * CUBE_SPEED;
     }
     jo_printf(1, 1, "*Chrome*  environment mapping");
     jo_printf(1, 24, "%2d fps", jo_core_get_fps());

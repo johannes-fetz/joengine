@@ -104,8 +104,8 @@ static void                 my_draw(void)
     }
     jo_3d_pop_matrix();
     draw_light();
-    cube_x += CUBE_SPEED_X;
-    cube_y += CUBE_SPEED_Y;
+    cube_x += 2 * CUBE_SPEED_X;
+    cube_y += 2 * CUBE_SPEED_Y;
     if (light_turns)
         light_angle += LIGHT_SPEED;
 }

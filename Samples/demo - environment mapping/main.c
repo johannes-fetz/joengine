@@ -89,10 +89,10 @@ void                            my_draw(void)
 
     if (auto_rotation)
     {
-        angle_y = (angle_y + 1) % 360;
-        angle_x = (angle_x + 359) % 360;
+        angle_y = (angle_y + 2) % 360;
+        angle_x = (angle_x + 358) % 360;
     }
-    orbit = (orbit + 2) % 360;
+    orbit = (orbit + 4) % 360;
     jo_printf(1, 28, "Polygons: %d / %d  ", jo_3d_get_displayed_polygon_count(), jo_3d_get_polygon_count());
 }
 
