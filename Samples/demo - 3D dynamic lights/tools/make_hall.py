@@ -212,7 +212,7 @@ def write(name, piece, lit=True):
     for texture, _ in materials:
         if texture not in textures:
             textures.append(texture)
-    flags = jo_model.MAT_SUBDIVISION | (jo_model.MAT_GOURAUD if lit else 0)
+    flags = jo_model.MAT_SUBDIVISION | (jo_model.MAT_GOURAUD | jo_model.MAT_MIPMAPS if lit else 0)
     out = jo_model.jom_header([int(round(c * FIXED)) for c in center], int(radius * FIXED) + FIXED)
     out += jo_model.vectors_chunk("PNTS", [[c * FIXED for c in p] for p in piece.points])
     out += jo_model.quads_chunk([([c * FIXED for c in normal], corners) for corners, normal, _, _ in piece.quads])

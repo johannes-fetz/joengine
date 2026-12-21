@@ -36,7 +36,7 @@
 **   lamps light their corners, the polygons are never cut for a light that comes by (their texture stays where it is). C
 **   turns the light in detail on (jo_3d_scene_set_light_detail(): for big polygons under lamps that don't move). The
 **   pillars cast the shadows of the lights that don't move (MBOX.occluder). The lights are computed while the slave CPU
-**   draws
+**   draws; the 3 lamps that move are computed in turns, one of them at each frame
 ** - The halos: a glow for each lamp and for its reflection in the floor, added to the image by the VDP2 through the
 **   transparency layer (JO_3D_GLOW_LAYER: each one placed in the layer, the pillars drawn again in it as masks, INST.mask,
 **   hide the halos behind them pixel by pixel)
@@ -45,7 +45,8 @@
 ** - The 2 CPUs: the pieces of the hall and their reflection are shared between the slave CPU and the master CPU from the
 **   time each one waited for the other in the last frame
 **
-** The textures: the TGA files of cd, made by tools/make_textures.py
+** The textures: the TGA files of cd, made by tools/make_textures.py, with their smaller copies (the walls far away and
+** the edges of the pillars seen from the side: much less VDP1 time)
 **
 ** Up / down: walk, left / right: turn, L / R: step aside, X / Y: look up / down, A: the lights stop or move,
 ** B: the reflection on / off, C: the light in detail on / off, Z: the camera tours the hall (any move stops it),
@@ -80,7 +81,8 @@
 #define TOUR_PITCH_SPEED        (2)
 #define TOUR_PITCH_UP           JO_DEG_TO_ANGLE(6)
 
-/* The lamps the demo moves */
+/* The lamps the demo moves: one of the 3 computed again at each frame (see jo_3d_point_lights_set_dynamic_turns()) */
+#define MOVING_LAMP_TURNS       (3)
 #define RED_HEIGHT              CM(180)
 #define PURPLE_HEIGHT           CM(60)
 #define RED_RADIUS              CM(380)
@@ -249,6 +251,7 @@ void                            jo_main(void)
     jo_3d_glows_enable(true);
     jo_3d_scene_load(jo_level_load(LEVEL_FILE));
     jo_3d_scene_set_light_detail(detail);
+    jo_3d_point_lights_set_dynamic_turns(MOVING_LAMP_TURNS);
     jo_3d_free_camera_init(&camera, WALK_SPEED);
     // (the near plane at the projection distance / 16, 25 cm here: nearer than the camera can come to a pillar. At 50 cm,
     // the pillars next to the camera were cut by it in the middle of the screen: seen through, their polygons clipped at
