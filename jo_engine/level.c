@@ -43,10 +43,19 @@
 #include "jo/vdp1_command_pipeline.h"
 #include "jo/sprites.h"
 #include "jo/palette.h"
-#include "jo/level.h"
 #ifdef JO_COMPILE_WITH_3D_SUPPORT
 # include "jo/list.h"
 # include "jo/3d.h"
+# include "jo/model.h"
+# include "jo/light.h"
+# include "jo/glow.h"
+#endif
+#include "jo/level.h"
+#ifdef JO_COMPILE_WITH_3D_SUPPORT
+# include "jo/lamp.h"
+# include "jo/vdp2.h"
+# include "jo/transparency.h"
+# include "jo/scene.h"
 #endif
 
 /** @brief Sections known by this engine and their versions: a required section must be known (else the level is refused) */
@@ -68,6 +77,7 @@ static const unsigned int           __jo_level_known[][2] =
     {JO_LEVEL_SECTION_WEAP, JO_LEVEL_WEAP_VERSION},
     {JO_LEVEL_SECTION_TX16, JO_LEVEL_TX16_VERSION},
     {JO_LEVEL_SECTION_TX08, JO_LEVEL_TX08_VERSION},
+    {JO_LEVEL_SECTION_LGHT, JO_LEVEL_LGHT_VERSION},
 };
 
 /** @brief Refuse a level (the reason is printed with JO_DEBUG) */
@@ -491,6 +501,1046 @@ bool                                jo_level_add_textures8(jo_level * const leve
     jo_dma_wait();
     return (true);
 }
+
+#ifdef JO_COMPILE_WITH_3D_SUPPORT
+
+/*
+** Lamps: see jo/lamp.h
+*/
+
+/** @brief A flame falls to JO_3D_LAMP_FULL - JO_LAMP_FLICKER_DEPTH; a lamp that pulses to JO_LAMP_PULSE_MIN, a turn of its
+ *  wave in 360 / 6 units of time; the hue of a lamp that changes color for each unit of time */
+#define JO_LAMP_FLICKER_DEPTH               (120)
+#define JO_LAMP_PULSE_MIN                   (60)
+#define JO_LAMP_PULSE_SPEED                 JO_DEG_TO_ANGLE(6)
+#define JO_LAMP_HUE_SPEED                   (6)
+/** @brief The sphere of a lamp: its sides, its color (the color of the lamp mixed with white), its turn for each unit of
+ *  time (degrees) */
+#define JO_LAMP_CORE_SLICES                 (6)
+#define JO_LAMP_CORE_STACKS                 (4)
+#define JO_LAMP_CORE_WHITE                  (128)
+#define JO_LAMP_CORE_SPIN                   (4)
+#define JO_LAMP_DEGREES_PER_TURN            (360)
+/** @brief The value of a material lit by a lamp: the lamp + 1, the level of its table */
+#define JO_LAMP_MATERIAL_LAMP_SHIFT         (8)
+#define JO_LAMP_MATERIAL_LEVEL_MASK         (0xFF)
+#define JO_LAMP_TABLE_COLORS                (16)
+/** @brief The light of a table: the color of its lamp (8 bits) x the light of a level (x 256) x its level x the part of the
+ *  lamp over its lowest (out of JO_3D_LAMP_FULL) */
+#define JO_LAMP_TABLE_LIGHT_SHIFT           (24)
+
+typedef struct
+{
+    jo_pos3D_fixed                  position;
+    jo_3d_mesh                      *core;          // The lamp itself, JO_NULL: not seen
+    jo_fixed                        core_bound;     // Radius of its bounding sphere
+    short                           light;          // Id of its point light, -1: none (baked)
+    short                           glow;           // Id of its glow, -1: none
+    short                           glow_intensity; // Intensity of the glow of the lamp at its full intensity
+    short                           intensity;      // 0 to JO_3D_LAMP_FULL
+    short                           over_lowest;    // What its tables add: 0 (the lamp at its lowest) to JO_3D_LAMP_FULL
+    unsigned short                  table_light;    // LGHT.table_light
+    unsigned char                   effect;         // LGHT.effect
+    unsigned char                   r;
+    unsigned char                   g;
+    unsigned char                   b;
+    bool                            reflected;      // LGHT.reflected
+    bool                            changed;        // Its tables are to write
+}                                   jo_lamp;
+
+/** @brief A color lookup table lit by a lamp: its colors in the VRAM, its colors without the lamp */
+typedef struct
+{
+    jo_color                        *colors;
+    jo_color                        base[JO_LAMP_TABLE_COLORS];
+    unsigned char                   lamp;
+    unsigned char                   level;
+}                                   jo_lamp_table;
+
+static jo_lamp                      *__jo_lamps = JO_NULL;
+static int                          __jo_lamp_count = 0;
+static jo_lamp_table                *__jo_lamp_tables = JO_NULL;
+static int                          __jo_lamp_table_count = 0;
+
+static __jo_force_inline jo_lamp    *jo_lamp_get(const int id)
+{
+    return (id < 0 || id >= __jo_lamp_count ? JO_NULL : &__jo_lamps[id]);
+}
+
+/** @brief The color of a lamp on its halo, on its sphere and on its light */
+static void                         jo_lamp_apply_color(jo_lamp * const lamp)
+{
+    lamp->changed = true;
+    if (lamp->glow >= 0)
+        jo_3d_glow_set_color(lamp->glow, lamp->r, lamp->g, lamp->b);
+    if (lamp->light >= 0)
+        jo_3d_point_light_set_color(lamp->light, lamp->r, lamp->g, lamp->b);
+    if (lamp->core != JO_NULL)
+        jo_3d_set_mesh_color(lamp->core, jo_color_mix(JO_COLOR_RGB(lamp->r, lamp->g, lamp->b), JO_COLOR_White, JO_LAMP_CORE_WHITE));
+}
+
+/** @brief The intensity of a lamp on its halo and on its light; over_lowest: what its tables add */
+static void                         jo_lamp_apply_intensity(jo_lamp * const lamp, const int intensity, const int over_lowest)
+{
+    if (lamp->intensity == intensity && lamp->over_lowest == over_lowest)
+        return;
+    lamp->intensity = (short)intensity;
+    lamp->over_lowest = (short)over_lowest;
+    lamp->changed = true;
+    if (lamp->glow >= 0)
+        jo_3d_glow_set_intensity(lamp->glow, lamp->glow_intensity * intensity / JO_3D_LAMP_FULL);
+    if (lamp->light >= 0)
+        jo_3d_point_light_set_intensity(lamp->light, intensity);
+}
+
+int                                 jo_3d_lamp_add(const jo_level_lght_record * const record)
+{
+    jo_lamp                         *lamp;
+
+    if (__jo_lamps == JO_NULL && (__jo_lamps = (jo_lamp *)jo_malloc(JO_3D_LAMP_MAX * sizeof(*__jo_lamps))) == JO_NULL)
+        return (-1);
+    if (__jo_lamp_count >= JO_3D_LAMP_MAX)
+        return (-1);
+    lamp = &__jo_lamps[__jo_lamp_count];
+    jo_memset(lamp, 0, sizeof(*lamp));
+    lamp->position.x = jo_int2fixed(record->x);
+    lamp->position.y = jo_int2fixed(record->y);
+    lamp->position.z = jo_int2fixed(record->z);
+    lamp->effect = (unsigned char)record->effect;
+    lamp->table_light = record->table_light;
+    lamp->glow_intensity = (short)record->glow_intensity;
+    lamp->reflected = record->reflected != 0;
+    lamp->r = record->r;
+    lamp->g = record->g;
+    lamp->b = record->b;
+    lamp->intensity = JO_3D_LAMP_FULL;
+    lamp->over_lowest = JO_3D_LAMP_FULL;
+    lamp->light = (short)(record->baked ? -1 : jo_3d_point_light_add(&lamp->position, record->r, record->g, record->b, record->radius,
+                                                                     record->strength));
+    if (lamp->light >= 0 && record->moving)
+    {
+        jo_3d_point_light_set_shadows(lamp->light, false);
+        jo_3d_point_light_set_sampled(lamp->light, false);
+        jo_3d_point_light_set_dynamic(lamp->light, true);
+    }
+    lamp->glow = (short)(record->glow_radius == 0 ? -1 : jo_3d_glow_add(&lamp->position, record->r, record->g, record->b,
+                                                                        record->glow_radius, record->glow_intensity));
+    if (record->core_radius > 0 &&
+        (lamp->core = jo_3d_create_sphere(record->core_radius, JO_LAMP_CORE_SLICES, JO_LAMP_CORE_STACKS)) != JO_NULL)
+        lamp->core_bound = jo_int2fixed(record->core_radius + 1);
+    jo_lamp_apply_color(lamp);
+    return (__jo_lamp_count++);
+}
+
+int                                 jo_3d_lamps_add_level(jo_level * const level)
+{
+    const jo_level_lght_record      *records;
+    unsigned int                    count;
+    unsigned int                    i;
+    int                             added;
+
+    if (level == JO_NULL)
+        return (0);
+    records = JO_LEVEL_RECORDS(level, LGHT, lght, &count);
+    for (JO_ZERO(i), JO_ZERO(added); i < count; ++i)
+        if (jo_3d_lamp_add(&records[i]) >= 0)
+            ++added;
+    return (added);
+}
+
+/** @brief Keep a color lookup table lit by a lamp (once) */
+static void                         jo_lamp_add_table(const int sprite_id, const int lamp, const int level)
+{
+    jo_lamp_table                   *table;
+    jo_color                        *colors;
+    int                             i;
+
+    if (lamp < 0 || lamp >= __jo_lamp_count || (colors = jo_sprite_get_lut(sprite_id)) == JO_NULL)
+        return;
+    for (JO_ZERO(i); i < __jo_lamp_table_count; ++i)
+        if (__jo_lamp_tables[i].colors == colors)
+            return;
+    if (__jo_lamp_tables == JO_NULL &&
+        (__jo_lamp_tables = (jo_lamp_table *)jo_malloc(JO_3D_LAMP_TABLE_MAX * sizeof(*__jo_lamp_tables))) == JO_NULL)
+        return;
+    if (__jo_lamp_table_count >= JO_3D_LAMP_TABLE_MAX)
+    {
+#ifdef JO_DEBUG
+        jo_core_error("Too many tables of lamps (max=%d)", JO_3D_LAMP_TABLE_MAX);
+#endif
+        return;
+    }
+    table = &__jo_lamp_tables[__jo_lamp_table_count++];
+    table->colors = colors;
+    table->lamp = (unsigned char)lamp;
+    table->level = (unsigned char)level;
+    for (JO_ZERO(i); i < JO_LAMP_TABLE_COLORS; ++i)
+        table->base[i] = colors[i];
+    __jo_lamps[lamp].changed = true;
+}
+
+void                                jo_3d_lamps_add_model_tables(const jo_3d_model * const model)
+{
+    unsigned int                    i;
+    int                             sprite_id;
+
+    if (model == JO_NULL)
+        return;
+    for (JO_ZERO(i); i < model->material_count; ++i)
+        if (model->materials[i].user != 0 && (sprite_id = jo_3d_model_material_lut(model, i)) >= 0)
+            jo_lamp_add_table(sprite_id, (int)(model->materials[i].user >> JO_LAMP_MATERIAL_LAMP_SHIFT) - 1,
+                              (int)(model->materials[i].user & JO_LAMP_MATERIAL_LEVEL_MASK));
+}
+
+void                                jo_3d_lamps_reflect_in_floor(const jo_fixed floor_y, const int intensity)
+{
+    int                             i;
+
+    for (JO_ZERO(i); i < __jo_lamp_count; ++i)
+        if (__jo_lamps[i].reflected && __jo_lamps[i].glow >= 0)
+            jo_3d_glow_add_reflection(__jo_lamps[i].glow, floor_y, intensity);
+}
+
+void                                jo_3d_lamps_update(const int time)
+{
+    const jo_lamp_table             *table;
+    jo_lamp                         *lamp;
+    unsigned char                   r;
+    unsigned char                   g;
+    unsigned char                   b;
+    int                             intensity;
+    int                             light;
+    int                             i;
+
+    for (JO_ZERO(i), lamp = __jo_lamps; i < __jo_lamp_count; ++i, ++lamp)
+        switch (lamp->effect)
+        {
+        case JO_LEVEL_LIGHT_FLICKER:
+            intensity = jo_3d_light_flicker(time, i, JO_3D_LAMP_FULL, JO_LAMP_FLICKER_DEPTH);
+            jo_lamp_apply_intensity(lamp, intensity, (intensity - (JO_3D_LAMP_FULL - JO_LAMP_FLICKER_DEPTH)) * JO_3D_LAMP_FULL /
+                                    JO_LAMP_FLICKER_DEPTH);
+            break;
+        case JO_LEVEL_LIGHT_PULSE:
+            intensity = jo_fixed2int(JO_DIV_BY_2(jo_sin_angle((jo_angle)(time * JO_LAMP_PULSE_SPEED)) + JO_FIXED_1) * JO_3D_LAMP_FULL);
+            jo_lamp_apply_intensity(lamp, JO_LAMP_PULSE_MIN + intensity * (JO_3D_LAMP_FULL - JO_LAMP_PULSE_MIN) / JO_3D_LAMP_FULL,
+                                    intensity);
+            break;
+        case JO_LEVEL_LIGHT_HUE:
+            jo_color_hue_rgb(time * JO_LAMP_HUE_SPEED, &r, &g, &b);
+            if (lamp->r != r || lamp->g != g || lamp->b != b)
+            {
+                lamp->r = r;
+                lamp->g = g;
+                lamp->b = b;
+                jo_lamp_apply_color(lamp);
+            }
+            break;
+        default:
+            break;
+        }
+    for (JO_ZERO(i), table = __jo_lamp_tables; i < __jo_lamp_table_count; ++i, ++table)
+    {
+        lamp = &__jo_lamps[table->lamp];
+        if (!lamp->changed)
+            continue;
+        light = lamp->table_light * table->level * lamp->over_lowest;
+        jo_lut_add_light(table->colors, table->base, (lamp->r * light) >> JO_LAMP_TABLE_LIGHT_SHIFT,
+                         (lamp->g * light) >> JO_LAMP_TABLE_LIGHT_SHIFT, (lamp->b * light) >> JO_LAMP_TABLE_LIGHT_SHIFT);
+    }
+    for (JO_ZERO(i), lamp = __jo_lamps; i < __jo_lamp_count; ++i, ++lamp)
+        lamp->changed = false;
+}
+
+void                                jo_3d_lamps_draw(const int time)
+{
+    const jo_lamp                   *lamp;
+    int                             i;
+
+    for (JO_ZERO(i), lamp = __jo_lamps; i < __jo_lamp_count; ++i, ++lamp)
+    {
+        if (lamp->core == JO_NULL || !jo_3d_is_bounding_sphere_seen(&lamp->position, lamp->core_bound))
+            continue;
+        jo_3d_push_matrix();
+        {
+            jo_3d_translate_matrix_fixed(lamp->position.x, lamp->position.y, lamp->position.z);
+            jo_3d_rotate_matrix_y((short)((time * JO_LAMP_CORE_SPIN) % JO_LAMP_DEGREES_PER_TURN));
+            jo_3d_mesh_draw(lamp->core);
+        }
+        jo_3d_pop_matrix();
+    }
+}
+
+void                                jo_3d_lamp_set_position(const int id, const jo_pos3D_fixed * const position)
+{
+    jo_lamp                         *lamp;
+
+    if ((lamp = jo_lamp_get(id)) == JO_NULL)
+        return;
+    lamp->position = *position;
+    if (lamp->glow >= 0)
+        jo_3d_glow_set_position(lamp->glow, position);
+    if (lamp->light >= 0)
+        jo_3d_point_light_set_position(lamp->light, position);
+}
+
+const jo_pos3D_fixed                *jo_3d_lamp_get_position(const int id)
+{
+    const jo_lamp                   *lamp;
+
+    return ((lamp = jo_lamp_get(id)) == JO_NULL ? JO_NULL : &lamp->position);
+}
+
+void                                jo_3d_lamp_set_color(const int id, const unsigned char r, const unsigned char g, const unsigned char b)
+{
+    jo_lamp                         *lamp;
+
+    if ((lamp = jo_lamp_get(id)) == JO_NULL)
+        return;
+    lamp->r = r;
+    lamp->g = g;
+    lamp->b = b;
+    jo_lamp_apply_color(lamp);
+}
+
+void                                jo_3d_lamp_set_intensity(const int id, const int intensity)
+{
+    jo_lamp                         *lamp;
+    int                             clamped;
+
+    if ((lamp = jo_lamp_get(id)) == JO_NULL)
+        return;
+    clamped = JO_MIN(JO_MAX(intensity, 0), JO_3D_LAMP_FULL);
+    jo_lamp_apply_intensity(lamp, clamped, clamped);
+}
+
+int                                 jo_3d_lamp_get_light(const int id)
+{
+    const jo_lamp                   *lamp;
+
+    return ((lamp = jo_lamp_get(id)) == JO_NULL ? -1 : lamp->light);
+}
+
+int                                 jo_3d_lamp_get_glow(const int id)
+{
+    const jo_lamp                   *lamp;
+
+    return ((lamp = jo_lamp_get(id)) == JO_NULL ? -1 : lamp->glow);
+}
+
+int                                 jo_3d_lamps_count(void)
+{
+    return (__jo_lamp_count);
+}
+
+void                                jo_3d_lamps_clear(void)
+{
+    int                             i;
+
+    for (JO_ZERO(i); i < __jo_lamp_count; ++i)
+        if (__jo_lamps[i].core != JO_NULL)
+            jo_3d_free_mesh(__jo_lamps[i].core);
+    if (__jo_lamps != JO_NULL)
+        jo_free(__jo_lamps);
+    if (__jo_lamp_tables != JO_NULL)
+        jo_free(__jo_lamp_tables);
+    __jo_lamps = JO_NULL;
+    __jo_lamp_tables = JO_NULL;
+    JO_ZERO(__jo_lamp_count);
+    JO_ZERO(__jo_lamp_table_count);
+}
+
+/*
+** Scenes: see jo/scene.h
+*/
+
+/** @brief The halo of a lamp in a floor that reflects, for a halo at its full intensity (out of 256) */
+#define JO_SCENE_GLOW_REFLECTION            (100)
+#define JO_SCENE_DEGREES_PER_TURN           (360)
+/* The boxes that stop the light: a little thinner (a ray to a point of their faces doesn't hit them) */
+#define JO_SCENE_OCCLUDER_MARGIN            (2)
+/** @brief The automatic draw distance (see jo_3d_scene_set_auto_draw_distance()): shorter by 1 / this of the far distance
+ *  after a frame of many polygons, by 1 / LATE after a late frame, longer by 1 / UP per light frame after CALM light frames */
+#define JO_3D_SCENE_AUTO_DOWN_STEPS         (64)
+#define JO_3D_SCENE_AUTO_LATE_STEPS         (8)
+#define JO_3D_SCENE_AUTO_UP_STEPS           (256)
+#define JO_3D_SCENE_AUTO_CALM_FRAMES        (30)
+/** @brief The pack of the models of a level (MPAK): its read buffer (sectors of 2048 bytes: 32 KB a call of the CD), the
+ *  memory blocks of its models */
+#define JO_3D_SCENE_PACK_SECTORS            (16)
+#define JO_3D_SCENE_PACK_BLOCK              (64 * 1024)
+
+_Static_assert(JO_3D_SCENE_MAX <= 256, "JO_3D_SCENE_MAX: the draws of the scene are indexed on 8 bits");
+
+typedef struct
+{
+    jo_3d_mesh                      *mesh;
+    jo_3d_mesh                      *near_mesh;     // INST.near_model (JO_NULL: none)
+    jo_pos3D_fixed                  center;         // Its box in the world
+    jo_pos3D_fixed                  half_size;
+    jo_pos3D_fixed                  position;
+    short                           yaw;            // Degrees
+    unsigned short                  model;          // MODL
+    short                           half_x;         // INST.half_x, INST.half_z
+    short                           half_z;
+    short                           depth_bias;     // INST.depth_bias
+    bool                            placed;         // Not at the origin or turned: drawn with its own matrix
+    bool                            reflected;
+    bool                            mirror;
+    bool                            mask;
+    unsigned char                   fade;           // The fade level of its mesh (jo_3d_scene_set_fade())
+}                                   jo_scene_item;
+
+/** @brief A box that stops the light of the lamps (world, Q16.16) */
+typedef struct
+{
+    jo_pos3D_fixed                  center;
+    jo_pos3D_fixed                  half_size;
+}                                   jo_scene_occluder;
+
+typedef struct
+{
+    jo_level                        *level;
+    const jo_level_modl_record      *models;
+    const jo_level_mbox_record      *boxes;
+    unsigned int                    box_count;
+    jo_scene_item                   *items;
+    int                             item_count;
+    // The draws: the instances that are not masks, then the ones seen in the floor (indexes of items)
+    unsigned char                   *draws;
+    int                             plain_count;
+    int                             draw_count;
+    int                             slave_count;    // The first draws: the slave CPU, in this frame
+    jo_scene_occluder               *occluders;
+    int                             occluder_count;
+#ifdef JO_COMPILE_WITH_DUAL_CPU_SUPPORT
+    jo_core_balance                 balance;
+#endif
+    jo_fixed                        floor_y;
+    int                             reflection_bias;
+    int                             depth_bias;     // The depth bias of the game when the scene is drawn (this frame)
+    jo_fixed                        near_distance;  // jo_3d_scene_set_draw_distance(), 0: off
+    jo_fixed                        far_distance;
+    jo_fixed                        fade_start;     // jo_3d_scene_set_fade(), 0: off
+    jo_fixed                        set_near;       // The distances given by the game: the longest ones with the automatic
+    jo_fixed                        set_far;        // distance (see jo_3d_scene_set_auto_draw_distance())
+    jo_fixed                        set_fade;
+    jo_fixed                        auto_least;     // 0: off
+    unsigned int                    auto_high;
+    unsigned int                    auto_low;
+    unsigned int                    auto_late;      // jo_core_get_late_frame_count() seen last
+    int                             auto_calm;      // Light frames in a row
+    jo_vector_fixed                 eye;            // The camera in the world, this frame (with the distances)
+    bool                            has_mirror;
+    bool                            has_mask;
+    bool                            reflection;
+    bool                            lit;            // Lamps that are not baked: point lights on the meshes
+    jo_3d_model_pool                pack;           // The models read from the pack of the level (MPAK)
+}                                   jo_scene;
+
+static jo_scene                     __jo_scene;
+static jo_3d_scene_load_callback    jo_scene_load_callback;
+
+/** @brief The collision box of a model placed by an instance, in the world (center, half sizes: world units) */
+static void                         jo_scene_place_box(const jo_scene_item * const item, const int x, const int z, const int half_x,
+                                                       const int half_z, jo_pos3D_fixed * const center, jo_pos3D_fixed * const half_size)
+{
+    const jo_fixed                  sine = jo_sin(item->yaw);
+    const jo_fixed                  cosine = jo_cos(item->yaw);
+    const bool                      turned = JO_ABS(sine) > JO_ABS(cosine);
+
+    center->x = item->position.x + x * cosine + z * sine;
+    center->z = item->position.z + z * cosine - x * sine;
+    half_size->x = jo_int2fixed(turned ? half_z : half_x);
+    half_size->z = jo_int2fixed(turned ? half_x : half_z);
+}
+
+static void                         jo_scene_add_item(const jo_level_inst_record * const instance, jo_3d_mesh * const mesh,
+                                                      jo_3d_mesh * const near_mesh)
+{
+    jo_scene_item                   *item;
+    jo_pos3D_fixed                  center;
+    jo_pos3D_fixed                  half_size;
+
+    item = &__jo_scene.items[__jo_scene.item_count++];
+    jo_memset(item, 0, sizeof(*item));
+    item->mesh = mesh;
+    item->near_mesh = near_mesh;
+    item->model = instance->model;
+    item->position.x = jo_int2fixed(instance->x);
+    item->position.y = jo_int2fixed(instance->y);
+    item->position.z = jo_int2fixed(instance->z);
+    item->yaw = (short)(instance->yaw % JO_SCENE_DEGREES_PER_TURN);
+    item->half_x = instance->half_x;
+    item->half_z = instance->half_z;
+    item->depth_bias = instance->depth_bias;
+    item->placed = instance->x != 0 || instance->y != 0 || instance->z != 0 || item->yaw != 0;
+    item->reflected = instance->reflected != 0;
+    item->mirror = instance->mirror != 0;
+    item->mask = instance->mask != 0;
+    jo_3d_mesh_get_bounding_box(mesh, &center, &half_size);
+    // (its box in the world: turned, a box that holds it at any angle)
+    if (item->yaw != 0)
+        half_size.x = half_size.z = JO_MAX(JO_ABS(center.x), JO_ABS(center.z)) + JO_MAX(half_size.x, half_size.z);
+    item->center.x = item->position.x + (item->yaw != 0 ? 0 : center.x);
+    item->center.y = item->position.y + center.y;
+    item->center.z = item->position.z + (item->yaw != 0 ? 0 : center.z);
+    item->half_size = half_size;
+    if (item->mirror)
+    {
+        __jo_scene.has_mirror = true;
+        __jo_scene.floor_y = item->position.y;
+    }
+    if (item->mask)
+        __jo_scene.has_mask = true;
+    // (the reflection behind the whole scene: farther than its size)
+    __jo_scene.reflection_bias = JO_MAX(__jo_scene.reflection_bias,
+                                        JO_MULT_BY_2(jo_fixed2int(JO_ABS(item->center.x) + JO_ABS(item->center.z) + half_size.x + half_size.z)));
+}
+
+/** @brief A ray of light is stopped by a box of the scene (see jo_3d_point_lights_set_occlusion()) */
+static bool                         jo_scene_ray_hits(const jo_pos3D_fixed * const origin, const jo_pos3D_fixed * const dir,
+                                                      const jo_fixed max_t)
+{
+    const jo_scene_occluder         *occluder;
+    int                             i;
+
+    for (JO_ZERO(i), occluder = __jo_scene.occluders; i < __jo_scene.occluder_count; ++i, ++occluder)
+        if (jo_3d_ray_box_hit(origin, dir, max_t, &occluder->center, &occluder->half_size))
+            return (true);
+    return (false);
+}
+
+/** @brief The occluder boxes of the models of an instance (out: JO_NULL to count them)
+ *  @return Their number
+ */
+static int                          jo_scene_place_occluders(const jo_scene_item * const item, jo_scene_occluder *out)
+{
+    const jo_level_modl_record      *model = &__jo_scene.models[item->model];
+    const jo_level_mbox_record      *box;
+    unsigned int                    k;
+    int                             count;
+
+    JO_ZERO(count);
+    for (JO_ZERO(k), box = &__jo_scene.boxes[model->first_box]; k < model->box_count && model->first_box + k < __jo_scene.box_count;
+         ++k, ++box)
+    {
+        if (!box->occluder)
+            continue;
+        ++count;
+        if (out == JO_NULL)
+            continue;
+        jo_scene_place_box(item, box->x, box->z, box->half_x - JO_SCENE_OCCLUDER_MARGIN, box->half_z - JO_SCENE_OCCLUDER_MARGIN,
+                           &out->center, &out->half_size);
+        out->center.y = item->center.y;
+        out->half_size.y = item->half_size.y;
+        ++out;
+    }
+    return (count);
+}
+
+/** @brief The lamps that are not baked: the meshes they light, the boxes that cast their shadows (before the lamps are
+ *  added: a light finds its meshes when it is added) */
+static void                         jo_scene_add_lights(void)
+{
+    const jo_scene_item             *item;
+    int                             i;
+    int                             count;
+
+    for (JO_ZERO(i), JO_ZERO(count), item = __jo_scene.items; i < __jo_scene.item_count; ++i, ++item)
+    {
+        if (!item->mask && !item->placed)
+            jo_3d_point_lights_add_mesh(item->mesh);
+        count += jo_scene_place_occluders(item, JO_NULL);
+    }
+    if (count == 0 || (__jo_scene.occluders = (jo_scene_occluder *)jo_malloc(count * sizeof(*__jo_scene.occluders))) == JO_NULL)
+        return;
+    for (JO_ZERO(i), item = __jo_scene.items; i < __jo_scene.item_count; ++i, ++item)
+        __jo_scene.occluder_count += jo_scene_place_occluders(item, &__jo_scene.occluders[__jo_scene.occluder_count]);
+    jo_3d_point_lights_set_occlusion(jo_scene_ray_hits);
+}
+
+void                                jo_3d_scene_set_light_detail(const bool enabled)
+{
+    const jo_scene_item             *item;
+    int                             i;
+
+    for (JO_ZERO(i), item = __jo_scene.items; __jo_scene.lit && i < __jo_scene.item_count; ++i, ++item)
+        if (!item->mask && !item->placed)
+            jo_3d_point_lights_set_mesh_detail(item->mesh, enabled);
+}
+
+void                                jo_3d_scene_set_load_callback(jo_3d_scene_load_callback const callback)
+{
+    jo_scene_load_callback = callback;
+}
+
+/** @brief Open the pack of the models of a level (MPAK, a bigger read buffer: many small models), false: none or not found */
+static bool                         jo_scene_open_pack(jo_level * const level, jo_file * const file)
+{
+    const jo_level_mpak_header      *pack;
+    int                             sectors;
+    bool                            opened;
+
+    pack = JO_LEVEL_HEADER(level, MPAK, mpak);
+    if (pack == JO_NULL || pack->file == JO_LEVEL_NO_STRING)
+        return (false);
+    sectors = jo_fs_get_read_sector_count();
+    jo_fs_set_read_sector_count(JO_3D_SCENE_PACK_SECTORS);
+    opened = jo_fs_open(file, jo_level_string(level, pack->file));
+    jo_fs_set_read_sector_count(sectors);
+    if (opened)
+        jo_3d_model_pool_init(&__jo_scene.pack, JO_3D_SCENE_PACK_BLOCK, pack->size);
+#ifdef JO_DEBUG
+    else
+        jo_core_error("%s not found", jo_level_string(level, pack->file));
+#endif
+    return (opened);
+}
+
+/** @brief A model of the scene: the next one of the pack, or its JOM file */
+static jo_3d_model                  *jo_scene_load_model(jo_level * const level, const jo_level_modl_record * const record,
+                                                         jo_file * const pack)
+{
+    if (pack != JO_NULL && record->pack_size > 0)
+        return (jo_3d_model_pool_read(&__jo_scene.pack, pack, record->pack_size));
+    return (jo_3d_load_model(jo_level_string(level, record->file)));
+}
+
+bool                                jo_3d_scene_load(jo_level * const level)
+{
+    jo_file                         file;
+    jo_file                         *pack;
+    const jo_level_inst_record      *instances;
+    const jo_level_lght_record      *lights;
+    jo_3d_model                     **loaded;
+    unsigned int                    model_count;
+    unsigned int                    instance_count;
+    unsigned int                    light_count;
+    unsigned int                    i;
+    int                             tables;
+    bool                            done;
+
+    jo_3d_scene_clear();
+    if (level == JO_NULL)
+        return (false);
+    __jo_scene.level = level;
+    __jo_scene.models = JO_LEVEL_RECORDS(level, MODL, modl, &model_count);
+    __jo_scene.boxes = JO_LEVEL_RECORDS(level, MBOX, mbox, &__jo_scene.box_count);
+    instances = JO_LEVEL_RECORDS(level, INST, inst, &instance_count);
+#ifdef JO_DEBUG
+    if (instance_count > JO_3D_SCENE_MAX)
+        jo_core_error("Too many instances in the level: %d (max=%d)", (int)instance_count, JO_3D_SCENE_MAX);
+#endif
+    instance_count = JO_MIN(instance_count, JO_3D_SCENE_MAX);
+    lights = JO_LEVEL_RECORDS(level, LGHT, lght, &light_count);
+    for (JO_ZERO(i), JO_ZERO(tables); i < light_count; ++i)
+        if (lights[i].baked)
+            ++tables;
+    __jo_scene.lit = tables < (int)light_count;
+    __jo_scene.items = (jo_scene_item *)jo_malloc(instance_count * sizeof(*__jo_scene.items));
+    __jo_scene.draws = (unsigned char *)jo_malloc(JO_MULT_BY_2(instance_count));
+    loaded = (jo_3d_model **)jo_malloc(model_count * sizeof(*loaded));
+    done = __jo_scene.items != JO_NULL && __jo_scene.draws != JO_NULL && loaded != JO_NULL;
+    // (with baked lamps, a polygon lit the same at its 4 corners keeps its gouraud: the engine would draw it with a copy
+    // of its color lookup table made now, that the lamps would not write)
+    if (tables > 0)
+        jo_3d_set_uniform_gouraud_skipped(false);
+    pack = done && jo_scene_open_pack(level, &file) ? &file : JO_NULL;
+    for (JO_ZERO(i); done && i < model_count; ++i)
+        if ((loaded[i] = jo_scene_load_model(level, &__jo_scene.models[i], pack)) == JO_NULL)
+        {
+#ifdef JO_DEBUG
+            jo_core_error("%s not loaded", jo_level_string(level, __jo_scene.models[i].file));
+#endif
+            done = false;
+        }
+        else if (jo_scene_load_callback != JO_NULL)
+            jo_scene_load_callback((int)i + 1, (int)model_count);
+    if (pack != JO_NULL)
+        jo_fs_close(pack);
+    if (tables > 0)
+        jo_3d_set_uniform_gouraud_skipped(true);
+    for (JO_ZERO(i); done && i < instance_count; ++i)
+        if (instances[i].model < model_count)
+            jo_scene_add_item(&instances[i], loaded[instances[i].model]->mesh,
+                              instances[i].near_model < model_count ? loaded[instances[i].near_model]->mesh : JO_NULL);
+    if (done && __jo_scene.lit)
+        jo_scene_add_lights();
+    if (done)
+        jo_3d_lamps_add_level(level);
+    for (JO_ZERO(i); done && i < model_count; ++i)
+        jo_3d_lamps_add_model_tables(loaded[i]);
+    if (loaded != JO_NULL)
+        jo_free(loaded);
+    if (!done)
+    {
+        jo_3d_scene_clear();
+        return (false);
+    }
+    for (JO_ZERO(i); (int)i < __jo_scene.item_count; ++i)
+        if (!__jo_scene.items[i].mask)
+            __jo_scene.draws[__jo_scene.draw_count++] = (unsigned char)i;
+    __jo_scene.plain_count = __jo_scene.draw_count;
+    for (JO_ZERO(i); (int)i < __jo_scene.item_count; ++i)
+        if (__jo_scene.items[i].reflected && !__jo_scene.items[i].mask)
+            __jo_scene.draws[__jo_scene.draw_count++] = (unsigned char)i;
+#ifdef JO_COMPILE_WITH_DUAL_CPU_SUPPORT
+    __jo_scene.balance.share = __jo_scene.draw_count;
+#endif
+    if (__jo_scene.has_mirror)
+    {
+        jo_3d_lamps_reflect_in_floor(__jo_scene.floor_y, JO_SCENE_GLOW_REFLECTION);
+        jo_3d_scene_set_reflection(true);
+    }
+    return (true);
+}
+
+void                                jo_3d_scene_set_reflection(const bool enabled)
+{
+    int                             i;
+
+    __jo_scene.reflection = enabled && __jo_scene.has_mirror;
+    for (JO_ZERO(i); i < __jo_scene.item_count; ++i)
+        if (__jo_scene.items[i].mirror)
+            jo_3d_set_mesh_screen_doors(__jo_scene.items[i].mesh, __jo_scene.reflection);
+}
+
+/** @brief The distance from the camera of this frame to the box of an instance (world, Q16.16) */
+static jo_fixed                     jo_scene_distance(const jo_scene_item * const item)
+{
+    jo_fixed                        d;
+    jo_fixed                        dy;
+    jo_fixed                        dz;
+
+    // (the distance from the camera to the box, the largest of the 3 axes: no square, no overflow)
+    d = JO_ABS(__jo_scene.eye.x - item->center.x) - item->half_size.x;
+    dy = JO_ABS(__jo_scene.eye.y - item->center.y) - item->half_size.y;
+    dz = JO_ABS(__jo_scene.eye.z - item->center.z) - item->half_size.z;
+    return (JO_MAX(d, JO_MAX(dy, dz)));
+}
+
+/** @brief The mesh of an instance at its distance from the camera (jo_3d_scene_set_draw_distance())
+ *  @return Its mesh, its near mesh, or JO_NULL: too far
+ */
+static jo_3d_mesh                   *jo_scene_mesh_at_distance(const jo_scene_item * const item)
+{
+    const jo_fixed                  d = jo_scene_distance(item);
+
+    if (__jo_scene.far_distance > 0 && d > __jo_scene.far_distance)
+        return (JO_NULL);
+    if (item->near_mesh != JO_NULL && d < __jo_scene.near_distance)
+        return (item->near_mesh);
+    return (item->mesh);
+}
+
+/** @brief Draw an instance (master CPU)
+ *  @param item Instance
+ *  @param bias The depth bias of the draws around it (INST.depth_bias added to it)
+ */
+static __jo_force_inline void       jo_scene_draw_item(const jo_scene_item * const item, const int bias)
+{
+    jo_3d_mesh                      *mesh;
+
+    mesh = item->mesh;
+    if ((__jo_scene.far_distance | __jo_scene.near_distance) != 0 && (mesh = jo_scene_mesh_at_distance(item)) == JO_NULL)
+        return;
+    if (!jo_3d_is_bounding_box_seen(&item->center, &item->half_size))
+        return;
+    if (item->depth_bias != 0)
+        jo_3d_set_depth_bias(bias + item->depth_bias);
+    if (!item->placed)
+        jo_3d_mesh_draw(mesh);
+    else
+    {
+        jo_3d_push_matrix();
+        jo_3d_translate_matrix_fixed(item->position.x, item->position.y, item->position.z);
+        jo_3d_rotate_matrix_y(item->yaw);
+        jo_3d_mesh_draw(mesh);
+        jo_3d_pop_matrix();
+    }
+    if (item->depth_bias != 0)
+        jo_3d_set_depth_bias(bias);
+}
+
+/** @brief The draws [first, last[ of the master CPU: the instances, then their reflection */
+static void                         jo_scene_draw_range(const int first, const int last)
+{
+    const int                       plain_last = JO_MIN(last, __jo_scene.plain_count);
+    int                             i;
+
+    for (i = first; i < plain_last; ++i)
+        jo_scene_draw_item(&__jo_scene.items[__jo_scene.draws[i]], __jo_scene.depth_bias);
+    if (!__jo_scene.reflection || last <= __jo_scene.plain_count)
+        return;
+    jo_3d_floor_reflection_begin(__jo_scene.floor_y, __jo_scene.reflection_bias);
+    for (i = JO_MAX(first, __jo_scene.plain_count); i < last; ++i)
+        jo_scene_draw_item(&__jo_scene.items[__jo_scene.draws[i]], __jo_scene.reflection_bias);
+    jo_3d_floor_reflection_end();
+}
+
+#ifdef JO_COMPILE_WITH_DUAL_CPU_SUPPORT
+
+/** @brief Draw an instance (slave CPU, see jo_scene_draw_item()) */
+static __jo_force_inline void       jo_scene_slave_draw_item(const jo_scene_item * const item, const int bias)
+{
+    jo_3d_mesh                      *mesh;
+
+    mesh = item->mesh;
+    if ((__jo_scene.far_distance | __jo_scene.near_distance) != 0 && (mesh = jo_scene_mesh_at_distance(item)) == JO_NULL)
+        return;
+    if (!jo_3d_slave_is_bounding_box_seen(&item->center, &item->half_size))
+        return;
+    if (item->placed && !jo_3d_slave_push_matrix())
+        return;
+    if (item->depth_bias != 0)
+        jo_3d_slave_set_depth_bias(bias + item->depth_bias);
+    if (item->placed)
+    {
+        jo_3d_slave_translate_matrix_fixed(item->position.x, item->position.y, item->position.z);
+        jo_3d_slave_rotate_matrix(0, item->yaw, 0);
+    }
+    jo_3d_slave_mesh_draw(mesh);
+    if (item->placed)
+        jo_3d_slave_pop_matrix();
+    if (item->depth_bias != 0)
+        jo_3d_slave_set_depth_bias(bias);
+}
+
+/** @brief The first draws of the scene (runs on the slave CPU, with the camera of jo_3d_slave_begin()) */
+static void                         jo_scene_slave_draw(void)
+{
+    const int                       last = __jo_scene.slave_count;
+    const int                       plain_last = JO_MIN(last, __jo_scene.plain_count);
+    int                             i;
+
+    for (JO_ZERO(i); i < plain_last; ++i)
+        jo_scene_slave_draw_item(&__jo_scene.items[__jo_scene.draws[i]], __jo_scene.depth_bias);
+    if (!__jo_scene.reflection || last <= __jo_scene.plain_count)
+        return;
+    jo_3d_slave_floor_reflection_begin(__jo_scene.floor_y, __jo_scene.reflection_bias);
+    for (i = __jo_scene.plain_count; i < last; ++i)
+        jo_scene_slave_draw_item(&__jo_scene.items[__jo_scene.draws[i]], __jo_scene.reflection_bias);
+    jo_3d_slave_floor_reflection_end();
+}
+
+#endif
+
+/** @brief The automatic draw distance for this frame (see jo_3d_scene_set_auto_draw_distance()): the far distance shorter
+ *  after a frame of many polygons (more after a late frame), longer slowly after light frames; the near distance and the
+ *  start of the fade scaled with it */
+static void                         jo_scene_auto_distance(void)
+{
+    const unsigned int              polygons = jo_3d_get_last_frame_polygon_count();
+    const jo_fixed                  range = __jo_scene.set_far;
+    jo_fixed                        far;
+    jo_fixed                        scale;
+
+    far = __jo_scene.far_distance;
+    if (jo_core_get_late_frame_count() != __jo_scene.auto_late)
+    {
+        __jo_scene.auto_late = jo_core_get_late_frame_count();
+        far -= range / JO_3D_SCENE_AUTO_LATE_STEPS;
+        JO_ZERO(__jo_scene.auto_calm);
+    }
+    else if (polygons > __jo_scene.auto_high)
+    {
+        far -= range / JO_3D_SCENE_AUTO_DOWN_STEPS;
+        JO_ZERO(__jo_scene.auto_calm);
+    }
+    else if (polygons < __jo_scene.auto_low && ++__jo_scene.auto_calm > JO_3D_SCENE_AUTO_CALM_FRAMES)
+        far += range / JO_3D_SCENE_AUTO_UP_STEPS;
+    far = JO_MIN(JO_MAX(far, __jo_scene.auto_least), range);
+    scale = jo_fixed_div(far, range);
+    __jo_scene.far_distance = far;
+    __jo_scene.near_distance = jo_fixed_mult(__jo_scene.set_near, scale);
+    __jo_scene.fade_start = jo_fixed_mult(__jo_scene.set_fade, scale);
+}
+
+/** @brief The fade level of the instances between the start of the fade and the far distance (before the CPUs draw: the
+ *  cache of the slave CPU is purged before its job) */
+static void                         jo_scene_fade(void)
+{
+    const jo_fixed                  length = __jo_scene.far_distance - __jo_scene.fade_start;
+    const int                       levels = jo_3d_get_fade_levels();
+    jo_scene_item                   *item;
+    jo_fixed                        d;
+    int                             level;
+    int                             i;
+
+    for (JO_ZERO(i), item = __jo_scene.items; i < __jo_scene.item_count; ++i, ++item)
+    {
+        d = jo_scene_distance(item);
+        if (item->near_mesh != JO_NULL && d < __jo_scene.near_distance)
+            continue;
+        JO_ZERO(level);
+        // (in whole units: a piece far beyond the start of the fade, (d - start) x levels in 16.16 went past 32 bits, a
+        // negative level wrote the bits above the fade level in the color codes of its polygons: wrong colors)
+        if (d >= __jo_scene.far_distance)
+            level = levels;
+        else if (d > __jo_scene.fade_start)
+            level = JO_MIN(1 + jo_fixed2int(d - __jo_scene.fade_start) * levels / JO_MAX(jo_fixed2int(length), 1), levels);
+        if (level == item->fade)
+            continue;
+        item->fade = (unsigned char)level;
+        jo_3d_set_mesh_fade_level(item->mesh, level);
+    }
+}
+
+void                                jo_3d_scene_draw(const int time)
+{
+    const int                       count = __jo_scene.reflection ? __jo_scene.draw_count : __jo_scene.plain_count;
+    jo_vector_fixed                 light;
+
+    if (__jo_scene.auto_least > 0 && __jo_scene.set_far > 0)
+        jo_scene_auto_distance();
+    if ((__jo_scene.far_distance | __jo_scene.near_distance) != 0)
+        jo_3d_get_light_and_eye_in_object(&light, &__jo_scene.eye);
+    if (__jo_scene.fade_start > 0 && __jo_scene.far_distance > __jo_scene.fade_start)
+        jo_scene_fade();
+    __jo_scene.depth_bias = jo_3d_get_depth_bias();
+    // (the point lights are computed while the slave CPU draws)
+#ifdef JO_COMPILE_WITH_DUAL_CPU_SUPPORT
+    __jo_scene.slave_count = JO_MIN(__jo_scene.balance.share, count);
+    if (__jo_scene.lit)
+        jo_3d_point_lights_start_update();
+    jo_3d_slave_begin();
+    jo_core_exec_on_slave(jo_scene_slave_draw);
+#else
+    JO_ZERO(__jo_scene.slave_count);
+#endif
+    if (__jo_scene.lit)
+        jo_3d_point_lights_update();
+    jo_scene_draw_range(__jo_scene.slave_count, count);
+    if (jo_3d_lamps_count() == 0)
+        return;
+    jo_3d_lamps_draw(time);
+    if (!__jo_scene.reflection)
+        return;
+    jo_3d_floor_reflection_begin(__jo_scene.floor_y, __jo_scene.reflection_bias);
+    jo_3d_lamps_draw(time);
+    jo_3d_floor_reflection_end();
+}
+
+void                                jo_3d_scene_draw_glows(const jo_pos3D_fixed * const eye)
+{
+    const jo_scene_item             *item;
+    int                             i;
+
+    jo_3d_glows_draw(eye);
+    if (!__jo_scene.has_mask)
+        return;
+    jo_3d_transparency_begin();
+    for (JO_ZERO(i), item = __jo_scene.items; i < __jo_scene.item_count; ++i, ++item)
+    {
+        if (!item->mask)
+            continue;
+        if (!item->placed)
+        {
+            jo_3d_transparency_mask(item->mesh);
+            continue;
+        }
+        jo_3d_push_matrix();
+        jo_3d_translate_matrix_fixed(item->position.x, item->position.y, item->position.z);
+        jo_3d_rotate_matrix_y(item->yaw);
+        jo_3d_transparency_mask(item->mesh);
+        jo_3d_pop_matrix();
+    }
+    jo_3d_transparency_end();
+}
+
+void                                jo_3d_scene_draw_end(void)
+{
+#ifdef JO_COMPILE_WITH_DUAL_CPU_SUPPORT
+    jo_core_wait_for_slave();
+    jo_3d_slave_end();
+    jo_core_balance_share(&__jo_scene.balance, __jo_scene.draw_count);
+#endif
+}
+
+bool                                jo_3d_scene_push_out(jo_pos3D_fixed * const position, const int radius)
+{
+    const jo_scene_item             *item;
+    const jo_level_modl_record      *model;
+    const jo_level_mbox_record      *box;
+    jo_pos3D_fixed                  center;
+    jo_pos3D_fixed                  half_size;
+    unsigned int                    k;
+    int                             i;
+    bool                            pushed;
+
+    // (vertical boxes: at the height of the point)
+    center.y = position->y;
+    half_size.y = JO_FIXED_1;
+    JO_ZERO(pushed);
+    for (JO_ZERO(i), item = __jo_scene.items; i < __jo_scene.item_count; ++i, ++item)
+    {
+        model = &__jo_scene.models[item->model];
+        if (model->box_count == 0 && item->half_x > 0)
+        {
+            jo_scene_place_box(item, 0, 0, item->half_x + radius, item->half_z + radius, &center, &half_size);
+            pushed |= jo_3d_push_out_of_box(position, &center, &half_size);
+        }
+        for (JO_ZERO(k), box = &__jo_scene.boxes[model->first_box]; k < model->box_count && model->first_box + k < __jo_scene.box_count;
+             ++k, ++box)
+        {
+            jo_scene_place_box(item, box->x, box->z, box->half_x + radius, box->half_z + radius, &center, &half_size);
+            pushed |= jo_3d_push_out_of_box(position, &center, &half_size);
+        }
+    }
+    return (pushed);
+}
+
+jo_3d_mesh                          *jo_3d_scene_get_mesh(const int instance)
+{
+    return (instance < 0 || instance >= __jo_scene.item_count ? JO_NULL : __jo_scene.items[instance].mesh);
+}
+
+void                                jo_3d_scene_set_draw_distance(const int near_distance, const int far_distance)
+{
+    __jo_scene.near_distance = __jo_scene.set_near = jo_int2fixed(near_distance);
+    __jo_scene.far_distance = __jo_scene.set_far = jo_int2fixed(far_distance);
+}
+
+void                                jo_3d_scene_set_fade(const int start)
+{
+    __jo_scene.fade_start = __jo_scene.set_fade = jo_int2fixed(start);
+}
+
+void                                jo_3d_scene_set_auto_draw_distance(const int least, const unsigned int polygons_high,
+                                                                       const unsigned int polygons_low)
+{
+    __jo_scene.auto_least = jo_int2fixed(least);
+    __jo_scene.auto_high = polygons_high;
+    __jo_scene.auto_low = polygons_low;
+    __jo_scene.auto_late = jo_core_get_late_frame_count();
+    JO_ZERO(__jo_scene.auto_calm);
+}
+
+int                                 jo_3d_scene_get_draw_distance(void)
+{
+    return (jo_fixed2int(__jo_scene.far_distance));
+}
+
+int                                 jo_3d_scene_get_fade(void)
+{
+    return (jo_fixed2int(__jo_scene.fade_start));
+}
+
+void                                jo_3d_scene_clear(void)
+{
+    if (__jo_scene.items != JO_NULL)
+        jo_free(__jo_scene.items);
+    if (__jo_scene.draws != JO_NULL)
+        jo_free(__jo_scene.draws);
+    if (__jo_scene.occluders != JO_NULL)
+    {
+        jo_3d_point_lights_set_occlusion(JO_NULL);
+        jo_free(__jo_scene.occluders);
+    }
+    jo_memset(&__jo_scene, 0, sizeof(__jo_scene));
+}
+
+#endif /* !JO_COMPILE_WITH_3D_SUPPORT */
 
 #endif /* !JO_COMPILE_WITH_FS_SUPPORT */
 

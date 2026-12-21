@@ -47,7 +47,12 @@
  *  - Option: jo_3d_point_lights_enable(false) gives the meshes their colors back (no point light)
  *  - A light that moves at each frame (the headlights of a car, a torch): jo_3d_point_light_set_shadows(false) and
  *    jo_3d_point_light_set_sampled(false), then jo_3d_point_light_set_position() and jo_3d_point_light_set_spot() each frame:
- *    only the polygons in its reach are computed (about 1 ms for a circuit of 500 polygons)
+ *    only the polygons in its reach are computed (about 1 ms for a circuit of 500 polygons). Without a cone:
+ *    jo_3d_point_light_set_dynamic()
+ *  - A light that moves is the most expensive light of a frame (all the polygons in its reach, each time it moves): one
+ *    or two at most, with a small radius. The lamps of a level that don't move are better baked in its models, the ones
+ *    that flicker or pulse in color lookup tables (jo/lamp.h), a flash is jo_effect_flash(): see
+ *    Documentation/lighting.md
  */
 
 #ifndef __JO_LIGHT_H__
@@ -79,11 +84,32 @@ extern "C" {
 int                                 jo_3d_point_light_add(const jo_pos3D_fixed * const position, const unsigned char r, const unsigned char g,
                                                           const unsigned char b, const int radius, const int strength);
 
+/** @brief A dynamic light: a light that moves or changes at each frame (a torch carried, a fireball, the lamps of a
+ *  vehicle). Its light is computed again at each update on the corners in its reach only, nothing is kept: moving it costs
+ *  no more than leaving it where it is, far less than a light computed once (the default: for the lamps that don't move,
+ *  free until they change)
+ *  @param id Light
+ *  @param dynamic true: strength x (1 - distance^2 / reach^2)^2, reach: 2 x its radius (4095 units at most); no shadow, no
+ *  cone (jo_3d_point_light_set_spot()), no grazing, no light in detail: the corners of the polygons only (rooms built as a
+ *  grid of small quads). The faces turned away from it are not lit. When no dynamic light changes, nothing is computed
+ */
+void                                jo_3d_point_light_set_dynamic(const int id, const bool dynamic);
+
 /** @brief Intensity of a light (a flicker, a pulse: cheap)
  *  @param id Id of the light
  *  @param intensity 0 (off) to 256 (its strength)
  */
 void                                jo_3d_point_light_set_intensity(const int id, const int intensity);
+
+/** @brief The intensity of a flame at a time (a torch, a candle, a fire): 2 waves and a little noise, for
+ *  jo_3d_point_light_set_intensity() and for jo_3d_glow_set_intensity()
+ *  @param time Time (frames or ticks: it flickers at the speed of this clock)
+ *  @param seed A number of the lamp (2 lamps with 2 seeds don't flicker together)
+ *  @param intensity Intensity of the flame at its brightest (256: its strength)
+ *  @param depth How far it falls (0: steady, intensity: down to off)
+ *  @return Intensity, from intensity - depth to intensity
+ */
+int                                 jo_3d_light_flicker(const int time, const int seed, const int intensity, const int depth);
 
 /** @brief Color of a light (cheap)
  *  @param id Id of the light
@@ -98,6 +124,14 @@ void                                jo_3d_point_light_set_color(const int id, co
  *  @param position Position (world, Q16.16)
  */
 void                                jo_3d_point_light_set_position(const int id, const jo_pos3D_fixed * const position);
+
+/** @brief Give a halo to a light (a lamp: its light and its glow, see jo/glow.h): the glow follows the light when it moves,
+ *  when its intensity changes and when its color changes
+ *  @param id Id of the light
+ *  @param glow_id Id of the glow (jo_3d_glow_add()), -1: none
+ *  @param intensity Intensity of the glow when the light is at its full intensity (0 to 256)
+ */
+void                                jo_3d_point_light_set_glow(const int id, const int glow_id, const int intensity);
 
 /** @brief A spot light (a torch, a lamp with a shade): the light goes in a cone; or all around (a bulb, the default)
  *  @param id Id of the light
@@ -170,6 +204,17 @@ void                                jo_3d_point_lights_enable(const bool enabled
  */
 bool                                jo_3d_point_lights_add_mesh(jo_3d_mesh * const mesh);
 
+/** @brief The light in detail on the polygons of a mesh (on by default): the light of a lamp computed in a grid of 4 x 4 parts
+ *  of the polygons where it changes too much to be drawn from their corners (a lamp near the middle of a big wall: dark
+ *  corners), these polygons drawn in parts with the light of the grid at their corners when they are big on the screen
+ *  @param mesh Mesh (added by jo_3d_point_lights_add_mesh())
+ *  @param detail false: the light at the corners of its polygons only (less CPU time: a mesh of small polygons, a light
+ *  far from its polygons). The choice for rooms built as a grid of small quads (1 to 2 m): the texture of a polygon drawn
+ *  in parts is up to half a texel away from where it is on the whole polygon, it moves when a lamp comes on the polygon
+ *  @remarks The lights are computed again (costly, like jo_3d_point_light_set_position())
+ */
+void                                jo_3d_point_lights_set_mesh_detail(const jo_3d_mesh * const mesh, const bool detail);
+
 /** @brief A mesh is seen or not in this frame (for instance the cells drawn, see jo_cells_prepare()): the light changes of
  *  the meshes not seen are applied when they are seen again (a light that pulses costs nothing in the rooms not seen)
  *  @param mesh Mesh (added by jo_3d_point_lights_add_mesh())
@@ -185,8 +230,41 @@ void                                jo_3d_point_lights_set_occlusion(bool (*hit)
                                                                                  const jo_fixed max_t));
 
 /** @brief Write the gouraud tables changed by the lights (computes the light of the lights added or moved first): once
- *  per frame, before the meshes are drawn */
+ *  per frame, before the meshes are drawn. Its work is bounded (see jo_3d_point_lights_set_update_work()): with many
+ *  lights that move or flicker in the same frame, each one changes every 2 or 3 frames and the frame rate holds */
 void                                jo_3d_point_lights_update(void);
+
+/** @brief The update of this frame will run while the CPUs draw (optional): call it before the slave CPU starts to draw
+ *  (jo_core_exec_on_slave()), then jo_3d_point_lights_update() right after the slave CPU has started, before the master
+ *  CPU draws its own objects. The time of the update is then shared with the drawing of the slave CPU instead of being
+ *  added to the frame: give more objects to the slave CPU (the master CPU computes the lights meanwhile)
+ *  @remarks The polygons lit in detail (see jo_3d_point_lights_set_mesh_detail()) drawn before the end of the update keep
+ *  their light of the last frame. jo_3d_point_lights_update() must be called in the same frame, before it ends. The
+ *  colors of this update are written in the tables by the slave CPU, after its drawings (its time left in the frame)
+ */
+void                                jo_3d_point_lights_start_update(void);
+
+/** @brief Compute the light of the lights that moved while the frame is drawn (optional): call it at each frame after
+ *  jo_3d_point_lights_update(), when the slave CPU has started to draw (jo_core_exec_on_slave()), before the master CPU
+ *  draws its own objects. The next jo_3d_point_lights_update() puts these lights on the polygons: a light that moves is
+ *  seen one frame later, its computation (the most of its cost) takes no time of the frame as long as the slave CPU draws
+ *  longer than the master CPU. Nothing read by the CPUs that draw changes meanwhile
+ *  @remarks Once called, jo_3d_point_lights_update() leaves the lights that moved to it (a light added, a mesh added or seen
+ *  again are still computed by the update, at once). Its work is bounded like the one of the update (see
+ *  jo_3d_point_lights_set_update_work()). On the master CPU only
+ */
+void                                jo_3d_point_lights_prepare(void);
+
+/** @brief The work of jo_3d_point_lights_update() in a frame by default (see jo_3d_point_lights_set_update_work()) */
+# define JO_POINT_LIGHT_UPDATE_WORK         (300)
+
+/** @brief The work of jo_3d_point_lights_update() in a frame: the polygons whose light changes its intensity (a polygon
+ *  whose light is computed again, a light that moves, counts for 5). Over it, the other lights that changed keep their
+ *  light and come first at the next frame. More: the lights follow closer, the frame is longer (about 20 microseconds
+ *  per polygon). A light added, a mesh added or seen again are always computed at once
+ *  @param polygons Polygons (JO_POINT_LIGHT_UPDATE_WORK by default)
+ */
+void                                jo_3d_point_lights_set_update_work(const int polygons);
 
 /** @brief The light of the lights at a point (for an object that moves: a character, a weapon, see jo_3d_set_tint())
  *  @param position Point (world)
