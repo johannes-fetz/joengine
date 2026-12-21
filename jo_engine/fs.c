@@ -215,7 +215,7 @@
 # define JO_FS_ENTRY_FAD(E)                 ((E)->fad & ~JO_FS_DIRECTORY_FAD_FLAG)
 
 /** @brief Maximum length of a filename */
-# define JO_FS_FILENAME_LENGTH              (12)
+# define JO_FS_FILENAME_LENGTH              (JO_FS_MAX_FILENAME_LENGTH)
 
 typedef struct
 {
@@ -1103,6 +1103,38 @@ int                             __jo_fs_get_file_id(const char * const filename)
 bool                            jo_fs_file_exists(const char *const filename)
 {
     return (__jo_fs_get_file_id(filename) >= 0);
+}
+
+int                             jo_fs_get_dir_entry_count(void)
+{
+    // (the CD not read by jo_fs_init(): tried again, as for a file)
+    if (!__jo_fs_ready)
+        jo_fs_try_init();
+    return (__jo_fs_dir_count);
+}
+
+bool                            jo_fs_get_dir_entry(const int index, jo_fs_dir_entry_info * const info)
+{
+    const jo_fs_dir_entry       *entry;
+    register int                i;
+
+#ifdef JO_DEBUG
+    if (info == JO_NULL)
+    {
+        jo_core_error("info is null");
+        return (false);
+    }
+#endif
+    if (index < 0 || index >= jo_fs_get_dir_entry_count())
+        return (false);
+    entry = &__jo_fs_dir[index];
+    // (a name of JO_FS_FILENAME_LENGTH characters is not terminated in the table)
+    for (JO_ZERO(i); i < JO_FS_FILENAME_LENGTH && entry->name[i] != '\0'; ++i)
+        info->name[i] = entry->name[i];
+    info->name[i] = '\0';
+    info->size = entry->size;
+    info->is_directory = (entry->fad & JO_FS_DIRECTORY_FAD_FLAG) != 0;
+    return (true);
 }
 
 #ifdef JO_FS_TRACE
