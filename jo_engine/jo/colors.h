@@ -143,6 +143,22 @@ typedef struct
     jo_color                        color;
 }                                   jo_color_stop;
 
+/** @brief Turn the colors of a table by one place toward its start (color cycling: a ramp of a color lookup table that
+ *  moves, jo_sprite_get_lut()): the first color goes to the end
+ *  @param colors The colors (in the VRAM or in a palette: the next draws take them)
+ *  @param count Number of colors
+ */
+static  __jo_force_inline void      jo_color_cycle(jo_color * const colors, const int count)
+{
+    jo_color                        first;
+    int                             i;
+
+    first = colors[0];
+    for (i = 0; i < count - 1; ++i)
+        colors[i] = colors[i + 1];
+    colors[count - 1] = first;
+}
+
 /** @brief Fill a table with a gradient: the colors between the stops interpolated (jo_color_mix())
  *  @param stops The colors, by growing line
  *  @param count Stops (at least 1)
@@ -152,6 +168,24 @@ typedef struct
  *  a palette
  */
 void                                jo_color_gradient(const jo_color_stop * const stops, const int count, jo_color * const colors, const int length);
+
+/** @brief The hues of a turn of the color wheel (see jo_color_hue_rgb()): 256 steps from a color of the wheel to the next */
+# define JO_COLOR_HUE_TURN              (1536)
+
+/** @brief The color of a hue, saturated and at its full brightness (a light that changes color, a rainbow)
+ *  @param hue Hue: 0 red, 256 yellow, 512 green, 768 cyan, 1024 blue, 1280 magenta, JO_COLOR_HUE_TURN red again (any
+ *  value, it wraps)
+ *  @param r Red (0 to 255)
+ *  @param g Green
+ *  @param b Blue
+ */
+void                                jo_color_hue_rgb(const int hue, unsigned char * const r, unsigned char * const g, unsigned char * const b);
+
+/** @brief The color of a hue (see jo_color_hue_rgb())
+ *  @param hue Hue (0 to JO_COLOR_HUE_TURN, it wraps)
+ *  @return jo_color
+ */
+jo_color                            jo_color_hue(const int hue);
 
 
 /** @brief Set color filter A for scroll screen

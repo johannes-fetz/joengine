@@ -62,8 +62,35 @@ void    __jo_core_errorf(const char *function, const char *format, ...) __attrib
 
 #endif
 
-/** @brief Jo Engine Version */
-# define JO_ENGINE_VERSION  (2025.1)
+/** @brief Jo Engine version: the year, then the revision of the engine in this year. Plain numbers (no parentheses):
+ *  JO_ENGINE_VERSION_STRING is made of them */
+# define JO_ENGINE_VERSION_YEAR         2026
+# define JO_ENGINE_VERSION_REVISION     13
+/** @brief Jo Engine version as one number, for the tests of a game that builds with several versions:
+ *  year x 1000 + revision (2026013)
+ *  @code
+ *  #if JO_ENGINE_VERSION_NUMBER >= 2026013
+ *      jo_3d_scene_draw(time);
+ *  #endif
+ *  @endcode
+ */
+# define JO_ENGINE_VERSION_NUMBER       (JO_ENGINE_VERSION_YEAR * 1000 + JO_ENGINE_VERSION_REVISION)
+# define __JO_ENGINE_VERSION_TEXT(X)    #X
+# define __JO_ENGINE_VERSION_PART(X)    __JO_ENGINE_VERSION_TEXT(X)
+/** @brief Jo Engine version as a text: "2026.13" */
+# define JO_ENGINE_VERSION_STRING       __JO_ENGINE_VERSION_PART(JO_ENGINE_VERSION_YEAR) "." __JO_ENGINE_VERSION_PART(JO_ENGINE_VERSION_REVISION)
+/** @brief The mark of the version in the program of a game ("Jo Engine 2026.13"): search game.bin, game.iso or cd/0.bin
+ *  for "Jo Engine " to know the version a game was built with */
+# define JO_ENGINE_VERSION_MARK         "Jo Engine " JO_ENGINE_VERSION_STRING
+/** @brief Jo Engine version as year.revision (kept for the games that read it; a floating point number: not for #if and
+ *  not in the code of a game, see JO_ENGINE_VERSION_NUMBER and JO_ENGINE_VERSION_STRING) */
+# define JO_ENGINE_VERSION  (2026.13)
+
+/** @brief The version of the engine a game was built with (an about screen, a bug report, a save)
+ *  @return JO_ENGINE_VERSION_STRING: "2026.13"
+ *  @remarks The same text is in the program after "Jo Engine " (see JO_ENGINE_VERSION_MARK) and on the error screens
+ */
+const char      *jo_core_get_engine_version(void);
 
 /*
 ** TYPEDEFS
@@ -210,6 +237,26 @@ int     jo_core_slave_idle_time(void);
  *  one: jo_core_slave_idle_time() also counts the time the slave CPU waited before the job (the master CPU prepared it)
  */
 int     jo_core_master_wait_time(void);
+
+/** @brief A share of the work of a frame given to the slave CPU (the first objects of a list drawn by it, the others by the
+ *  master CPU), moved frame after frame from the balance of the CPUs (see jo_core_balance_share()) */
+typedef struct
+{
+    /** @brief What the slave CPU takes (items) */
+    int     share;
+    /** @brief Frames since its last move (Internal usage) */
+    int     calm;
+}           jo_core_balance;
+
+/** @brief Move the share of the slave CPU from the balance of the CPUs in the frame that ends (jo_core_master_wait_time(),
+ *  jo_core_slave_idle_time()): one item less when the master CPU waited for it, one more when it waited for its work, then
+ *  nothing for a few frames (the measures follow)
+ *  @param balance The share (zeroed before the first call: the slave CPU starts with nothing, or its share set by the game)
+ *  @param max The most items the slave CPU can take
+ *  @return The share of the next frame (0 to max)
+ *  @remarks Call it once per frame, after jo_core_wait_for_slave()
+ */
+int     jo_core_balance_share(jo_core_balance * const balance, const int max);
 
 /** @brief Function of a job of the slave CPU (Internal usage) */
 typedef void	(*jo_slave_job_function)(void *argument);
@@ -453,6 +500,13 @@ static  __jo_force_inline unsigned int  jo_core_get_vblank_count(void)
 {
     return (__jo_core_vblank_count);
 }
+
+/** @brief The steps of a simulation at the rate of the VBLANKs, whatever the frame rate (a race at 60 steps per second in
+ *  NTSC): the VBLANKs since the last call
+ *  @param most Steps at most (a frame much too late: the game slows down rather than taking many steps at once)
+ *  @return The steps to take now (1 at least)
+ */
+int                                 jo_core_get_steps(const int most);
 
 /** @brief Frames per second shown (Internal usage, see jo_core_get_fps()) */
 extern int                          __jo_core_fps;

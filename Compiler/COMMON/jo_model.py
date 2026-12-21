@@ -35,6 +35,19 @@ Options:
                         polygon) against a z-buffer (a polygon drawn over a nearer one: a wall over the edge of a roof),
                         and the holes (the back of a face seen: the edge of a roof without thickness, a face turned the
                         wrong way). Fails (exit code 1) over 0.2 % of the model in a view. Needs numpy
+    --keep-hidden       keep the faces never seen (by default: a face turned toward the inside of a volume, its back
+                        outside, is turned back with a warning; the faces never seen from outside of the model, inside it
+                        or against another face, are removed if the model has no groups, no skeleton and no vertex
+                        animation; see hidden_faces(); needs numpy)
+    --ground Y          the height of the ground under the model (OBJ units and axes, before --scale): the camera stays
+                        over it, a face seen only from under it is never seen (the walls of a building without floor)
+    --check-hidden FILE.JOM  the faces never seen and the faces turned toward the inside of a volume (--ground Y before
+                        it: the ground in the units of the JOM file, Y down). Fails (exit code 1) if there is one
+    --grid              the faces whose texture repeats (OBJ vt from 0 to 4: 4 times) are cut in a grid of cells, one per
+                        repeat, each with the whole texture (the VDP1 maps the whole texture on a quad, without
+                        perspective: small cells, no fan, no work of the engine at run time; the same textures). Up to
+                        GRID_MOST cells a side; the points of the grid are merged with the faces next to it (no crack).
+                        Not with --skeleton or --morph
     --check-twist FILE.JOM  the quads twisted more than MAX_TWIST (0.15, see quad_twist(): holes, the VDP1 draws a
                         twisted quad as a bow tie). Fails (exit code 1) if there is one. The converter cuts them in 2
                         triangles (with a warning)
@@ -69,7 +82,9 @@ Material options (MTL, after newmtl, besides Kd, Ns, d and map_Kd):
     jo_subdivision 1        the polygons near the camera are drawn in parts (jo_3d_set_texture_subdivision())
     jo_high_speed_shrink 1  the VDP1 reads every other texel of the texture drawn smaller than it is: faster far away,
                             a little less sharp (all the textures: jo_3d_set_high_speed_shrink())
-    jo_subdivision 2        only the polygons that cross the near plane (jo_3d_set_texture_subdivision_near_only())
+    jo_subdivision 2        only the polygons that cross the near plane (jo_3d_set_texture_subdivision_near_only()):
+                            for a model cut in quads shorter than the camera is near. On longer quads the texture is
+                            drawn without perspective next to the camera (the lines of a window, of bricks bend): 1
     jo_subdivision 3        with the finer tiles too (jo_3d_set_texture_subdivision_fine()): a ground next to the camera
     jo_subdivision_error N  distortion in pixels over which the polygons are drawn in parts (1 to 255, default 8, see
                             jo_3d_set_texture_subdivision_error()): 4 for a pattern with straight lines (a tiled floor)
@@ -328,6 +343,43 @@ def cross(a, b):
 
 def length(a):
     return math.sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2])
+
+
+# The most cells on a side of a face cut by --grid (see grid_cells())
+GRID_MOST = 16
+
+
+def grid_cells(corners, normals, uv, points, colors, point_groups):
+    """A quad (its corners in the order of the texture, see to_quads()) whose texture repeats (its OBJ vt): a grid of
+    cells, one per repeat (rounded, GRID_MOST at most a side), each with the whole texture. The points inside it are
+    added (bilinear, their color and group from the corners). Returns the quads [(corners, normals)]"""
+    k = len(uv)
+    nu = max(1, min(GRID_MOST, int(round(math.hypot(uv[1 % k][0] - uv[0][0], uv[1 % k][1] - uv[0][1])))))
+    nv = max(1, min(GRID_MOST, int(round(math.hypot(uv[3 % k][0] - uv[0][0], uv[3 % k][1] - uv[0][1])))))
+    if nu == 1 and nv == 1:
+        return [(corners, normals)]
+    grid = {}
+    for j in range(nv + 1):
+        for i in range(nu + 1):
+            a, b = i / nu, j / nv
+            weights = ((1 - a) * (1 - b), a * (1 - b), a * b, (1 - a) * b)
+            corner = {(0, 0): 0, (nu, 0): 1, (nu, nv): 2, (0, nv): 3}.get((i, j))
+            if corner is not None:
+                grid[i, j] = corners[corner]
+                continue
+            points.append(tuple(sum(w * points[c][d] for w, c in zip(weights, corners)) for d in range(3)))
+            colors.append(None if any(colors[c] is None for c in corners) else
+                          tuple(sum(w * colors[c][d] for w, c in zip(weights, corners)) for d in range(3)))
+            point_groups.append(point_groups[corners[0]])
+            grid[i, j] = len(points) - 1
+    out = []
+    for j in range(nv):
+        for i in range(nu):
+            # (the normal of the corner of the face nearest to the cell)
+            near = None if normals is None else normals[(0 if 2 * i < nu else 1) if 2 * j < nv else (3 if 2 * i < nu else 2)]
+            out.append(([grid[i, j], grid[i + 1, j], grid[i + 1, j + 1], grid[i, j + 1]],
+                        None if normals is None else [near] * 4))
+    return out
 
 
 def to_quads(corners, normals, points, keep_triangles, uv=None):
@@ -840,8 +892,63 @@ def weld_points(points, colors, quads, point_groups, frames=()):
     return out_points, out_colors, [([remap[i] for i in c], n, m, g) for c, n, m, g in quads], out_groups, out_frames
 
 
+def texture_has_holes(source):
+    """A texture with transparent texels (the faces behind a face of this texture can be seen through it)"""
+    if not os.path.exists(source):
+        return False
+    if source.upper().endswith('.BIN'):
+        data = open(source, 'rb').read()
+        w, h = struct.unpack('<HH', data[:4])
+        return 0 in struct.unpack('<%dH' % (w * h), data[4:4 + w * h * 2])
+    try:
+        from PIL import Image
+    except ImportError:
+        return True
+    img = Image.open(source)
+    return img.mode in ('RGBA', 'LA', 'P') and img.convert('RGBA').getchannel('A').getextrema()[0] < 128
+
+
+def fix_hidden(quads, points, materials, ground, remove, warnings):
+    """The faces never seen (hidden_faces()): a face turned toward the inside of a volume is turned back (its corners
+    swapped by pairs: its back was outside, a hole); the other ones are removed if remove (a model that doesn't move: in
+    an animation a face can come out). quads: (corners, normals, material, group). Needs numpy (else nothing done)"""
+    try:
+        import numpy  # noqa: F401
+    except ImportError:
+        warnings.append('numpy not found: the faces never seen are not checked (pip install numpy)')
+        return quads
+    holes = {}
+    opaque = []
+    both = []
+    for c, n, m, g in quads:
+        mat = materials.get(m)
+        flags = mat.flags if mat is not None else 0
+        if mat is not None and mat.texture and m not in holes:
+            holes[m] = texture_has_holes(mat.texture)
+        opaque.append(not flags & (MAT_HALF_TRANSPARENT | MAT_SCREEN_DOORS) and not holes.get(m, False))
+        both.append(bool(flags & MAT_DUAL_PLANE))
+    normals = [face_normal([points[i] for i in c[::-1]]) for c, n, m, g in quads]
+    inward, hidden = hidden_faces(points, [c for c, n, m, g in quads], normals, opaque, both, ground)
+    out = list(quads)
+    for i in inward:
+        c, n, m, g = out[i]
+        out[i] = ([c[1], c[0], c[3], c[2]], None if n is None else [n[1], n[0], n[3], n[2]], m, g)
+    if inward:
+        warnings.append('%d faces turned toward the inside of a volume (their back outside: a hole), turned back: %s' %
+                        (len(inward), ', '.join(sorted({str(quads[i][2]) for i in inward}))))
+    gone = set(hidden) - set(inward)
+    if gone and remove:
+        warnings.append('%d faces never seen removed (inside the model, against another face: --keep-hidden keeps them)' %
+                        len(gone))
+        out = [q for k, q in enumerate(out) if k not in gone]
+    elif gone:
+        warnings.append('%d faces never seen in the pose of the model (kept: the model moves)' % len(gone))
+    return out
+
+
 def convert(obj_path, out_path=None, scale=1.0, saturn_axes=False, keep_triangles=False, remove_unused=False,
-            texture_dir=None, quiet=False, embed_textures=False, skeleton=None, weld=True, morph=None, sort=True):
+            texture_dir=None, quiet=False, embed_textures=False, skeleton=None, weld=True, morph=None, sort=True,
+            keep_hidden=False, ground=None, grid=False):
     """Convert an OBJ file to a JOM file. Returns a dictionary of statistics (and 'warnings')"""
     warnings = []
     if out_path is None:
@@ -864,12 +971,30 @@ def convert(obj_path, out_path=None, scale=1.0, saturn_axes=False, keep_triangle
     # Quads
     quads = []
     triangles = 0
+    if grid and (skeleton or morph):
+        warnings.append('--grid ignored: the model has a skeleton or vertex animations')
+        grid = False
+    cells = 0
     for corners, corner_normals, material, group, uv in faces:
         if len(corners) == 3:
             triangles += 1
         for c, n in to_quads(corners, corner_normals, points, keep_triangles, uv):
+            if grid and uv is not None and len(corners) == 4:
+                # (the vt of the corners in the order of the quad)
+                turned = [uv[corners.index(i)] for i in c]
+                parts = grid_cells(c, n, turned, points, colors, point_groups)
+                cells += len(parts) - 1
+                for pc, pn in parts:
+                    quads.append((pc, pn, material, group))
+                continue
             quads.append((c, n, material, group))
+    if cells and not quiet:
+        print('--grid: %d more quads (the faces whose texture repeats, a cell per repeat)' % cells)
     quads = split_twisted(quads, points, warnings)
+    if not keep_hidden:
+        animated = bool(skeleton or morph or any(q[3] is not None for q in quads))
+        quads = fix_hidden(quads, points, materials, None if ground is None else ground * scale * s_yz, not animated,
+                           warnings)
     if len(quads) > 65535 or len(points) > 65535:
         raise ModelError('too many points or polygons (65535 at most)')
     if remove_unused:
@@ -1259,6 +1384,181 @@ def check_twist(path, limit=MAX_TWIST, quiet=False):
     return not bad
 
 
+# The polygons never seen (hidden_faces()): rays from points of a face into the space in front of it. A ray is stopped
+# by an opaque polygon of the model (any side) or by the ground (it goes down, see the ground of hidden_faces()). A
+# face all of whose rays are stopped is never seen from outside of the model: a face turned toward the inside of a
+# volume (a wall of a building given in the wrong order), a face inside another part, a face against a wall
+HIDDEN_RING_ANGLES = (30.0, 55.0, 80.0)  # Rings of rays around the normal (degrees from it), the normal itself first
+HIDDEN_RING_RAYS = 8                     # Rays per ring
+HIDDEN_ORIGIN_STEPS = 4                  # The origins of the rays: a grid on the face, near its edges and its corners too
+HIDDEN_EDGE_INSET = 0.02                 # The origins inside the face by this part of it (not in the seam with a neighbor)
+HIDDEN_JITTER = 0.0137                   # A small turn of the rays (radians): never along the edges of an axis aligned model
+HIDDEN_EPSILON = 1e-5                    # The origins off the face, the hits ignored nearer than this (x the model size)
+HIDDEN_RAY_BLOCK = 256                   # Rays tested together (memory: rays x triangles)
+
+
+def _face_frames(np, pts, quads, normals):
+    """For each face: its center, its unit normal and 2 unit vectors in its plane"""
+    corners = pts[quads]
+    center = corners.mean(axis=1)
+    n = np.asarray(normals, np.float64)
+    n = n / np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-30)
+    helper = np.where(np.abs(n[:, :1]) < 0.9, np.array([[1.0, 0.0, 0.0]]), np.array([[0.0, 1.0, 0.0]]))
+    u = np.cross(n, helper)
+    u /= np.maximum(np.linalg.norm(u, axis=1, keepdims=True), 1e-30)
+    v = np.cross(n, u)
+    return corners, center, n, u, v
+
+
+def _ray_hits(np, origins, dirs, a, e1, e2, eps):
+    """Moller-Trumbore, every ray against every triangle: a boolean (rays x triangles), the triangles hit in front of
+    the origin (farther than eps)"""
+    out = np.zeros((len(origins), len(a)), bool)
+    for k in range(0, len(origins), HIDDEN_RAY_BLOCK):
+        o = origins[k:k + HIDDEN_RAY_BLOCK, None, :]
+        d = dirs[k:k + HIDDEN_RAY_BLOCK, None, :]
+        pv = np.cross(d, e2[None])
+        det = (e1[None] * pv).sum(-1)
+        ok = np.abs(det) > 1e-18
+        inv = np.where(ok, 1.0 / np.where(ok, det, 1.0), 0.0)
+        tv = o - a[None]
+        uu = (tv * pv).sum(-1) * inv
+        qv = np.cross(tv, e1[None])
+        vv = (d * qv).sum(-1) * inv
+        t = (e2[None] * qv).sum(-1) * inv
+        out[k:k + HIDDEN_RAY_BLOCK] = ok & (uu >= 0) & (vv >= 0) & (uu + vv <= 1) & (t > eps)
+    return out
+
+
+def hidden_faces(points, quads, normals, opaque=None, both_sides=None, ground=None):
+    """The faces of a model never seen from outside of it (see HIDDEN_RING_ANGLES), in the frame of the Saturn (Y down)
+    points: [(x, y, z)]; quads: [(a, b, c, d)] (a triangle repeats its last point); normals: the front of each face
+    opaque: for each face, true if it stops the rays (not half transparent, no screen doors, no transparent texels);
+    default: all. both_sides: the faces drawn on both sides (jo_dual): hidden if both sides are. ground: the Y of the
+    ground (the camera stays over it: a ray that goes down is stopped), None: no ground
+    Returns (inward, hidden): inward, the hidden faces whose back is seen (a face given in the wrong order: turned
+    toward the inside of a volume, its back outside, a hole); hidden, all the faces never seen (inward ones included).
+    Needs numpy"""
+    import numpy as np
+    pts = np.asarray(points, np.float64)
+    q = np.asarray(quads, np.int64).reshape(-1, 4)
+    if len(q) == 0:
+        return [], []
+    opaque = np.ones(len(q), bool) if opaque is None else np.asarray(opaque, bool)
+    both_sides = np.zeros(len(q), bool) if both_sides is None else np.asarray(both_sides, bool)
+    size = max(1e-9, float(np.ptp(pts, axis=0).max()))
+    eps = size * HIDDEN_EPSILON
+    tris = []
+    tri_faces = []
+    for i in np.nonzero(opaque)[0]:
+        a, b, c, d = q[i]
+        tris.append((a, b, c))
+        tri_faces.append(i)
+        if d != c and d != a:
+            tris.append((a, c, d))
+            tri_faces.append(i)
+    tris = np.asarray(tris, np.int64).reshape(-1, 3)
+    tri_faces = np.asarray(tri_faces, np.int64)
+    ta = pts[tris[:, 0]]
+    te1 = pts[tris[:, 1]] - ta
+    te2 = pts[tris[:, 2]] - ta
+    corners, center, n, u, v = _face_frames(np, pts, q, normals)
+
+    def directions(normal, a, b, sign):
+        out = [normal * sign]
+        for r, ring in enumerate(HIDDEN_RING_ANGLES):
+            th = math.radians(ring)
+            for k in range(HIDDEN_RING_RAYS):
+                ph = 2.0 * math.pi * (k + 0.5 * r) / HIDDEN_RING_RAYS + HIDDEN_JITTER
+                out.append(sign * normal * math.cos(th) + math.sin(th) * (a * math.cos(ph) + b * math.sin(ph)))
+        tilt = np.array([math.sin(HIDDEN_JITTER), math.sin(HIDDEN_JITTER * 2.3), math.sin(HIDDEN_JITTER * 3.1)])
+        return [x + tilt * HIDDEN_JITTER for x in out]
+
+    lo = pts.min(axis=0) - eps
+    hi = pts.max(axis=0) + eps
+
+    def stopped(origins, dirs, faces):
+        # (a face doesn't stop its own rays: a quad not flat (the ground on a hill) has its middle under one of its
+        # triangles)
+        hit = (_ray_hits(np, origins, dirs, ta, te1, te2, eps) & (tri_faces[None, :] != faces[:, None])).any(axis=1)
+        if ground is not None:
+            # (the camera is anywhere over the ground: a ray that reaches the ground before it leaves the box of the
+            # model, under the model, is stopped there)
+            with np.errstate(divide='ignore', invalid='ignore'):
+                t1 = (lo[None] - origins) / dirs
+                t2 = (hi[None] - origins) / dirs
+            leave = np.nanmin(np.where(np.isfinite(np.maximum(t1, t2)), np.maximum(t1, t2), np.inf), axis=1)
+            down = dirs[:, 1] > 0
+            reach = np.where(down, (ground - origins[:, 1]) / np.where(down, dirs[:, 1], 1.0), np.inf)
+            hit |= (origins[:, 1] > ground) | (reach < leave)
+        return hit
+
+    def side_hidden(faces, sign):
+        """The faces among these whose side (sign: 1 the front, -1 the back) is closed: every ray stopped"""
+        if not faces:
+            return []
+        alive = list(faces)
+        grid = [(a / HIDDEN_ORIGIN_STEPS, b / HIDDEN_ORIGIN_STEPS) for a in range(HIDDEN_ORIGIN_STEPS + 1)
+                for b in range(HIDDEN_ORIGIN_STEPS + 1)]
+        grid.sort(key=lambda g: (g != (0.5, 0.5), -abs(g[0] - 0.5) - abs(g[1] - 0.5)))
+        origins_of = {}
+        for f in faces:
+            c = corners[f]
+            origins_of[f] = [center[f] + ((c[0] * (1 - a) + c[1] * a) * (1 - b) + (c[3] * (1 - a) + c[2] * a) * b - center[f]) *
+                             (1.0 - HIDDEN_EDGE_INSET) for a, b in grid]
+        for o in range(len(grid)):
+            if not alive:
+                break
+            rays_o, rays_d, owner, rays_f = [], [], [], []
+            for idx, f in enumerate(alive):
+                ds = directions(n[f], u[f], v[f], sign)
+                org = origins_of[f][o] + n[f] * sign * eps * 2
+                rays_o.extend([org] * len(ds))
+                rays_d.extend(ds)
+                owner.extend([idx] * len(ds))
+                rays_f.extend([f] * len(ds))
+            st = stopped(np.asarray(rays_o), np.asarray(rays_d), np.asarray(rays_f, np.int64))
+            owner = np.asarray(owner)
+            escaped = np.zeros(len(alive), bool)
+            np.logical_or.at(escaped, owner, ~st)
+            alive = [f for f, e in zip(alive, escaped) if not e]
+        return alive
+
+    hidden = set(side_hidden(list(range(len(q))), 1.0))
+    dual = [f for f in hidden if both_sides[f]]
+    if dual:
+        hidden -= set(dual) - set(side_hidden(dual, -1.0))
+    # (turned toward the inside: its front closed, its back open; a face against another one or inside a part has
+    # both sides closed)
+    candidates = sorted(f for f in hidden if not both_sides[f])
+    closed_back = set(side_hidden(candidates, -1.0))
+    inward = [f for f in candidates if f not in closed_back]
+    return inward, sorted(hidden)
+
+
+def check_hidden(path, ground=None, quiet=False):
+    """The faces of a JOM file never seen (see hidden_faces()): printed; true if there is none"""
+    import numpy as np  # noqa: F401
+    m = read_jom(path)
+    polys = m.get('polygons', [])
+    quads = [p[3:7] for p in polys]
+    normals = [p[:3] for p in polys]
+    c = m['chunks'].get('QMAT')
+    flags = [0] * len(quads)
+    if c is not None:
+        qmat = [struct.unpack('>H', c[4 + 2 * k:6 + 2 * k])[0] for k in range(len(quads))]
+        flags = [m['materials'][k]['flags'] for k in qmat]
+    opaque = [not f & (MAT_HALF_TRANSPARENT | MAT_SCREEN_DOORS) for f in flags]
+    both = [bool(f & MAT_DUAL_PLANE) for f in flags]
+    inward, hidden = hidden_faces(m['points'], quads, normals, opaque, both, ground)
+    if not quiet:
+        for i in inward:
+            print('%s: polygon %d turned toward the inside of a volume (its back outside): the corners in the other order' %
+                  (path, i))
+        print('%s: %d polygons never seen, %d of them turned toward the inside' % (path, len(hidden), len(inward)))
+    return not hidden
+
+
 def triangle_pixels(np, x, y, xx, yy, w, h, margin=0.0):
     """The pixels of a triangle on the screen (corners x, y: 3 values each; xx, yy: the centers of the pixels): their
     indexes (y * w + x)"""
@@ -1623,8 +1923,16 @@ def main(argv):
             return 0
         elif a == '--check-sort':
             return 1 if check_sort(args.pop(0)) else 0
+        elif a == '--grid':
+            opts['grid'] = True
         elif a == '--check-twist':
             return 0 if check_twist(args.pop(0)) else 1
+        elif a == '--ground':
+            opts['ground'] = float(args.pop(0))
+        elif a == '--keep-hidden':
+            opts['keep_hidden'] = True
+        elif a == '--check-hidden':
+            return 0 if check_hidden(args.pop(0), opts.get('ground')) else 1
         elif a in ('-h', '--help'):
             print(__doc__)
             return 0
@@ -1636,6 +1944,8 @@ def main(argv):
     try:
         if os.path.splitext(obj)[1].lower() in ('.glb', '.gltf'):
             import jo_gltf
+            if opts.pop('grid', False):
+                print('warning: --grid is for the OBJ files', file=sys.stderr)
             jo_gltf.convert(obj, **opts)
         else:
             opts.pop('key_time', None)

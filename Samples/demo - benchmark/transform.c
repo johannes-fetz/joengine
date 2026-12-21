@@ -187,9 +187,9 @@ void                            transform_benchmarks(void)
     BENCHMARK_MEASURE("matrix only", VERTEX_COUNT, transform_only(vertices, output, VERTEX_COUNT));
     BENCHMARK_MEASURE("div only", VERTEX_COUNT, divide_only(output, VERTEX_COUNT));
     // The output in the on-chip cache RAM (half of the cache), then in the high work RAM with a 2 KB cache, then with the 4 KB cache
-    JO_SH2_CCR = JO_SH2_CCR_CACHE_PURGE | SH2_CCR_TWO_WAY_MODE | JO_SH2_CCR_CACHE_ENABLE;
-    BENCHMARK_MEASURE("xform onchip", CACHE_RAM_VERTEX_COUNT, transform_and_project(vertices, (transformed_vertex *)SH2_CACHE_RAM_ADDRESS, CACHE_RAM_VERTEX_COUNT));
+    jo_cpu_set_cache_ram(true);
+    BENCHMARK_MEASURE("xform onchip", CACHE_RAM_VERTEX_COUNT, transform_and_project(vertices, (transformed_vertex *)JO_SH2_CACHE_RAM, CACHE_RAM_VERTEX_COUNT));
     BENCHMARK_MEASURE("xform HW 2KB", CACHE_RAM_VERTEX_COUNT, transform_and_project(vertices, output, CACHE_RAM_VERTEX_COUNT));
-    JO_SH2_CCR = JO_SH2_CCR_CACHE_PURGE | JO_SH2_CCR_CACHE_ENABLE;
+    jo_cpu_set_cache_ram(false);
     BENCHMARK_MEASURE("xform HW 4KB", CACHE_RAM_VERTEX_COUNT, transform_and_project(vertices, output, CACHE_RAM_VERTEX_COUNT));
 }

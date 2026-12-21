@@ -80,6 +80,7 @@ static jo_3d_box_shadow             *jo_3d_new_box_shadow(const jo_fixed half_wi
     shadow->half_length = half_length;
     shadow->height = height;
     shadow->sprite = -1;
+    shadow->screen_doors = false;
     for (k = 0; k < quads; ++k)
     {
         for (v = 0; v < 4; ++v)
@@ -358,6 +359,13 @@ void                                jo_3d_box_shadow_draw(const jo_3d_box_shadow
     edge[1].y = (half_ac.y + half_bd.y) >> 1;
     i = JO_MAX(JO_ABS(edge[0].x), JO_ABS(edge[0].y)) >= JO_MAX(JO_ABS(edge[1].x), JO_ABS(edge[1].y)) ? 0 : 1;
     jo_3d_box_shadow_parallelogram(&middle, edge[i], edge[1 - i], screen);
+    if (shadow->screen_doors)
+    {
+        jo_sprite_enable_screen_doors_filter();
+        jo_sprite_draw_4p_fixed(shadow->sprite, screen, depth, true);
+        jo_sprite_disable_screen_doors_filter();
+        return;
+    }
     jo_sprite_enable_half_transparency();
     jo_sprite_draw_4p_fixed(shadow->sprite, screen, depth, true);
     jo_sprite_disable_half_transparency();

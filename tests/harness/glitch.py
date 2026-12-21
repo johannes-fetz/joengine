@@ -7,7 +7,7 @@ make_views()) and read again by the checks, the ROM and the checks use the same 
 
 For each view the expected picture is computed from the scene, with the projection of the engine (see 3d.c,
 __jo_3d_look_at(), __jo_3d_set_perspective(): projection distance (width / 2) / tan(45 degrees) = 160 pixels, center
-(160, 120), near plane at the projection distance / 2^3 = 20 units, see __jo_vdp1_update_near_clip()):
+(160, 120), near plane at the projection distance / 2^4 = 10 units, see __jo_vdp1_update_near_clip()):
 
 - cover (the room, the ground): a ray per pixel; a pixel whose ray hits the geometry in front of the near plane must be
   drawn. Hole: a magenta pixel 2 pixels or more inside the region that must be drawn. Spurious: a pixel drawn 2 pixels or
@@ -53,7 +53,7 @@ SCREEN_H = 240
 CX = 160.0
 CY = 120.0
 PD = 160.0
-NEAR = 20.0
+NEAR = 10.0
 
 MARGIN = 2              # pixels: the border of the expected regions not checked (rounding of the VDP1 coordinates)
 DEFORM_MARGIN = 2.5      # pixels: a pixel drawn out of the quad (the edges grown by 1 pixel by jo_3d_grow_borders(), the
@@ -67,7 +67,8 @@ MAP_MAX_QUADRANT = 0.01 # fraction of the pixels in the wrong quadrant of the te
 MIP_TOLERANCE = 3.5     # texels: the copies average 2 x 2 and 4 x 4 texels (+ the rounding)
 MIP_MAX_BAD = 0.002     # fraction of the pixels of the mipmapped ground with a wrong texel
 MIP_MIN_SIZE = 6        # pixels: the smaller quads of the mipmapped ground are not checked
-MIP_INSET = 1.5         # pixels: the border of each quad not checked (its neighbor may be drawn over it)
+MIP_INSET = 2.5         # pixels: the border of each quad not checked (its neighbor may be drawn over it; a neighbor through
+                        # the near plane is drawn in clipped parts, its edges within 2 pixels)
 
 FLAGS = {"QUICK": 1, "SLAVE": 2, "DEFECT": 4, "HULL": 8, "CONTROL": 16}
 
@@ -81,6 +82,7 @@ DEFINES = {
     "G_GROUND_HALF": 480,       # the ground: 960 x 960 units at y = 0
     "G_GROUND_N": 24,           # quads per side (40 units)
     "G_TEX": 32,                # the gradient texture: 32 x 32
+    "G_NARROW_W": 16,           # the narrow gradient: 16 x 32 (one level of tiles, see G_MODE_NARROW of t_glitch.c)
     "G_FRAMES": 9,              # frames of a view (after its marker; the last 3: nothing drawn, black background)
 }
 
@@ -89,11 +91,11 @@ FLAT_COLORS = [(200, 200, 200), (64, 168, 64), (64, 64, 200), (200, 200, 64), (6
                (88, 168, 88), (152, 152, 88), (40, 224, 40)]
 
 SCENES = ["ROOM_GRID", "ROOM_FLAT", "ROOM_BIG", "ROOM_BIG_PLAIN", "GROUND_FLAT", "GROUND_TEX", "GROUND_MIP",
-          "GROUND_MIP_FLIP", "QUAD"]
-MODES = ["NONE", "FLAT", "PLAIN", "SUB", "MIP"]
+          "GROUND_MIP_FLIP", "ROOM_CELLS", "GROUND_PLAIN", "QUAD"]
+MODES = ["NONE", "FLAT", "PLAIN", "SUB", "MIP", "NARROW"]
 
-_SHORT = {"ROOM_GRID": "rg", "ROOM_FLAT": "rf", "ROOM_BIG": "rb", "ROOM_BIG_PLAIN": "rp", "GROUND_FLAT": "gf",
-          "GROUND_TEX": "gt", "GROUND_MIP": "gm", "GROUND_MIP_FLIP": "gx"}
+_SHORT = {"ROOM_GRID": "rg", "ROOM_FLAT": "rf", "ROOM_BIG": "rb", "ROOM_BIG_PLAIN": "rp", "ROOM_CELLS": "rc", "GROUND_FLAT": "gf",
+          "GROUND_TEX": "gt", "GROUND_MIP": "gm", "GROUND_MIP_FLIP": "gx", "GROUND_PLAIN": "gp"}
 
 
 def _look(cam, yaw, pitch, dist=100.0):
@@ -137,10 +139,11 @@ def make_views():
         room += [("f%d_dn" % d, (0, H - d, 0), 0, -20, 0), ("f%d_fw" % d, (0, H - d, 0), 30, 0, 0)]
     room += [("w10_roll", (0, 0, H - 10), 30, 20, 45)]
     near_poses = set(n for n, cam, *_ in room if n.startswith(("w6", "w2", "w0p5", "e3", "k2", "f2")))
-    quick = {("ROOM_GRID", "c_fwd"), ("ROOM_GRID", "w6_o"), ("ROOM_BIG", "w0p5_g")}
-    for scene in ("ROOM_GRID", "ROOM_BIG", "ROOM_FLAT", "ROOM_BIG_PLAIN"):
+    quick = {("ROOM_GRID", "c_fwd"), ("ROOM_GRID", "w6_o"), ("ROOM_BIG", "w0p5_g"), ("ROOM_CELLS", "w2_o")}
+    # (ROOM_CELLS: the big quads drawn as grids by the engine, jo_3d_set_texture_grid(): the picture of ROOM_GRID)
+    for scene in ("ROOM_GRID", "ROOM_BIG", "ROOM_FLAT", "ROOM_BIG_PLAIN", "ROOM_CELLS"):
         for name, cam, yaw, pitch, roll in room:
-            if scene in ("ROOM_FLAT", "ROOM_BIG_PLAIN") and name not in near_poses and name != "c_fwd":
+            if scene == "ROOM_FLAT" and name not in near_poses and name != "c_fwd":
                 continue
             target = (H, -H, H) if yaw is None else _look(cam, yaw, pitch)
             add("g_%s_%s" % (_SHORT[scene], name), scene, "NONE", ["QUICK"] if (scene, name) in quick else [],
@@ -151,7 +154,8 @@ def make_views():
         tag = ("%g" % h).replace(".", "p")
         ground += [("h%s_v" % tag, (0, -h, 0), 0, 0), ("h%s_e" % tag, (20, -h, 0), 30, -15),
                    ("h%s_c" % tag, (20, -h, 20), 90, -45), ("h%s_up" % tag, (0, -h, 0), 45, 8)]
-    for scene in ("GROUND_FLAT", "GROUND_TEX"):
+    # (GROUND_PLAIN: the texture without any setting of the game, its tiles made by the engine when they are needed)
+    for scene in ("GROUND_FLAT", "GROUND_TEX", "GROUND_PLAIN"):
         for name, cam, yaw, pitch in ground:
             add("g_%s_%s" % (_SHORT[scene], name), scene, "NONE",
                 ["QUICK"] if (scene, name) == ("GROUND_TEX", "h2p5_e") else [], cam, _look(cam, yaw, pitch))
@@ -182,6 +186,13 @@ def make_views():
     q["q10"] = quad([(-50, -40, 200), (50, -40, 200), (50, 40, 260), (-50, 40, 200)])
     q["q11"] = quad([(0, -40, 100), (0, -40, 300), (0, 40, 300), (0, 40, 100)])
     q["q12"] = quad([(-10, -10, 2000), (10, -10, 2000), (10, 10, 2000), (-10, 10, 2000)])
+    # (thin strips on the ground beside and under a low camera, through the near plane: a marking of a road; a wall
+    # very near the camera, along it)
+    q["q15"] = quad([(15, 40, 300), (19, 40, 300), (19, 40, -100), (15, 40, -100)])
+    q["q16"] = quad([(-2, 40, 300), (2, 40, 300), (2, 40, -100), (-2, 40, -100)])
+    q["q17"] = quad([(8, -60, 400), (8, -60, -100), (8, 60, -100), (8, 60, 400)])
+    # (a long piece of ground beside a low camera, through the near plane and far out of the side of the screen)
+    q["q22"] = quad([(14.3, 33.7, 38.6), (35.0, 24.7, 94.2), (344.8, 46.6, -17.2), (324.2, 55.8, -72.8)])
     cams = {k: origin for k in q}
     cams["q9"] = ((0, 0, 0), _look((0, 0, 0), 20, -10), 30)
     q["q9"] = q["q3"]
@@ -189,21 +200,26 @@ def make_views():
     q["q13"] = q["q5"]
     cams["q14"] = ((0, -5, 0), _look((0, -5, 0), -25, -30), 0)
     q["q14"] = q["q4"]
-    order = ["q0", "q1", "q2", "q3", "q4", "q5", "q6", "q7", "q8", "q9", "q13", "q14", "q10", "q11", "q12"]
+    cams["q18"] = ((0, 28, 0), _look((0, 28, 0), 10, -8), 0)
+    q["q18"] = q["q15"]
+    cams["q19"] = ((0, 28, 0), _look((0, 28, 0), 0, -20), 0)
+    q["q19"] = q["q16"]
+    cams["q20"] = ((0, 0, 0), _look((0, 0, 0), 40, 0), 0)
+    q["q20"] = q["q17"]
+    cams["q21"] = ((0, 0, 0), _look((0, 0, 0), 75, 10), 0)
+    q["q21"] = q["q17"]
+    order = ["q0", "q1", "q2", "q3", "q4", "q5", "q6", "q7", "q8", "q9", "q13", "q14", "q10", "q11", "q12", "q15", "q16",
+             "q17", "q18", "q19", "q20", "q21", "q22"]
     for name in order:
         cam, target, roll = cams[name]
         hull = ["HULL"] if name in ("q10", "q11") else []
-        modes = ["FLAT", "SUB"] if name not in ("q12",) else ["FLAT"]
+        modes = ["FLAT", "SUB", "PLAIN", "NARROW"] if name not in ("q12",) else ["FLAT"]
         for mode in modes:
             flags = list(hull)
             if (name, mode) in (("q3", "SUB"), ("q5", "SUB")):
                 flags.append("QUICK")
             add("g_%s_%s" % (name, mode.lower()), "QUAD", mode, flags, cam, target, roll, q[name])
-    # Without subdivision: the quads in front of the near plane (informative), the quads through it (CONTROL: the whole
-    # texture in the visible part, the mapping check must fail)
-    for name in ("q0", "q1"):
-        cam, target, roll = cams[name]
-        add("g_%s_plain" % name, "QUAD", "PLAIN", [], cam, target, roll, q[name])
+    # The known bad case: the texture flipped both ways (t_glitch.c), the mapping check must fail
     for name in ("q3", "q7", "q13"):
         cam, target, roll = cams[name]
         add("g_%s_plain_ctl" % name, "QUAD", "PLAIN", ["CONTROL"] + (["QUICK"] if name == "q3" else []), cam, target,
@@ -568,9 +584,10 @@ class Mapping:
         self.extra = extra
         self.wrap = wrap        # the cells of a grid have the same texture: a texel of the cell next to it is near
 
-    def add(self, x, y, c, uv, uv_dx, uv_dy, tex=32.0):
-        eu, ev = uv[0] * tex, uv[1] * tex
-        tpp = tex * max(abs(uv_dx[0] - uv[0]), abs(uv_dx[1] - uv[1]), abs(uv_dy[0] - uv[0]), abs(uv_dy[1] - uv[1]))
+    def add(self, x, y, c, uv, uv_dx, uv_dy, tex=32.0, tex_u=None):
+        tex_u = tex if tex_u is None else tex_u
+        eu, ev = uv[0] * tex_u, uv[1] * tex
+        tpp = max(tex_u * abs(uv_dx[0] - uv[0]), tex * abs(uv_dx[1] - uv[1]), tex_u * abs(uv_dy[0] - uv[0]), tex * abs(uv_dy[1] - uv[1]))
         tol = MAP_TEXELS + MAP_PIXELS * tpp + self.extra
         if self.wrap:
             err = max(min(abs(c[0] + 0.5 + k - eu) for k in (-tex, 0, tex)), min(abs(c[1] + 0.5 + k - ev) for k in (-tex, 0, tex)))
@@ -584,7 +601,8 @@ class Mapping:
             self.bad.append((x, y))
             # (a quadrant of the texture swapped: a pixel out of the tolerance and farther than it from the middle lines of
             # the texture)
-            if (abs(eu - 16) > tol and (c[0] >= 16) != (eu >= 16)) or (abs(ev - 16) > tol and (c[1] >= 16) != (ev >= 16)):
+            if ((abs(eu - tex_u / 2) > tol and (c[0] >= tex_u / 2) != (eu >= tex_u / 2)) or
+                    (abs(ev - tex / 2) > tol and (c[1] >= tex / 2) != (ev >= tex / 2))):
                 self.quadrant += 1
 
     def report(self, chk, enforce):
@@ -736,7 +754,7 @@ def check_cover(view, frame, defines, flat_colors, chk):
                     (len(garbage), _bbox_text(garbage), frame.rgb[garbage[0][1]][garbage[0][0]]), garbage)
     if textured:
         # (the subdivided textures: the perspective is expected; the plain big quads: measured)
-        mapping.report(chk, scene in ("ROOM_GRID", "ROOM_BIG", "GROUND_TEX"))
+        mapping.report(chk, scene in ("ROOM_GRID", "ROOM_BIG", "ROOM_BIG_PLAIN", "GROUND_TEX", "GROUND_PLAIN", "ROOM_CELLS"))
 
 
 def _project_poly(points):
@@ -806,7 +824,7 @@ def check_quad(view, frame, quads, flat_colors, chk):
     if garbage:
         chk.problem("color", "%d pixels of a color not in the scene in %s (first %s)" %
                     (len(garbage), _bbox_text(garbage), frame.rgb[garbage[0][1]][garbage[0][0]]), garbage)
-    if mode in ("PLAIN", "SUB", "MIP") and not hull and inside:
+    if mode in ("PLAIN", "SUB", "MIP", "NARROW") and not hull and inside:
         check_mapping(view, frame, cam, world, inside, chk)
 
 
@@ -839,9 +857,9 @@ def check_mapping(view, frame, cam, world, pixels, chk):
         e2 = uv(x, y + 1)
         if e is None or e1 is None or e2 is None:
             continue
-        mapping.add(x, y, c, e, e1, e2)
-    # (only the subdivided textures are expected to be mapped with the perspective; the plain ones: measured)
-    mapping.report(chk, view["mode"] in ("SUB", "MIP") or bool(view["flags"] & FLAGS["CONTROL"]))
+        mapping.add(x, y, c, e, e1, e2, tex_u=16.0 if view["mode"] == "NARROW" else None)
+    # (every texture is expected to be mapped with the perspective: the plain ones get their tiles from the engine)
+    mapping.report(chk, view["mode"] in ("SUB", "MIP", "PLAIN", "NARROW") or bool(view["flags"] & FLAGS["CONTROL"]))
 
 
 def _inverse_bilinear(p, q):
@@ -922,7 +940,16 @@ def check_mip(view, frame, defines, chk):
                 u1, v1 = _inverse_bilinear((x + 1, y), q)
                 u2, v2 = _inverse_bilinear((x, y + 1), q)
                 tol = MIP_TOLERANCE + tex * max(abs(u1 - u), abs(v1 - v), abs(u2 - u), abs(v2 - v))
-                if abs(c[0] - col) > tol or abs(c[1] - row) > tol or not _valid_gradient(c):
+                if not _valid_gradient(c):
+                    bad.append((x, y))
+                    continue
+                if abs(c[0] - col) <= tol and abs(c[1] - row) <= tol:
+                    continue
+                # (a quad spread in depth near the camera: drawn in parts by the engine, mapped with the perspective)
+                up, vp = _perspective_uv(cam, corners, x, y)
+                col = (1 - up) * tex if flip else up * tex
+                row = vp * tex
+                if abs(c[0] - col) > tol or abs(c[1] - row) > tol:
                     bad.append((x, y))
     frac = len(bad) / max(1, checked)
     chk.measure("mipmaps: %d pixels of whole quads checked (%d slivers), %d with a wrong texel (%.2f %%)" %
@@ -931,6 +958,21 @@ def check_mip(view, frame, defines, chk):
     if frac > MIP_MAX_BAD:
         chk.problem("mipmap", "%d pixels (%.2f %%) with a texel more than %.1f texels from the expected one (%s) in %s" %
                     (len(bad), 100 * frac, MIP_TOLERANCE, "flipped" if flip else "not flipped", _bbox_text(bad)), bad)
+
+
+def _perspective_uv(cam, corners, x, y):
+    """Position in a planar parallelogram (corners 0, 1, 3: u along 0 -> 1, v along 0 -> 3) of the point seen at the center
+    of a pixel: the mapping with the perspective."""
+    d = cam.ray(x, y)
+    e1 = _sub(corners[1], corners[0])
+    e2 = _sub(corners[3], corners[0])
+    n = _cross(e1, e2)
+    den = _dot(n, d)
+    if abs(den) < 1e-9:
+        return (-1.0, -1.0)
+    t = _dot(n, _sub(corners[0], cam.pos)) / den
+    p = _sub(tuple(cam.pos[i] + t * d[i] for i in range(3)), corners[0])
+    return (_dot(p, e1) / _dot(e1, e1), _dot(p, e2) / _dot(e2, e2))
 
 
 def _describe(view):

@@ -69,6 +69,7 @@ typedef struct
     jo_fixed                        height;
     int                             sprite;         // A soft shadow: its texture (-1: a hard shadow, the mesh)
     jo_pos3D_fixed                  quad[4];        // A soft shadow: its corners on the ground (world)
+    bool                            screen_doors;   // A soft shadow: drawn in screen doors, not half transparent
 }                                   jo_3d_box_shadow;
 
 /** @brief Create a box shadow
@@ -92,6 +93,17 @@ jo_3d_box_shadow                    *jo_3d_create_box_shadow(const jo_fixed half
  */
 jo_3d_box_shadow                    *jo_3d_create_soft_box_shadow(const jo_fixed half_width, const jo_fixed half_length, const jo_fixed height,
                                                                   const int sprite_id);
+
+/** @brief A soft box shadow drawn in screen doors (one pixel out of 2, like the shadows of Sega Rally) instead of half
+ *  transparent: the VDP1 draws the pixels of the steps of the lines of a slanted quad twice (a half transparent pixel
+ *  darkened twice: dark stripes across a long shadow), a screen door pixel drawn twice stays the same
+ *  @param shadow A soft shadow (jo_3d_create_soft_box_shadow())
+ *  @param screen_doors True: screen doors, false: half transparent (the default)
+ */
+static __jo_force_inline void       jo_3d_box_shadow_set_screen_doors(jo_3d_box_shadow * const shadow, const bool screen_doors)
+{
+    shadow->screen_doors = screen_doors;
+}
 
 /** @brief Free a box shadow
  *  @param shadow Shadow

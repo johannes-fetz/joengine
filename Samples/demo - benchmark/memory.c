@@ -241,8 +241,8 @@ void                            memory_benchmarks(void)
     BENCHMARK_MEASURE("scu ind", COMMAND_COUNT, scu_dma_indirect_copy_to_vdp1());
     memory_copy_errors[0] |= check_vdp1_indirect_copy() << 16;
     // The cache RAM: half of the cache becomes a 2 KB RAM on the chip, written like the high work RAM
-    JO_SH2_CCR = JO_SH2_CCR_CACHE_PURGE | SH2_CCR_TWO_WAY_MODE | JO_SH2_CCR_CACHE_ENABLE;
-    BENCHMARK_MEASURE("write8w onch", CACHE_RAM_COMMANDS, write_words((unsigned int *)SH2_CACHE_RAM_ADDRESS, CACHE_RAM_COMMANDS));
+    jo_cpu_set_cache_ram(true);
+    BENCHMARK_MEASURE("write8w onch", CACHE_RAM_COMMANDS, write_words((unsigned int *)JO_SH2_CACHE_RAM, CACHE_RAM_COMMANDS));
     BENCHMARK_MEASURE("write8w HW", CACHE_RAM_COMMANDS, write_words(write_buffer, CACHE_RAM_COMMANDS));
-    JO_SH2_CCR = JO_SH2_CCR_CACHE_PURGE | JO_SH2_CCR_CACHE_ENABLE;
+    jo_cpu_set_cache_ram(false);
 }

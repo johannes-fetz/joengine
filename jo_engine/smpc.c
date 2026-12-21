@@ -615,6 +615,7 @@ void                                    __jo_smpc_gun_vblank(void)
 }
 
 /** @brief Initialize the peripherals and read the system status once (Internal usage) */
+JO_LOW_WORK_RAM_CODE
 void                                    __jo_smpc_init(void)
 {
     register unsigned int               i;

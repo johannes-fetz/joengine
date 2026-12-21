@@ -19,6 +19,9 @@
 #define JT_FRAMES_PER_PAGE      (3)
 #define JT_INTERLACED_FRAMES_PER_PAGE (2 * JT_FRAMES_PER_PAGE)
 #define JT_MARKER_FRAMES        (3)
+/* (interlaced: the sprites of the last scene stay up to 4 frames over the barcode, the VDP1 draws the frame before in 2
+   fields: with 3 frames, a scene whose sprites cross the barcode (lines) hid the marker of the next one) */
+#define JT_INTERLACED_MARKER_FRAMES (2 * JT_MARKER_FRAMES)
 
 /* (in the low work RAM, see JT_LOW_RAM_REPORT) */
 _Static_assert(JT_REPORT_SIZE <= JT_LOW_RAM_REPORT_SIZE, "the report overlaps the next buffer of the low work RAM");
@@ -346,6 +349,7 @@ static void                     jt_tick(void)
     const jt_step               *step;
     bool                        done;
     int                         frame;
+    int                         marker_frames;
 
     if (jt_step_index >= jt_step_count)
     {
@@ -381,7 +385,8 @@ static void                     jt_tick(void)
         }
         if (jt_scene_first_frame < 0)
         {
-            if (frame < JT_MARKER_FRAMES || jo_core_get_vblank_count() - jt_marker_vblank < JT_MARKER_FRAMES)
+            marker_frames = __jo_screen.interlace ? JT_INTERLACED_MARKER_FRAMES : JT_MARKER_FRAMES;
+            if (frame < marker_frames || jo_core_get_vblank_count() - jt_marker_vblank < (unsigned int)marker_frames)
                 break;
             jt_scene_first_frame = frame;
             jo_clear_background(JO_COLOR_Black);

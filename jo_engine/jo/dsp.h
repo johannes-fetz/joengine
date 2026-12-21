@@ -29,8 +29,12 @@
  *  @author Johannes Fetz
  *
  *  @brief SCU DSP: the third processor of the Saturn (about 14 MHz, one 32 x 32 bits multiply and accumulate per cycle)
- *  @remarks The DSP has 256 instructions of program RAM and 4 banks of 64 words of data RAM. It reads and writes the high
- *           work RAM and the B-bus by DMA (not the low work RAM). It has no division
+ *  @remarks The DSP has 256 instructions of program RAM and 4 banks of 64 words of data RAM. It reads the high work RAM
+ *           and the B-bus (VDP1, VDP2, SCSP) and writes the high work RAM by DMA (not the low work RAM). It has no division
+ *  @warning A DMA of the DSP that writes to the B-bus needs the address add number 1 (dma1 and dmah1 of the assembler):
+ *           with the add number 2 of dma, right for the reads and for the high work RAM, only 2 bytes of every 4 are
+ *           written. A DMA of the DSP with the B-bus has been reported to lock the DSP or the console now and then:
+ *           prefer the high work RAM, test on a console
  *  @remarks Programs are written in DSP assembler and converted to a C array by Compiler/COMMON/scudsp_asm.py
  *  @remarks The 3D module can use the DSP to transform the vertices (see jo_3d_enable_dsp())
  *  @warning The data RAM and the program RAM can only be accessed by the CPU when the DSP is stopped
@@ -96,6 +100,8 @@ static  __jo_force_inline void      jo_dsp_start(const unsigned int pc)
 
 /** @brief Check if the DSP is running
  *  @return true until the END instruction (and the end of the last DMA of the DSP)
+ *  @remarks It reads the program control port, which clears the flags of the DSP in it (the overflow, the end of a program
+ *  that stops with ENDI): a program waited with jo_dsp_wait() stops with END, and does not use these flags
  */
 static  __jo_force_inline bool      jo_dsp_is_running(void)
 {

@@ -153,6 +153,12 @@ ENUMS = [
         ('WINDOW', 'An opening seen through from the cell only (an embrasure, a window too high): from the other side, '
                    'the cell is not seen through it (the hole is covered, for instance by a dark polygon)'),
     ]),
+    Enum('LIGHT', 'What the lights do (LGHT.effect)', [
+        ('STEADY', 'Always the same'),
+        ('FLICKER', 'A flame: it flickers (jo_3d_light_flicker())'),
+        ('PULSE', 'It goes slowly from its lowest to its strength and back'),
+        ('HUE', 'Its color goes around the color wheel (jo_color_hue_rgb())'),
+    ]),
     Enum('PROPERTY', 'Types of the properties of the entities (PROP.type)', [
         ('INT', 'value is an integer (i32)'),
         ('FIXED', 'value is a Q16.16 fixed point number'),
@@ -294,22 +300,34 @@ SECTIONS = [
         Field('scale', 'u16', 'Scale x 256 (256: 1)'),
     ]),
 
-    Section('MODL', 1, 'Models', "3D models of the level (JOM files) and their collisions", record=[
+    Section('MODL', 2, 'Models', "3D models of the level (JOM files) and their collisions", record=[
         Field('file', 'string', 'JOM file (in the root directory of the CD)', default=NO_STRING),
         Field('first_box', 'u16', 'First collision box (MBOX)'),
         Field('box_count', 'u16', 'Number of collision boxes'),
         Field('has_floor', 'u16', '1: the model has a floor the player can walk on'),
         Field('floor', 'i16', 'Floor: x0, z0, x1, z1 (model space), height (Y up)', count=5, unit='world units'),
+        Field('pack_size', 'u32', 'Size of the model in the pack of the level (MPAK), 0: read from its JOM file',
+              unit='bytes', since=2),
     ]),
 
-    Section('MBOX', 1, 'Collision boxes', "Collision boxes of the models (vertical boxes, model space)", record=[
+    Section('MPAK', 1, 'Pack of models', "The models of MODL in one file, one after the other (each rounded up to 4 "
+            "bytes): one read of the CD for all of them (a level of many small models loads faster). Their JOM files are "
+            "not needed", header=[
+        Field('file', 'string', 'Pack file (in the root directory of the CD)', default=NO_STRING),
+        Field('size', 'u32', 'Bytes of the pack', unit='bytes'),
+    ]),
+
+    Section('MBOX', 2, 'Collision boxes', "Collision boxes of the models (vertical boxes, model space)", record=[
         Field('x', 'i16', 'Center', unit='world units'),
         Field('z', 'i16', 'Center', unit='world units'),
         Field('half_x', 'i16', 'Half size', unit='world units'),
         Field('half_z', 'i16', 'Half size', unit='world units'),
+        Field('occluder', 'u8', '1: the box also stops the light of the lamps that are not baked (their shadows in the '
+              'scene of the level, jo/scene.h): the shaft of a pillar, a wall in the middle of a room', since=2),
     ]),
 
-    Section('INST', 1, 'Instances', "Models placed in the level (buildings)", record=[
+    Section('INST', 3, 'Instances', "Models placed in the level (buildings, the pieces of a room). The engine can load "
+            "and draw them all (the scene of a level, jo/scene.h)", record=[
         Field('model', 'index', 'Model seen from far away (MODL)', default=NO_INDEX),
         Field('near_model', 'index', 'Model seen from near (MODL), NO_INDEX: the same', default=NO_INDEX),
         Field('inside_model', 'index', 'Model of the inside, drawn from near (MODL), NO_INDEX: none', default=NO_INDEX),
@@ -319,6 +337,15 @@ SECTIONS = [
         Field('z', 'i32', 'Position', unit='world units'),
         Field('half_x', 'i16', 'Collision box when the model has none (model space), 0: no collision', unit='world units'),
         Field('half_z', 'i16', 'Collision box when the model has none', unit='world units'),
+        Field('reflected', 'u8', '1: also seen in the floors that reflect (see mirror)', since=2),
+        Field('mirror', 'u8', '1: a floor that reflects (polished stone, wet ground): drawn one pixel out of two over the '
+              'instances with reflected, seen upside down under its height (y)', since=2),
+        Field('mask', 'u8', '1: not drawn: its polygons hide the halos of the lamps behind them (boxes around the pillars, '
+              'the walls in the middle of a room)', since=2),
+        Field('depth_bias', 'i16', 'Depth added to the sort keys of its polygons (see jo_3d_set_depth_bias()): positive, they '
+              'are drawn behind the polygons nearer than them by less than this. The pillars under a floor or a road, '
+              'behind the floor over them seen from above (the painter sorts a pillar under the camera on its foot, '
+              'nearer than the floor)', unit='world units', since=3),
     ]),
 
     Section('DECL', 1, 'Decals', "Flat decals lying at the sea level on the bottom of the lagoon", record=[
@@ -486,6 +513,33 @@ SECTIONS = [
     ], arrays=[
         Array('colors', 'u16', 'Colors of the palette', 'colors', count_field='color_count'),
         Array('pixels', 'u8', 'Pixels of the textures', 'pixels', count_field='pixel_size'),
+    ]),
+
+    Section('LGHT', 2, 'Lights', "The lamps of the level: point lights (jo/light.h) and their halos (jo/glow.h). The "
+            "lamps of the engine (jo/lamp.h) and the scene of a level (jo/scene.h) add them, with their lights and their "
+            "halos. A baked light costs nothing while the game runs: the tool that makes the level computes it in the "
+            "colors of the corners of the polygons of the models (their gouraud), with its shadows; a baked light that "
+            "changes (effect) is partly in color lookup tables of 16 colors textures, that the lamps write at each frame "
+            "(table_light, jo_lut_add_light())", record=[
+        Field('x', 'i32', 'Position', unit='world units'),
+        Field('y', 'i32', 'Position, Saturn Y (down)', unit='world units'),
+        Field('z', 'i32', 'Position', unit='world units'),
+        Field('radius', 'u16', 'Distance where the light has half of its strength', unit='world units'),
+        Field('strength', 'u16', 'Strength x 256 (256: 1)', default=256),
+        Field('effect', 'u16', 'What it does (LIGHT_xxx)'),
+        Field('glow_radius', 'u16', 'Radius of its halo, 0: no halo', unit='world units'),
+        Field('glow_intensity', 'u16', 'Intensity of its halo (0 to 256)'),
+        Field('core_radius', 'u16', 'Radius of the lamp itself (a small sphere of its color), 0: not seen',
+              unit='world units'),
+        Field('table_light', 'u16', 'Baked light that changes: the light that a level of its color lookup tables adds '
+              'at its strength, in color levels (0 to 31) x 256; 0: no table'),
+        Field('r', 'u8', 'Color: red (0 to 255)', default=255),
+        Field('g', 'u8', 'Color: green', default=255),
+        Field('b', 'u8', 'Color: blue', default=255),
+        Field('baked', 'u8', '1: its light is in the colors of the models (nothing to compute), 0: a light of jo/light.h'),
+        Field('reflected', 'u8', '1: its halo is also seen in the floor (jo_3d_glow_add_reflection())'),
+        Field('moving', 'u8', '1: the game moves it at each frame (not baked): no shadows, its light computed at each '
+              'frame for little time', since=2),
     ]),
 ]
 

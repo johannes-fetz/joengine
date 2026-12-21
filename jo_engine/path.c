@@ -372,6 +372,63 @@ bool                                        jo_path_follow(jo_path_follower * co
     return (found);
 }
 
+void                                jo_rail_init(jo_rail * const rail, const jo_rail_frame * const frames, const int count,
+                                                 const jo_fixed step)
+{
+    rail->frames = frames;
+    rail->count = count;
+    rail->step = step;
+    rail->length = step * count;
+}
+
+jo_fixed                            jo_rail_wrap(const jo_rail * const rail, jo_fixed s)
+{
+    while (s >= rail->length)
+        s -= rail->length;
+    while (s < 0)
+        s += rail->length;
+    return (s);
+}
+
+int                                 jo_rail_sample(const jo_rail * const rail, const jo_fixed s)
+{
+    return (JO_MIN(jo_fixed2int(jo_fixed_div(jo_rail_wrap(rail, s), rail->step)), rail->count - 1));
+}
+
+void                                jo_rail_frame_at(const jo_rail * const rail, const jo_fixed s, jo_rail_frame * const out)
+{
+    const jo_rail_frame             *a;
+    const jo_rail_frame             *b;
+    jo_fixed                        t;
+    int                             i;
+
+    t = jo_fixed_div(jo_rail_wrap(rail, s), rail->step);
+    i = JO_MIN(jo_fixed2int(t), rail->count - 1);
+    a = &rail->frames[i];
+    b = &rail->frames[i + 1 >= rail->count ? 0 : i + 1];
+    t &= JO_FIXED_1 - 1;
+    jo_vector_fixed_lerp((const jo_vector_fixed *)&a->pos, (const jo_vector_fixed *)&b->pos, t, (jo_vector_fixed *)&out->pos);
+    jo_vector_fixed_lerp(&a->fwd, &b->fwd, t, &out->fwd);
+    jo_vector_fixed_lerp(&a->right, &b->right, t, &out->right);
+    jo_vector_fixed_lerp(&a->up, &b->up, t, &out->up);
+}
+
+void                                jo_rail_point(const jo_rail_frame * const frame, const jo_fixed across, const jo_fixed over,
+                                                  jo_pos3D_fixed * const out)
+{
+    out->x = frame->pos.x + jo_fixed_mult(frame->right.x, across) + jo_fixed_mult(frame->up.x, over);
+    out->y = frame->pos.y + jo_fixed_mult(frame->right.y, across) + jo_fixed_mult(frame->up.y, over);
+    out->z = frame->pos.z + jo_fixed_mult(frame->right.z, across) + jo_fixed_mult(frame->up.z, over);
+}
+
+jo_fixed                            jo_rail_turn(const jo_rail * const rail, const int sample, const jo_vector_fixed * const axis)
+{
+    const jo_rail_frame             *next;
+
+    next = &rail->frames[sample + 1 >= rail->count ? 0 : sample + 1];
+    return (jo_fixed_div(jo_vector_fixed_dot(&next->fwd, axis), rail->step));
+}
+
 /*
 ** END OF FILE
 */

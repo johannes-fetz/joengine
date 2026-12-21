@@ -145,6 +145,15 @@ void                                jo_3d_glow_set_position(const int id, const 
  */
 void                                jo_3d_glow_set_color(const int id, const unsigned char r, const unsigned char g, const unsigned char b);
 
+/** @brief The reflection of a glow in a floor (a mirror, wet ground, water): another glow that follows it when it moves,
+ *  changes its color, its radius or its intensity
+ *  @param id Id of the glow
+ *  @param floor_y Height of the floor (world, Q16.16): the reflection is as far under it as the glow is above
+ *  @param intensity Intensity of the reflection for a glow at its full intensity (0 to 256)
+ *  @return Id of the reflection (for jo_3d_glow_set_always_seen()...), -1 if there are too many glows
+ */
+int                                 jo_3d_glow_add_reflection(const int id, const jo_fixed floor_y, const int intensity);
+
 /** @brief Remove all the glows */
 void                                jo_3d_glows_clear(void);
 

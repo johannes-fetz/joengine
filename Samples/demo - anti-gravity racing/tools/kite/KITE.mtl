@@ -1,0 +1,55 @@
+newmtl blade
+jo_light 1
+Kd 1 1 1
+map_Kd blade.png
+jo_lut 1
+newmtl cowl
+jo_light 1
+Kd 1 1 1
+map_Kd cowl.png
+jo_lut 1
+newmtl dark
+jo_light 1
+Kd 0.0431 0.0824 0.1412
+newmtl deck
+jo_light 1
+Kd 1 1 1
+map_Kd deck.png
+jo_lut 1
+newmtl edge
+jo_light 1
+Kd 1 1 1
+map_Kd edge.png
+jo_lut 1
+newmtl exhaust
+jo_light 1
+Kd 1 1 1
+map_Kd exhaust.png
+jo_lut 1
+newmtl glass
+jo_light 1
+Kd 0.0627 0.1412 0.2510
+newmtl ice
+jo_light 1
+Kd 1.0000 0.7137 0.0902
+newmtl intake
+jo_light 1
+Kd 1 1 1
+map_Kd intake.png
+jo_lut 1
+newmtl motor
+jo_light 1
+Kd 1 1 1
+map_Kd motor.png
+jo_lut 1
+newmtl navy
+jo_light 1
+Kd 0.0941 0.1569 0.2196
+newmtl red
+jo_light 1
+Kd 0.0000 0.4314 0.5137
+newmtl shell
+jo_light 1
+Kd 1 1 1
+map_Kd shell.png
+jo_lut 1

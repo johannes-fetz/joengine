@@ -63,6 +63,7 @@ Most chunks start with a `u32` count, then `count` records. A chunk of records o
 | `CNRM` | with `NTAB` | Normal of each corner of each polygon |
 | `VCOL` | when the OBJ has vertex colors (`v x y z r g b`) | Vertex colors |
 | `GOUR` | with `VCOL`, when a material has `jo_gouraud` | Gouraud colors of the corners |
+| `MPAL` | when a material of `jo_mesh.py` has a `palette` color | The color of each material in the palette of the game |
 | `GRUP` | when the OBJ has `o` or `g` | Groups |
 | `BONE` | with `--skeleton` | Bones of the rigid skeleton |
 | `ANIM` | with `--skeleton` | Animations of the skeleton |
@@ -134,7 +135,7 @@ Flags (`jo_3d_material.flags`): the bits 0 to 15 belong to the engine, the bits 
 | 7 | `JO_3D_MATERIAL_FLIP_H` | `jo_flip h` | Texture flipped horizontally |
 | 8 | `JO_3D_MATERIAL_FLIP_V` | `jo_flip v` | Texture flipped vertically (`jo_flip hv`: both) |
 | 9 | `JO_3D_MATERIAL_END_CODES` | `jo_end_codes 1` | The texture stops each line after its last visible pixel (`jo_sprite_add_end_codes()`) |
-| 10 | `JO_3D_MATERIAL_MIPMAPS` | `jo_mipmaps 1` | Smaller copies of the texture far away (`jo_3d_set_texture_mipmaps()`) |
+| 10 | `JO_3D_MATERIAL_MIPMAPS` | `jo_mipmaps 1` | Smaller copies of the texture far away (`jo_3d_set_texture_mipmaps()`); a polygon seen on its edge (a pillar from the side) drawn in the mean color of the texture instead of reading all of it on each line |
 | 11 | `JO_3D_MATERIAL_SUBDIVISION` | `jo_subdivision 1` | The polygons near the camera are drawn in parts (`jo_3d_set_texture_subdivision()`) |
 | 12 | `JO_3D_MATERIAL_SUBDIVISION_NEAR` | `jo_subdivision 2` | Only the polygons that cross the near plane are drawn in parts (`jo_3d_set_texture_subdivision_near_only()`) |
 | 16 to 31 | `JO_3D_MATERIAL_USER(N)` | `jo_user N [N...]` | Flags of the program (N from 0 to 15) |
@@ -160,6 +161,10 @@ Flags (`jo_3d_material.flags`): the bits 0 to 15 belong to the engine, the bits 
 ### GOUR: gouraud colors
 
 `u32 count` (4 × the number of polygons), then `count × rgb555` (+ 2 bytes of padding if `count` is odd): the gouraud color of the corners A, B, C, D of each polygon, in the order of `QUAD`. A channel of 16 leaves the texture unchanged (the VDP1 adds `channel - 16` to each pixel), 0 for the polygons of a material without `JO_3D_MATERIAL_GOURAUD`. `jo_3d_load_model()` gives one gouraud table to the polygons with the same colors.
+
+### MPAL: palette colors
+
+`u32 count` (the number of materials), then `count × u16` (+ 2 bytes of padding if `count` is odd): the color of each material of `MATL` in the palette given to `jo_3d_set_model_palette()`, 0xFFFF for none. Without texture, a color index (1 to 255): the polygons take that color of the palette. With a 16 colors texture, the first color of a bank of 16 (a multiple of 16): the texture is drawn in that bank of the palette in place of its color lookup table. The palette lighting (`jo_3d_set_palette_light()`) then shades them. This is how the models of the 640 and 704 pixels modes are colored: their VDP1 draws 8 bits per pixel, only the colors of the screen palette are displayed. Without `jo_3d_set_model_palette()`, the chunk is ignored.
 
 ### GRUP: groups
 
@@ -264,7 +269,7 @@ Header (24 bytes)
 "MATL" chunk
 "TEXT" chunk (optional)
 "NTAB" chunk, "CNRM" chunk (optional)
-"VCOL" chunk, "GOUR" chunk (optional)
+"VCOL" chunk, "MPAL" chunk, "GOUR" chunk (optional)
 "GRUP" chunk (optional)
 "BONE" chunk, "ANIM" chunk (optional)
 "SKIN" chunk (optional)

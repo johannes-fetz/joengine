@@ -115,12 +115,12 @@ typedef struct
 # define JO_LEVEL_PLNT_RECORD_DEFAULTS      {}
 
 /*
-** MODL: Models (version 1)
+** MODL: Models (version 2)
 */
 # define JO_LEVEL_SECTION_MODL               JO_LEVEL_ID('M', 'O', 'D', 'L')
-# define JO_LEVEL_MODL_VERSION               (1)
+# define JO_LEVEL_MODL_VERSION               (2)
 
-/** @brief Models: record (20 bytes) */
+/** @brief Models: record (24 bytes) */
 typedef struct
 {
     unsigned int                file;                // v1: JOM file (in the root directory of the CD)
@@ -128,36 +128,55 @@ typedef struct
     unsigned short              box_count;           // v1: Number of collision boxes
     unsigned short              has_floor;           // v1: 1: the model has a floor the player can walk on
     short                       floor[5];            // v1: Floor: x0, z0, x1, z1 (model space), height (Y up) (world units)
+    unsigned int                pack_size;           // v2: Size of the model in the pack of the level (MPAK), 0: read from its JOM file (bytes)
 }                               jo_level_modl_record;
 
 /** @brief Default values (the fields missing in an older file, see jo_level_get_records()) */
 # define JO_LEVEL_MODL_RECORD_DEFAULTS      {.file = 0xFFFFFFFF}
 
 /*
-** MBOX: Collision boxes (version 1)
+** MPAK: Pack of models (version 1)
+*/
+# define JO_LEVEL_SECTION_MPAK               JO_LEVEL_ID('M', 'P', 'A', 'K')
+# define JO_LEVEL_MPAK_VERSION               (1)
+
+/** @brief Pack of models: header (8 bytes) */
+typedef struct
+{
+    unsigned int                file;                // v1: Pack file (in the root directory of the CD)
+    unsigned int                size;                // v1: Bytes of the pack (bytes)
+}                               jo_level_mpak_header;
+
+/** @brief Default values (the fields missing in an older file, see jo_level_get_records()) */
+# define JO_LEVEL_MPAK_HEADER_DEFAULTS      {.file = 0xFFFFFFFF}
+
+/*
+** MBOX: Collision boxes (version 2)
 */
 # define JO_LEVEL_SECTION_MBOX               JO_LEVEL_ID('M', 'B', 'O', 'X')
-# define JO_LEVEL_MBOX_VERSION               (1)
+# define JO_LEVEL_MBOX_VERSION               (2)
 
-/** @brief Collision boxes: record (8 bytes) */
+/** @brief Collision boxes: record (12 bytes) */
 typedef struct
 {
     short                       x;                   // v1: Center (world units)
     short                       z;                   // v1: Center (world units)
     short                       half_x;              // v1: Half size (world units)
     short                       half_z;              // v1: Half size (world units)
+    unsigned char               occluder;            // v2: 1: the box also stops the light of the lamps that are not baked (their shadows in the scene of the level, jo/scene.h): the shaft of a pillar, a wall in the middle of a room
+    unsigned char               __pad0[3];
 }                               jo_level_mbox_record;
 
 /** @brief Default values (the fields missing in an older file, see jo_level_get_records()) */
 # define JO_LEVEL_MBOX_RECORD_DEFAULTS      {}
 
 /*
-** INST: Instances (version 1)
+** INST: Instances (version 3)
 */
 # define JO_LEVEL_SECTION_INST               JO_LEVEL_ID('I', 'N', 'S', 'T')
-# define JO_LEVEL_INST_VERSION               (1)
+# define JO_LEVEL_INST_VERSION               (3)
 
-/** @brief Instances: record (24 bytes) */
+/** @brief Instances: record (32 bytes) */
 typedef struct
 {
     unsigned short              model;               // v1: Model seen from far away (MODL)
@@ -169,6 +188,12 @@ typedef struct
     int                         z;                   // v1: Position (world units)
     short                       half_x;              // v1: Collision box when the model has none (model space), 0: no collision (world units)
     short                       half_z;              // v1: Collision box when the model has none (world units)
+    unsigned char               reflected;           // v2: 1: also seen in the floors that reflect (see mirror)
+    unsigned char               mirror;              // v2: 1: a floor that reflects (polished stone, wet ground): drawn one pixel out of two over the instances with reflected, seen upside down under its height (y)
+    unsigned char               mask;                // v2: 1: not drawn: its polygons hide the halos of the lamps behind them (boxes around the pillars, the walls in the middle of a room)
+    unsigned char               __pad0[1];
+    short                       depth_bias;          // v3: Depth added to the sort keys of its polygons (see jo_3d_set_depth_bias()): positive, they are drawn behind the polygons nearer than them by less than this. The pillars under a floor or a road, behind the floor over them seen from above (the painter sorts a pillar under the camera on its foot, nearer than the floor) (world units)
+    unsigned char               __pad1[2];
 }                               jo_level_inst_record;
 
 /** @brief Default values (the fields missing in an older file, see jo_level_get_records()) */
@@ -412,6 +437,36 @@ typedef struct
 /** @brief Default values (the fields missing in an older file, see jo_level_get_records()) */
 # define JO_LEVEL_TX08_RECORD_DEFAULTS      {}
 
+/*
+** LGHT: Lights (version 2)
+*/
+# define JO_LEVEL_SECTION_LGHT               JO_LEVEL_ID('L', 'G', 'H', 'T')
+# define JO_LEVEL_LGHT_VERSION               (2)
+
+/** @brief Lights: record (32 bytes) */
+typedef struct
+{
+    int                         x;                   // v1: Position (world units)
+    int                         y;                   // v1: Position, Saturn Y (down) (world units)
+    int                         z;                   // v1: Position (world units)
+    unsigned short              radius;              // v1: Distance where the light has half of its strength (world units)
+    unsigned short              strength;            // v1: Strength x 256 (256: 1)
+    unsigned short              effect;              // v1: What it does (LIGHT_xxx)
+    unsigned short              glow_radius;         // v1: Radius of its halo, 0: no halo (world units)
+    unsigned short              glow_intensity;      // v1: Intensity of its halo (0 to 256)
+    unsigned short              core_radius;         // v1: Radius of the lamp itself (a small sphere of its color), 0: not seen (world units)
+    unsigned short              table_light;         // v1: Baked light that changes: the light that a level of its color lookup tables adds at its strength, in color levels (0 to 31) x 256; 0: no table
+    unsigned char               r;                   // v1: Color: red (0 to 255)
+    unsigned char               g;                   // v1: Color: green
+    unsigned char               b;                   // v1: Color: blue
+    unsigned char               baked;               // v1: 1: its light is in the colors of the models (nothing to compute), 0: a light of jo/light.h
+    unsigned char               reflected;           // v1: 1: its halo is also seen in the floor (jo_3d_glow_add_reflection())
+    unsigned char               moving;              // v2: 1: the game moves it at each frame (not baked): no shadows, its light computed at each frame for little time
+}                               jo_level_lght_record;
+
+/** @brief Default values (the fields missing in an older file, see jo_level_get_records()) */
+# define JO_LEVEL_LGHT_RECORD_DEFAULTS      {.strength = 0x100, .r = 0xFF, .g = 0xFF, .b = 0xFF}
+
 /** @brief Events of an entity (LINK.event): what happened to the source */
 # define JO_LEVEL_EVENT_TRIGGER             (0)
 # define JO_LEVEL_EVENT_ENTER               (1)
@@ -439,6 +494,12 @@ typedef struct
 # define JO_LEVEL_PORTAL_DOOR               (0)
 # define JO_LEVEL_PORTAL_MIRROR             (1)
 # define JO_LEVEL_PORTAL_WINDOW             (2)
+
+/** @brief What the lights do (LGHT.effect) */
+# define JO_LEVEL_LIGHT_STEADY              (0)
+# define JO_LEVEL_LIGHT_FLICKER             (1)
+# define JO_LEVEL_LIGHT_PULSE               (2)
+# define JO_LEVEL_LIGHT_HUE                 (3)
 
 /** @brief Types of the properties of the entities (PROP.type) */
 # define JO_LEVEL_PROPERTY_INT              (0)

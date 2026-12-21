@@ -27,6 +27,9 @@ enum
     G_SCENE_GROUND_TEX,         // the gradient with subdivision
     G_SCENE_GROUND_MIP,         // the gradient with mipmaps
     G_SCENE_GROUND_MIP_FLIP,    // the gradient with mipmaps, flipped horizontally (FLIP_H)
+    G_SCENE_ROOM_CELLS,         // 1 quad per face, the gradient repeated 8 x 8 times: a grid drawn by the engine
+                                // (jo_3d_set_texture_grid(), the picture of ROOM_GRID)
+    G_SCENE_GROUND_PLAIN,       // the gradient without any setting (its tiles made by the engine when they are needed)
     G_SCENE_QUAD,               // one quad of g_quads
     G_SCENE_COUNT
 };
@@ -38,7 +41,9 @@ enum
     G_MODE_FLAT,                // flat color (g_flat_colors[8])
     G_MODE_PLAIN,               // the gradient without subdivision
     G_MODE_SUB,                 // the gradient with subdivision
-    G_MODE_MIP                  // the gradient with mipmaps
+    G_MODE_MIP,                 // the gradient with mipmaps
+    G_MODE_NARROW               // a narrow gradient (G_NARROW_W x G_TEX) with subdivision: its 2 x 2 tiles only (the parts are
+                                // big, the cells of the parts through the near plane)
 };
 
 /** @brief Flags of a view */
@@ -46,7 +51,7 @@ enum
 #define G_F_SLAVE               (2)     // drawn by the slave CPU (the same picture as the master CPU)
 #define G_F_DEFECT              (4)     // a known defect drawn: the checks must fail (see g_draw())
 #define G_F_HULL                (8)     // a twisted quad or seen edge on: only the pixels out of its convex hull
-#define G_F_CONTROL             (16)    // a known bad case (no subdivision through the near plane): the checks must fail
+#define G_F_CONTROL             (16)    // a known bad case (the texture flipped both ways): the checks must fail
 
 typedef struct
 {
@@ -89,6 +94,8 @@ static int                      g_tex_plain;
 static int                      g_tex_sub;
 static int                      g_tex_mip;
 static int                      g_tex_fine;         // With the finer tiles (the big quads: a magnified texture)
+static int                      g_tex_cells;        // Repeated on the big quads (jo_3d_set_texture_grid())
+static int                      g_tex_narrow;       // Narrow: one level of tiles (G_MODE_NARROW)
 static unsigned short           g_pixels[G_TEX * G_TEX];
 static int                      g_current;
 static int                      g_frame;            // Frames of the view drawn
@@ -99,7 +106,7 @@ static int                      g_full_left;
  *  fragments see no difference) */
 #define G_POINTS                (6 * (G_ROOM_N + 1) * (G_ROOM_N + 1) + 6 * 4 + (G_GROUND_N + 1) * (G_GROUND_N + 1) + 4)
 #define G_POLYGONS              (6 * G_ROOM_N * G_ROOM_N + 6 + G_GROUND_N * G_GROUND_N + 1)
-#define G_ATTRIBUTES            (G_POLYGONS + 6 * G_ROOM_N * G_ROOM_N + 6 + 3 * G_GROUND_N * G_GROUND_N)
+#define G_ATTRIBUTES            (G_POLYGONS + 6 * G_ROOM_N * G_ROOM_N + 6 + 6 + 4 * G_GROUND_N * G_GROUND_N)
 #define G_HEAP_SIZE             (G_POINTS * sizeof(jo_pos3D_fixed) + G_POLYGONS * sizeof(jo_3d_polygon) + \
                                  G_ATTRIBUTES * sizeof(jo_3d_polygon_attribute) + 64)
 static char                     *g_heap;
@@ -260,13 +267,23 @@ static void                     g_create(void)
     img.height = G_TEX;
     img.data = g_pixels;
     g_tex_plain = jo_sprite_add(&img);
+    // (the bands both ways: its turned copy, see jo_3d_set_texture_bands_turned())
+    jo_3d_set_texture_bands_turned(g_tex_plain);
     g_first_sprite = g_tex_plain;
     g_tex_sub = jo_sprite_add(&img);
     g_tex_mip = jo_sprite_add(&img);
     g_tex_fine = jo_sprite_add(&img);
+    g_tex_cells = jo_sprite_add(&img);
+    jo_3d_set_texture_grid(g_tex_cells, 2 * G_ROOM_HALF / G_ROOM_N);
     JT_TRUE(jo_3d_set_texture_subdivision(g_tex_sub));
     JT_TRUE(jo_3d_set_texture_mipmaps(g_tex_mip));
     JT_TRUE(jo_3d_set_texture_subdivision_fine(g_tex_fine));
+    for (y = 0; y < G_TEX; ++y)
+        for (x = 0; x < G_NARROW_W; ++x)
+            g_pixels[y * G_NARROW_W + x] = JO_COLOR_RGB(x << 3, y << 3, (31 - x) << 3);
+    img.width = G_NARROW_W;
+    g_tex_narrow = jo_sprite_add(&img);
+    JT_TRUE(jo_3d_set_texture_subdivision(g_tex_narrow));
     g_heap = (char *)jo_malloc(G_HEAP_SIZE);
     g_heap_used = 0;
     g_mesh_count = 0;
@@ -295,6 +312,8 @@ static void                     g_create(void)
     g_set_texture(&g_room_variants[G_SCENE_ROOM_BIG], g_tex_fine, false);
     g_variant(&g_room_variants[G_SCENE_ROOM_BIG_PLAIN], g_room[1]);
     g_set_texture(&g_room_variants[G_SCENE_ROOM_BIG_PLAIN], g_tex_plain, false);
+    g_variant(&g_room_variants[G_SCENE_ROOM_CELLS], g_room[1]);
+    g_set_texture(&g_room_variants[G_SCENE_ROOM_CELLS], g_tex_cells, false);
     g_ground_variants[G_SCENE_GROUND_FLAT] = *g_ground;
     g_variant(&g_ground_variants[G_SCENE_GROUND_TEX], g_ground);
     g_set_texture(&g_ground_variants[G_SCENE_GROUND_TEX], g_tex_sub, false);
@@ -302,6 +321,12 @@ static void                     g_create(void)
     g_set_texture(&g_ground_variants[G_SCENE_GROUND_MIP], g_tex_mip, false);
     g_variant(&g_ground_variants[G_SCENE_GROUND_MIP_FLIP], g_ground);
     g_set_texture(&g_ground_variants[G_SCENE_GROUND_MIP_FLIP], g_tex_mip, true);
+    if (!g_variant(&g_ground_variants[G_SCENE_GROUND_PLAIN], g_ground))
+    {
+        jt_info("glitch: out of memory");
+        return;
+    }
+    g_set_texture(&g_ground_variants[G_SCENE_GROUND_PLAIN], g_tex_plain, false);
 }
 
 static void                     g_free(void)
@@ -326,12 +351,16 @@ static jo_3d_mesh               *g_mesh(const g_view * const v)
     jo_3d_mesh                  *mesh;
     int                         i;
 
+    jo_3d_set_texture_bands(g_tex_plain, true);
+    // (the mipmapped ground: each quad drawn as one command, see glitch.py check_mip())
+    jo_3d_set_texture_bands(g_tex_mip, false);
     switch (v->scene)
     {
         case G_SCENE_ROOM_GRID:
         case G_SCENE_ROOM_FLAT:
         case G_SCENE_ROOM_BIG:
         case G_SCENE_ROOM_BIG_PLAIN:
+        case G_SCENE_ROOM_CELLS:
             return (&g_room_variants[v->scene]);
         case G_SCENE_GROUND_MIP_FLIP:
             // (the known defect: drawn not flipped, the check expects it flipped)
@@ -341,6 +370,7 @@ static jo_3d_mesh               *g_mesh(const g_view * const v)
         case G_SCENE_GROUND_FLAT:
         case G_SCENE_GROUND_TEX:
         case G_SCENE_GROUND_MIP:
+        case G_SCENE_GROUND_PLAIN:
             return (&g_ground_variants[v->scene]);
         default:
             break;
@@ -361,7 +391,11 @@ static jo_3d_mesh               *g_mesh(const g_view * const v)
     if (v->mode == G_MODE_FLAT)
         jo_3d_set_mesh_polygon_color(mesh, g_flat(8), 0);
     else
-        jo_3d_set_mesh_polygon_texture(mesh, v->mode == G_MODE_SUB ? g_tex_fine : (v->mode == G_MODE_MIP ? g_tex_mip : g_tex_plain), 0);
+        jo_3d_set_mesh_polygon_texture(mesh, v->mode == G_MODE_SUB ? g_tex_fine : (v->mode == G_MODE_MIP ? g_tex_mip :
+                                       (v->mode == G_MODE_NARROW ? g_tex_narrow : g_tex_plain)), 0);
+    // (the known bad case: the texture flipped both ways)
+    mesh->data.attributes[0].direction = (unsigned short)((mesh->data.attributes[0].direction & ~JO_VDP1_DIRECTION_FLIP_MASK) |
+                                                          ((v->flags & G_F_CONTROL) ? JO_VDP1_DIRECTION_FLIP_MASK : 0));
     return (mesh);
 }
 
@@ -403,6 +437,9 @@ static void                     g_draw_mesh(jo_3d_mesh * const mesh, const g_vie
     else
         jo_3d_mesh_draw(mesh);
 }
+
+/* The near plane of the views (glitch.py: NEAR): the default of the engine, see JO_3D_DEFAULT_DISPLAY_LEVEL */
+#define G_NEAR_UNITS            (10)
 
 static void                     g_slave_draw(void)
 {
@@ -494,7 +531,7 @@ int                             t_glitch_steps(const bool quick, jt_step * const
         // The projection of the views (glitch.py: PD, NEAR, CX, CY)
         jt_group("glitch");
         JT_EQ(jo_3d_get_projection_distance(), JO_MULT_BY_65536(160));
-        JT_EQ(__jo_vdp1_near_clip(), JO_MULT_BY_65536(20));
+        JT_EQ(jo_3d_get_projection_distance() >> JO_3D_DEFAULT_DISPLAY_LEVEL, JO_MULT_BY_65536(G_NEAR_UNITS));
         JT_EQ(__jo_screen.width, 320);
         JT_EQ(__jo_screen.height, 240);
     }

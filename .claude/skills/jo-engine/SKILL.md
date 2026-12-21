@@ -105,7 +105,7 @@ Details and the costs: `references/performance.md`.
 | Debris, particles | `particle.h`: blood, shards, caps thrown with gravity, a spin and a floor (`jo_particle_add()`, `jo_particles_update()`), drawn by the game |
 | First person in cells | walking with gravity, sliding along the walls (`jo_cells_walker_move()`, `jo_cells_walker_fall()`), lines of sight (`jo_cells_is_line_clear()`, `jo_line_clear_function`), ways of the enemies (`path.h`: `jo_path_build()`), marks on the walls (`decal.h`), echo per room (`jo_audio_set_cell_reverbs()`), positioned sounds (`jo_audio_set_listener()`, `jo_audio_set_sound_position()`), camera view and world (`jo_3d_view_to_world()`, `jo_3d_world_to_view()`), auto aim (`jo_entities_auto_aim()`), entities shared by the 2 CPUs (`jo_entities_auto_slave_share()`). See `Documentation/cells_gameplay.md` and `Documentation/path.md` |
 | Debris, particles | `particle.h`: blood, shards, caps thrown with gravity, a spin and a floor (`jo_particle_add()`, `jo_particles_update()`), drawn by the game |
-| Files | `jo_fs_read_file()` (reads the files compressed by `jo_lz.py`), `jo_fs_open()` for streaming, `jo_fs_records_open()` and `jo_fs_records_read()` (records read ahead while the game runs, a frame never waits for the drive), `jo_fs_get_read_stats()` (the time of a loading); names of 12 characters at most, the case ignored |
+| Files | `jo_fs_read_file()` (reads the files compressed by `jo_lz.py`), `jo_fs_open()` for streaming, `jo_fs_records_open()` and `jo_fs_records_read()` (records read ahead while the game runs, a frame never waits for the drive), `jo_fs_get_read_stats()` (the time of a loading); names of 12 characters at most, the case ignored, `jo_fs_read_part_async_ptr()` (a part of a pack read in the background: the chunks of an open world) |
 | Sound | `jo_audio_load_wav()`, `jo_audio_load_pcm()`, `jo_audio_play_sound()`, `jo_audio_play_sound_on_channel()`, `jo_audio_set_channel_sample_rate()` (pitch), `jo_audio_random_sample_rate()` (a sound played again does not sound repeated), `jo_audio_play_music()` (a WAV streamed, PCM or IMA ADPCM), `jo_audio_set_music_volume()`, `jo_audio_play_cd_track()`, `jo_audio_stream_open()` and `jo_audio_stream_write()` (a ring of samples fed by the game: the sound of a video, voices); with `JO_COMPILE_WITH_AUDIO_DRIVER_MODULE = 1` the 68000 decodes the IMA ADPCM (`JO_AUDIO_DRIVER_IMA_MAX_RATE`); with `JO_COMPILE_WITH_AUDIO_DSP_MODULE = 1` the echo of a room: `jo_audio_set_reverb()`, `jo_audio_reverb_presets`, `jo_audio_get_reverb_response()` (dry sounds: less sound RAM) |
 | A 3D view in a texture | `render_to_image.h` (`jo_3d_render_to_image_init()`) |
 | Save | `backup.h` |
@@ -114,17 +114,34 @@ Details and the costs: `references/performance.md`.
 ## 3D without glitches (short)
 
 The VDP1 has no z-buffer: the engine draws the polygons from the farthest to the nearest, one depth per polygon, and
-maps the whole texture on each quad. So: quads rather than triangles, no polygon laid on another one, nothing hidden
-inside a volume, the corners in order (they orient the texture and the face), the right sort for the small parts, a
-gouraud that never goes over 1.0 on light textures. Check each model with `jo_model.py --check-sort`. A scenery is
-made by a Python generator (`jo_mesh.py`, its checks stop the build), never built in C; its halos come from the faces
-that emit light, drawn in the additive transparency layer with masks. Details: `references/3d.md`.
+maps the whole texture on each quad. So: quads rather than triangles, no polygon laid on another one, no polygon going
+through another one (its part inside the other is seen, then hidden, as the camera moves: `jo_mesh.check_crossing()`;
+a generator puts and cuts its objects on the ground as it is drawn, `jo_mesh.GroundHeights` and
+`jo_mesh.trim_to_ground()`), nothing hidden inside a volume, the corners in order (they orient the texture and the face), the right sort for the small parts, a
+gouraud that never goes over 1.0 on light textures, the big textured quads near the camera drawn in parts (a polygon cut
+by the near plane or the screen otherwise fans its texture out), the lines of the ground as bands of their own. No face
+turned toward the inside of a volume (its back outside: a hole) and no face never seen (inside a part, against another
+face): `jo_model.py` and `jo_mesh.write()` remove the faces never seen, the generator checks each whole object with
+`jo_mesh.check_volume()`, `jo_model.py --check-hidden` checks a JOM file. Check each model with `jo_model.py
+--check-sort`. A scenery is made by a Python generator (`jo_mesh.py`, its checks stop the build), never built in C; its
+halos come from the faces that emit light, drawn in the additive transparency layer with masks. Details:
+`references/3d.md`.
+
+## Open world (short)
+
+A map where the player goes anywhere (a city, a country) is cut in small chunks (32 m) from its first version and read
+from the CD around the player: rings of chunks per level of detail (near, far, very far), fixed slots, one pack file
+with its parts on whole sectors (`jo_fs_read_part_async_ptr()`, the parts that follow on the disc read together), one
+model created per frame, the nearest first. Nothing whose size follows the size of the map in RAM or VRAM: the map can
+grow 10 times. The view distance is what the frame rate leaves after the detail: short, fog on its end over the far
+models only, the chunks entering inside the fog. Details: `references/open-world.md`.
 
 ## References
 
 - `references/performance.md`: the costs of the CPUs, of the memories, of the loadings, of the VDP1 and of the VDP2, and
   how to share the work between the 2 CPUs.
 - `references/3d.md`: models, textures, sorts, levels of detail, terrains, transparency, checks.
+- `references/open-world.md`: a map read around the player (chunks, rings, pack file), the view distance and the detail.
 - `references/assets.md`: the tools of the engine (models, levels, images, sounds, compression) and the CD.
 - `references/porting.md`: porting a game from another platform (C, C++, a PC engine) to the Jo Engine.
 - `references/diagnose.md`: a game too slow, a crash, a glitch: what to measure and where to look.

@@ -16,7 +16,7 @@ Documentation: https://www.jo-engine.org/doxygen/
 
 - Drives the Saturn hardware directly: 2 SH-2 CPUs, SCU, VDP1, VDP2, SMPC, sound, CD-ROM.
 - 2D: sprites and animations, sprite packs of 16 colors, TGA images, tilesets, maps, tile maps made with Tiled, VDP2 backgrounds and planes, line scroll, mode 7, transparency, vertical screen (TATE), 2D physics and collisions.
-- 3D: models and levels in the engine's binary formats (`.JOM`, `.JOL`) converted from OBJ or glTF, skeletons, camera, matrices, gouraud shading, lights, fog, cel shading, environment mapping and chrome, bump mapping, water, transparency, render to image, stereoscopy for anaglyph glasses, vertex animation, levels of detail.
+- 3D: models and levels in the engine's binary formats (`.JOM`, `.JOL`) converted from OBJ or glTF, skeletons, free and orbit cameras, matrices, gouraud shading, scenes drawn from a level file, baked lights, lamps, point lights and glows, reflection in a floor, fog, cel shading, environment mapping and chrome, bump mapping, water, transparency, render to image, stereoscopy for anaglyph glasses, vertex animation, levels of detail.
 - Fixed point math (`jo_fixed`), angles, vectors, random, lists, memory allocator, DMA, the slave CPU.
 - Sound: PCM sounds, streamed music, CD audio tracks, a sound driver on the 68000, MOD and XM tracker songs, reverberation.
 - Input: pad, analog pad, wheel, mission stick, light gun, mouse, keyboard, multitap; backup memory, serial link, video.

@@ -40,14 +40,21 @@
 # define CRATE_SINK         (9)
 /** @brief Depth bias of the crates: drawn over the water around them (the part under the surface is not hidden) */
 # define CRATE_BIAS         (-48)
+/* The camera around the crates: its distance, its height over the water, how it turns (at each frame on its own, for each tick of 1/60 s with
+   the pad) */
+# define CAMERA_DISTANCE     (220)
+# define CAMERA_HEIGHT       (60)
+# define CAMERA_HEIGHT_MIN   (16)
+# define CAMERA_HEIGHT_MAX   (200)
+# define CAMERA_START_ANGLE  JO_DEG_TO_ANGLE(180)
+# define CAMERA_AUTO_TURN    (20)
+# define CAMERA_TURN_SPEED   (100)
 
-static jo_camera            cam;
+static jo_3d_orbit_camera   cam;
 static jo_water             *sea;
 static jo_3d_quad           crate[6];
 static jo_water_floating    crates[CRATE_COUNT];
 static jo_angle             crate_heading[CRATE_COUNT];
-static jo_angle             orbit;
-static int                  height = 60;
 static int                  look = JO_WATER_LOOK_TROPICAL_TEAL;
 static int                  swell = JO_WATER_SWELL_CHOPPY;
 
@@ -117,19 +124,12 @@ static void                 change_water(void)
 
 static void                 my_draw(void)
 {
-    int                     cam_x;
-    int                     cam_z;
+    jo_pos3D_fixed          eye;
     int                     k;
 
     // The pad
-    if (jo_is_pad1_key_pressed(JO_KEY_LEFT))
-        orbit += 200;
-    if (jo_is_pad1_key_pressed(JO_KEY_RIGHT))
-        orbit -= 200;
-    if (jo_is_pad1_key_pressed(JO_KEY_UP))
-        height = JO_MIN(200, height + 1);
-    if (jo_is_pad1_key_pressed(JO_KEY_DOWN))
-        height = JO_MAX(16, height - 1);
+    jo_3d_orbit_camera_move(&cam, jo_input_keys_axis(JO_INPUT_PORT1_FIRST_DEVICE, JO_KEY_RIGHT, JO_KEY_LEFT), 0,
+                            jo_input_keys_axis(JO_INPUT_PORT1_FIRST_DEVICE, JO_KEY_UP, JO_KEY_DOWN));
     if (jo_is_pad1_key_down(JO_KEY_A))
         drop_crates();
     if (jo_is_pad1_key_down(JO_KEY_B))
@@ -142,17 +142,14 @@ static void                 my_draw(void)
         swell = (swell + 1) % JO_WATER_SWELL_COUNT;
         change_water();
     }
-    orbit += 20;
-    // The camera: around the crates, looking at them (y down: the camera above the water is at y < 0)
-    cam_x = jo_fixed2int(jo_sin_angle(orbit) * 220);
-    cam_z = jo_fixed2int(jo_cos_angle(orbit) * 220);
-    jo_3d_camera_set_viewpoint(&cam, cam_x, -height, cam_z);
-    jo_3d_camera_set_target(&cam, 0, 0, 0);
+    // The camera: around the crates, looking at them
+    cam.yaw += CAMERA_AUTO_TURN;
+    jo_3d_orbit_camera_get_position(&cam, &eye);
     // The waves at the time of the frame, the crates on them, then the water and the crates drawn
-    jo_water_update(sea, (int)jo_core_get_vblank_count(), cam_x, -height, cam_z, (jo_angle)(orbit + 32768));
+    jo_water_update(sea, (int)jo_core_get_vblank_count(), jo_fixed2int(eye.x), jo_fixed2int(eye.y), jo_fixed2int(eye.z), cam.yaw);
     for (JO_ZERO(k); k < CRATE_COUNT; ++k)
         jo_water_float(sea, &crates[k]);
-    jo_3d_camera_look_at(&cam);
+    jo_3d_orbit_camera_look_at(&cam);
     jo_water_draw_with(sea, draw_crates, JO_NULL);
     jo_printf(1, 1, "Water: arrows, A drop, B look, C swell");
 }
@@ -163,7 +160,12 @@ void                        jo_main(void)
 
     // (the sky: the color of the back screen, behind the water)
     jo_core_init(JO_COLOR_RGB(120, 180, 236));
-    jo_3d_camera_init(&cam);
+    jo_3d_orbit_camera_init(&cam, jo_int2fixed(CAMERA_DISTANCE), jo_int2fixed(CAMERA_HEIGHT));
+    cam.height_min = jo_int2fixed(CAMERA_HEIGHT_MIN);
+    cam.height_max = jo_int2fixed(CAMERA_HEIGHT_MAX);
+    cam.rise_speed = JO_FIXED_1_DIV_2;
+    cam.turn_speed = CAMERA_TURN_SPEED;
+    cam.yaw = CAMERA_START_ANGLE;
     // The water: the default configuration, a look (see jo_water_config_look())
     jo_water_default_config(&config);
     jo_water_config_look(&config, (jo_water_look_kind)look);

@@ -213,10 +213,12 @@ Modules
 | \ref tilemap.h | Maps of tiles made with the Tiled editor, on a scroll screen of the VDP2 (\ref tilemap) |
 | \ref tate.h | The vertical screen, the TV on its side (\ref tate) |
 | \ref mode7.h | Mode 7 floor |
-| \ref 3d.h | 3D meshes, camera, matrices, texture subdivision, slave CPU rendering |
+| \ref 3d.h | 3D meshes, camera, free camera and orbit camera, matrices, texture subdivision, reflection in a floor, slave CPU rendering |
 | \ref model.h | 3D models (.JOM files, see \ref model_format) made by `Compiler/COMMON/jo_model.py`, skeletons and poses |
-| \ref light.h | Point lights baked in the gouraud tables of the meshes |
-| \ref glow.h | Glows: the halo of light around a lamp (VDP2 layers) |
+| \ref light.h | Point lights on the static meshes (their gouraud tables): lamps switched, flickering, moving, with shadows (\ref lighting_guide) |
+| \ref glow.h | Glows: the halo of light around a lamp (VDP2 layers or the transparency layer), its reflection in a floor |
+| \ref light_trails.h | Light trails: the ribbon left behind a moving light |
+| \ref box_shadow.h | The shadow of an object on flat ground, hard or soft |
 | \ref bump.h | Bump mapping: the relief of a texture lit by the light of the 3D (.JBM materials made by `jo_bump.py`) |
 | \ref render_to_image.h | The VDP1 draws into an image: a monitor, a rear-view mirror, a live reflection |
 | \ref transparency.h | Real transparency of the 3D polygons and of the sprites |
@@ -247,6 +249,8 @@ Modules
 |--------|---------|
 | \ref level.h | Levels (.JOL files, see \ref level_format), written by `Compiler/COMMON/jo_level` |
 | \ref level_format.h | The sections of a level file |
+| \ref scene.h | The scene of a level: its models, its lamps, the reflection in its floor and its collisions loaded and drawn from the file (\ref scene_guide) |
+| \ref lamp.h | The lamps of a level: baked or point lights, with their halo and what they do (flicker, pulse, color) |
 | \ref cell.h | Cells and portals: the rooms of an inside level, the visibility |
 | \ref entity.h | Entities: doors, explosives, triggers, actors (animated models), enemies |
 | \ref path.h | The ways through a level for the enemies (\ref path) |
@@ -279,11 +283,15 @@ Guides
 
 | Page | Content |
 |------|---------|
+| \ref texture_perspective_guide | The textures drawn without perspective by the VDP1: what the engine corrects by itself, the settings of a texture, their cost, the size of the quads |
+| \ref lighting_guide | The ways to light a game and what each one costs: baked light, color lookup tables, the VDP2, point lights, why the lights that move are used sparingly, glows and shadows |
+| \ref scene_guide | The scene of a level: models, lamps, reflection and collisions from a JOL file, how to make the level |
 | \ref water_guide | The sea and its waves, the objects on and under the water, the sun and its lens flare (\ref water.h, \ref sun.h) |
-| \ref porting_guide | Porting a game from another console or a PC: the order of the work, the traps, the functions that replace the usual calls |
+| \ref porting_guide | Porting a game from another console or a PC: the order of the work, the traps, the functions that replace the usual calls, a 3D racing game made of triangles and UV |
 | \ref memory_guide | The memory of a game: the size of the engine, the low work RAM, the tables, a program too big |
 | \ref performance_guide | The settings of the VDP1 on by default (high speed shrink, flat gouraud) and the code in the low work RAM |
 | \ref coordinates_3d_guide | The axes of the 3D (Y down, Z into the screen), its units, the angles and the matrices |
+| \ref depth_sorting_guide | The draw order of the 3D without depth buffer: the sort keys of the materials, the depth biases (of the game, of the slave CPU, of the reflection, of the instances of a scene), finding a wrong order |
 | \ref streaming_guide | Streams, frame buffer and the 2 CPUs on one work |
 | \ref cells_gameplay | Walking, marks, echoes, aim and debris in a level of cells |
 | \ref tate | The vertical screen (TATE) |
@@ -297,7 +305,7 @@ generated from the schema of `Compiler/COMMON/jo_level`.
 Samples
 -------
 
-The `Samples` folder contains about 65 demos (sprites, 3D, 3D models, environment mapping, chrome, bump mapping,
+The `Samples` folder contains about 65 demos (sprites, 3D, 3D models, lights and baked lights, environment mapping, chrome, bump mapping,
 stereoscopy, cel shading, VDP2 planes, tile maps, mode 7, audio, reverberation, tracker music, video, backup, gamepads, mouse,
 keyboard, a first person shooter, C++, etc). They are the best way to learn how
 to use each module.

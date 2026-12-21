@@ -44,25 +44,38 @@ SUBDIVISION_FINE = jo_model.MAT_SUBDIVISION_FINE
 HIGH_SPEED_SHRINK = jo_model.MAT_HIGH_SPEED_SHRINK
 
 
+# The colors of a 16 colors texture (the color 0 transparent, the color 15 the end code of the VDP1) and the passes of
+# their k-means
+QUANTIZE_COLORS = 14
+QUANTIZE_PASSES = 20
 # The width of a color lookup table alone (Texture.table()): a texture of 8 x 1, the smallest of the VDP1
 TABLE_WIDTH = 8
+# A texture drawn with the pixels of another one and its own table (Texture.table_over()): the drawings are the same if
+# its pixels are this near to their colors in the table (the root mean square, 0 to 255 a channel: about the error of
+# its own 16 colors; a different drawing is 3 to 10 times farther)
+RECOLOR_MAX_ERROR = 16
 # A material without a table of its own in the "MLUT" chunk (-1 as s16)
 NO_LUT = 0xFFFF
+# A material without a color of the palette in the "MPAL" chunk
+NO_PALETTE = 0xFFFF
+# The colors of a bank of a palette: a 16 colors texture of a palette material starts at a multiple of it
+PALETTE_BANK = 16
 # Two quads in the same plane that overlap (check_overlap()): their planes within OVERLAP_DISTANCE meters, their normals
 # within OVERLAP_ANGLE, their common part more than OVERLAP_PART of the smaller one. The VDP1 has no z-buffer: the
 # painter's sort draws one or the other at each frame (a plate on a wall, a band of ground folded in a turn)
 OVERLAP_DISTANCE = 0.05
+# Two polygons that go through each other (check_crossing()): each one goes this far (meters) on both sides of the plane of
+# the other, along a crossing as long. Touching (a shared edge, a corner on a face, a face on another, a vertex put on the
+# ground 2 cm over it beside a fold of the ground) is not a crossing
+CROSSING_DEPTH = 0.03
+# The writer refuses a model with polygons through each other (write()); a warning only: a model holding several levels
+# of detail (or parts never drawn together) is checked as one piece here, the generator checks what is drawn together
+# (Mesh.drawn_together)
+CROSSING_FATAL = False
 OVERLAP_ANGLE = math.radians(2)
 OVERLAP_PART = 0.01
-# A thin line of contrast in the texture of a polygon drawn in parts near the camera (check_fine_lines()): the texels
-# brighter or darker than their neighborhood (FINE_LINE_AREA x FINE_LINE_AREA) by FINE_LINE_CONTRAST in a row or a column
-# of FINE_LINE_PART of the texture at least. The part of a polygon through the near plane is drawn with its whole tile
-# (the VDP1 can't start a texture at any column): squeezed by up to a tile (16 texels of a 32 x 32 texture in 2 x 2 parts,
-# when the VDP1 commands of the frame are many): the line becomes a diagonal across the ground (the middle line of a
-# road, 13/12/2026). A marking is a band of its own (geometry, without texture)
-FINE_LINE_CONTRAST = 48
-FINE_LINE_AREA = 5
-FINE_LINE_PART = 0.25
+# A decal (a lamp, a plate on a body, sorted on its nearest corner) this far in front of the quad under it at least (m)
+DECAL_GAP = 0.003
 # The views of the game (Mesh.check_game_views()): the part of the pixels of a view drawn wrong over which it fails
 GAME_VIEW_MAX_PART = 0.002
 # The part of a view of the game that may be a hole: empty under a drawn pixel of its column (the background seen through
@@ -74,12 +87,26 @@ GAME_VIEW_HOLE_REACH = 30.0
 # The commands of the VDP1 in the views of the game (count_commands()): the screen of the game and the projection of the
 # engine (its default: 90 degrees across 320 pixels), the plane near the camera (Saturn units). A polygon of less than
 # TINY_PIXELS on the screen (a dot, a sliver of a pixel seen on its edge) costs a command, a transform and a sort for
-# pixels that its neighbors draw too: far away, a scenery needs a far version (13/12/2026: 60 % of the commands of the
-# racing effects demo were tiny, its circuit drawn whole and near everywhere)
+# pixels that its neighbors draw too: far away, a scenery needs a far version
 GAME_SCREEN = (320, 224)
 GAME_FOCAL = 160.0
 GAME_NEAR = 4.0
 TINY_PIXELS = 6.0
+# The perspective of the textures (check_perspective()). The VDP1 maps a texture without perspective: the engine draws
+# the near polygons in parts for it (a material with SUBDIVISION: its tiles kept in the VRAM; a material without setting:
+# in bands, and with tiles made in the VRAM left when its polygons need them). A material with SUBDIVISION_NEAR turns
+# this off: its quads are cut only through the near plane, drawn as one from any distance. Next to the camera the
+# texture of a long quad slides: the lines of a window, of a door, of bricks bend and its parts are not the same size.
+# How near the camera of a game comes to the polygons of a near model (meters; Mesh.closest for a model)
+GAME_CLOSEST = 1.0
+# The slide of the texture of a quad drawn as one that stops write() (pixels, by the rule of the engine: its size on the
+# screen x the spread of its depths / (2 x their sum); 8 for a polygon drawn in 2 x 2 parts, 4 times more in 4 x 4)
+SLIDE_MOST = 32.0
+# A texture whose slide is seen: the difference between texels next to each other (levels of 255, the one that 5 % of
+# them pass: the frame of a window, the joints of bricks; the grain of asphalt, of sand, of plaster is under it)
+SLIDE_CONTRAST = 48
+# False: write() prints a warning instead of stopping
+PERSPECTIVE_FATAL = True
 
 
 def user(n):
@@ -122,14 +149,14 @@ class Texture:
         px = self.rgb[self.alpha].reshape(-1, 3).astype(np.float64)
         # (the color 0 of a 16 colors texture is transparent, the color 15 is the end code of the VDP1: 2 of them on a
         # line of the texture stop the line, the background is seen through it; 14 colors for the pixels)
-        n = 14
+        n = QUANTIZE_COLORS
         rng = np.random.default_rng(len(self.name))
         uniq = np.unique((px // 8).astype(int), axis=0) * 8 + 4
         if len(uniq) <= n:
             centers = uniq.astype(np.float64)
         else:
             centers = px[rng.choice(len(px), n, replace=False)]
-            for _ in range(20):
+            for _ in range(QUANTIZE_PASSES):
                 d = ((px[:, None, :] - centers[None]) ** 2).sum(-1)
                 lab = d.argmin(1)
                 for k in range(n):
@@ -160,6 +187,29 @@ class Texture:
         t.index = np.zeros((1, TABLE_WIDTH), np.uint8)
         assert len(name) < 16 and len(t.palette) == 16
         return t
+
+    def table_over(self, name, reference, max_error=RECOLOR_MAX_ERROR):
+        """A color lookup table (Texture.table()) that draws the pixels of reference (a 16 colors texture of the same size
+        and the same drawing) in the colors of this texture: the same drawing in other colors costs a table of 32 bytes in
+        the VRAM, not a texture (the paints of a car, the colors of a facade). Each color of the table: the mean of the
+        pixels of this texture where reference has it. None if the drawings differ (its pixels farther than max_error from
+        their colors: the root mean square, 0 to 255)"""
+        if not reference.colors16 or self.rgb.shape != reference.rgb.shape or not np.array_equal(self.alpha, reference.alpha):
+            return None
+        rgb = self.rgb.astype(np.float64)
+        palette = [0] * 16
+        colors = np.zeros((16, 3))
+        for k in range(1, 16):
+            sel = reference.index == k
+            if sel.any():
+                colors[k] = rgb[sel].mean(0)
+                palette[k] = rgb555(*np.clip(np.round(colors[k]), 0, 255))
+            else:
+                palette[k] = reference.palette[k]
+        error = (colors[reference.index] - rgb)[reference.index > 0]
+        if error.size and np.sqrt((error ** 2).mean()) > max_error:
+            return None
+        return Texture.table(name, palette)
 
     def crop(self, name, x, y, w, h):
         """A part of the texture (x, w: multiples of 8), the same colors (16 colors: the same table, no new quantization)"""
@@ -192,18 +242,81 @@ class Texture:
         return jo_model.texture_record(self.name, w, h, v.astype('>u2').tobytes())
 
 
+def _kmeans(px, n, rng):
+    """The n colors of a set of pixels (rows of channels): the centers of a k-means"""
+    uniq = np.unique((px // 8).astype(int), axis=0) * 8 + 4
+    if len(uniq) <= n:
+        return uniq.astype(np.float64)
+    centers = px[rng.choice(len(px), n, replace=False)]
+    for _ in range(QUANTIZE_PASSES):
+        lab = ((px[:, None, :] - centers[None]) ** 2).sum(-1).argmin(1)
+        for k in range(n):
+            sel = px[lab == k]
+            centers[k] = sel.mean(0) if len(sel) else px[rng.integers(len(px))]
+    return centers
+
+
+def quantize_together(textures, apart=None, apart_colors=0):
+    """The same drawing in several colors (16 colors textures of the same size and transparency): one index of colors
+    for all of them (k-means on the colors of each pixel in all the textures), each texture its own table (the means of
+    its pixels of each index). Texture.table_over() then draws them all with the pixels of the first one and a table each
+    (32 bytes of VRAM instead of a texture).
+    apart: a mask of texels (h x w, the same in all the textures) quantized on their own in the last apart_colors indices
+    (1 + QUANTIZE_COLORS - apart_colors...), from the darkest to the lightest: entries of the tables that a game changes
+    alone (windows lit at night, a blinking sign)"""
+    first = textures[0]
+    mask = first.alpha
+    for t in textures:
+        assert t.colors16 and t.rgb.shape == first.rgb.shape and np.array_equal(t.alpha, mask)
+    rng = np.random.default_rng(len(first.name))
+    groups = [(mask, QUANTIZE_COLORS, 1)]
+    if apart is not None and apart_colors > 0:
+        assert apart.shape == mask.shape and 0 < apart_colors < QUANTIZE_COLORS
+        groups = [(mask & ~apart, QUANTIZE_COLORS - apart_colors, 1),
+                  (mask & apart, apart_colors, 1 + QUANTIZE_COLORS - apart_colors)]
+    index = np.zeros(mask.shape, np.uint8)
+    tables = [[0x8000] * 16 for _ in textures]
+    for v in range(len(textures)):
+        tables[v][0] = 0
+    for (m, n, first_index) in groups:
+        if not m.any():
+            continue
+        px = np.concatenate([t.rgb[m].reshape(-1, 3).astype(np.float64) for t in textures], axis=1)
+        centers = _kmeans(px, n, rng)
+        if first_index > 1:
+            centers = centers[np.argsort(centers[:, :3].sum(1))]
+        lab = ((px[:, None, :] - centers[None]) ** 2).sum(-1).argmin(1)
+        index[m] = lab + first_index
+        for v in range(len(textures)):
+            for k, c in enumerate(np.clip(np.round(centers[:, 3 * v:3 * v + 3]), 0, 255)):
+                tables[v][first_index + k] = rgb555(*c)
+    for v, t in enumerate(textures):
+        t.index = index.copy()
+        t.palette = tables[v]
+
+
 class Material:
     """A material: color (0 to 255, the polygons without texture), texture (Texture or None), flags (DUAL_PLANE...,
     user()), value (the value of the game), lut (a 16 colors Texture, or Texture.table(): the pixels of the texture drawn
-    with its color lookup table, the "MLUT" chunk; None: the table of the texture)"""
+    with its color lookup table, the "MLUT" chunk; None: the table of the texture). slide_ok: the texture may slide on
+    its quads next to the camera (see check_perspective(): a texture whose lines must stay straight needs SUBDIVISION).
+    palette: the color of the material in the palette of the game (jo_3d_set_model_palette(), the "MPAL" chunk: the models
+    of the 640 and 704 pixels modes, whose VDP1 draws only palette colors): the index of its color (1 to 255) without
+    texture, the first color of a bank of 16 colors (a multiple of 16) for a 16 colors texture, whose texel i takes the
+    color palette + i; None: the RGB color and the table of the texture"""
 
-    def __init__(self, name, color=(255, 255, 255), texture=None, flags=GOURAUD, value=0, lut=None):
+    def __init__(self, name, color=(255, 255, 255), texture=None, flags=GOURAUD, value=0, lut=None, slide_ok=False,
+                 palette=None):
+        assert palette is None or (0 < palette < 256 if texture is None else palette % PALETTE_BANK == 0 and palette < 256), \
+            '%s: palette %r' % (name, palette)
+        self.palette = palette
         self.name = name
         self.color = tuple(int(round(v)) for v in color) if texture is None else color
         self.texture = texture
         self.flags = flags
         self.value = value
         self.lut = lut
+        self.slide_ok = slide_ok
 
 
 def game_view_rays_down(eye, target, xx, yy, w, h, focal, reach=GAME_VIEW_HOLE_REACH):
@@ -221,14 +334,58 @@ def game_view_rays_down(eye, target, xx, yy, w, h, focal, reach=GAME_VIEW_HOLE_R
     return t * np.sqrt(rx * rx + rz * rz) < reach
 
 
+# A quad without texture that is folded (its 2 triangles more than 8 degrees apart) is refused by Mesh.quad(): the
+# generator gives quads that stay flat (a row of points more: see Mesh.flat_quads()). True: such a quad is cut in 2
+# triangles as before (the old generators: a triangle only when there is no other choice)
+ALLOW_TRIANGLES = False
+
+# The brightest corner color of a quad (1.0: the texture as it is)
+CORNER_COLOR_MOST = 1.9
+
+
+def lights(ambient, sources=()):
+    """The light of the points of a grid (see Mesh.grid()): ambient (r, g, b, 1.0 the texture as it is) plus point lights
+    [(position, (r, g, b), radius)] (world, meters), each one fading to nothing at its radius (1 - (d / radius)^2), times
+    the cosine of its direction on the face (a face turned away gets nothing)"""
+    amb = np.asarray(ambient, float)
+    src = [(np.asarray(p, float), np.asarray(c, float), float(r)) for p, c, r in sources]
+
+    def light(point, normal):
+        total = amb.copy()
+        for pos, color, radius in src:
+            d = pos - point
+            dist = float(np.linalg.norm(d))
+            if dist >= radius:
+                continue
+            facing = float(np.dot(d, normal)) / dist if dist > 1e-9 else 1.0
+            if facing <= 0:
+                continue
+            total += color * (1.0 - (dist / radius) ** 2) * facing
+        return tuple(np.minimum(total, CORNER_COLOR_MOST))
+    return light
+
+
 class Mesh:
     """Polygons of a model. A quad: 4 points (world, meters), a material, 4 corner colors (1.0 = the texture as it is,
-    up to 1.9), the normal (world: computed if None)"""
+    up to 1.9), the normal (world: computed if None). ground: see self.ground; near: see self.near"""
 
-    def __init__(self):
+    def __init__(self, ground=None, near=True):
         self.points = []
         self.index = {}
         self.quads = []                 # (v0..v3, material, colors, normal)
+        # The h of the ground under the model (meters): the camera stays over it, the faces seen only from under it are
+        # never seen (the walls of a building without floor turned inward: see check_hidden()). None: no ground
+        self.ground = ground
+        # The camera can come near its polygons (a level, the near model of a scenery). False: a model seen from far only
+        # (a far level of detail)
+        self.near = near
+        # How near the camera comes to its polygons (meters, see check_perspective()). None: GAME_CLOSEST
+        self.closest = None
+        self.hidden_removed = 0         # The faces never seen removed by write()
+        # The polygons that the game draws together: a list of sets of ranges (first, count), as given to
+        # jo_3d_mesh_draw_ranges() (a wheel: its face or the blurred face spinning fast, never both); the overlaps and
+        # crossings are checked inside each set only. None: the whole mesh, always
+        self.drawn_together = None
 
     def point(self, p):
         key = tuple(int(round(c / UNIT * 16)) for c in p)
@@ -251,8 +408,12 @@ class Mesh:
             colors.append(colors[2])
         if normal is None:
             # (the corners in the order of the texture seen from the front: top left, top right, bottom right;
-            # in the world frame (h up, a mirror of the Saturn frame) the front is then cross(1 - 0, 2 - 0))
-            normal = np.cross(c[1] - c[0], c[2] - c[0])
+            # in the world frame (h up, a mirror of the Saturn frame) the front is then cross(1 - 0, 2 - 0); across its
+            # diagonals, the mean plane of a quad that is not flat: the plane of its first 3 corners only, a strip of
+            # 15 cm folded at the end of a blend lay in the plane of the strip beside it, see check_overlap())
+            normal = np.cross(c[2] - c[0], c[3] - c[1])
+            if np.linalg.norm(normal) < 1e-9:
+                normal = np.cross(c[1] - c[0], c[2] - c[0])
             if np.linalg.norm(normal) < 1e-9:
                 normal = np.cross(c[2] - c[0], c[3] - c[0])
         n = np.asarray(normal, float)
@@ -276,6 +437,12 @@ class Mesh:
         # winding of its corners on the screen: a folded quad (a crest of a hill) can be skipped while one of its
         # halves faces the camera (a hole). A textured quad is kept whole (a texture is mapped on each polygon)
         if material.texture is None and self.folded(c):
+            if not ALLOW_TRIANGLES:
+                m = np.mean(c, axis=0)
+                raise ValueError('%s: a quad folded by %.0f degrees at (%.2f, %.2f, %.2f) m: give it in flat parts '
+                                 '(Mesh.flat_quads()), not 2 triangles' %
+                                 (material.name, math.degrees(min(self.fold_angle(c[0], c[1], c[2], c[3]),
+                                                                  self.fold_angle(c[1], c[2], c[3], c[0]))), m[0], m[1], m[2]))
             # (the diagonal of the fold: the one whose triangles are the most flat with each other)
             d02 = self.fold_angle(c[0], c[1], c[2], c[3])
             d13 = self.fold_angle(c[1], c[2], c[3], c[0])
@@ -292,6 +459,42 @@ class Mesh:
             return
         self.quads.append((idx, material, colors, n))
 
+    def grid(self, corners, material, cells=(1, 1), colors=None, light=None, normal=None):
+        """A big quad as a grid of cells (cells: (along the lines of the texture, across them)), each one with the whole
+        texture (it repeats once per cell): the VDP1 maps a texture without perspective, on small cells it doesn't fan
+        out, and the engine has nothing to cut at run time. The points of the grid are shared (no crack); their colors:
+        the corner colors (bilinear) times light(point, normal) (see lights()): the light computed at each point of the
+        grid, smooth across the cells (the gouraud of the VDP1 between the points). Returns the number of cells"""
+        c = [np.asarray(p, float) for p in corners]
+        nu, nv = max(1, int(cells[0])), max(1, int(cells[1]))
+        base = [tuple(x) for x in (colors if colors is not None else [(1.0, 1.0, 1.0)] * 4)]
+        if normal is None:
+            normal = np.cross(c[1] - c[0], c[2] - c[0])
+        n = np.asarray(normal, float)
+        n = n / max(np.linalg.norm(n), 1e-12)
+        pts = {}
+        cols = {}
+        for j in range(nv + 1):
+            for i in range(nu + 1):
+                a, b = i / nu, j / nv
+                w = ((1 - a) * (1 - b), a * (1 - b), a * b, (1 - a) * b)
+                pts[i, j] = sum(wk * ck for wk, ck in zip(w, c))
+                col = np.array([sum(wk * base[k][d] for k, wk in enumerate(w)) for d in range(3)])
+                if light is not None:
+                    col = col * np.asarray(light(pts[i, j], n), float)
+                cols[i, j] = tuple(np.minimum(col, CORNER_COLOR_MOST))
+        for j in range(nv):
+            for i in range(nu):
+                keys = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)]
+                self.quad([pts[k] for k in keys], material, [cols[k] for k in keys], n)
+        return nu * nv
+
+    def grid_size(self, corners, cell):
+        """The cells of a grid (see grid()) of about cell meters: (along the edge 0-1, along the edge 0-3)"""
+        c = [np.asarray(p, float) for p in corners]
+        return (max(1, int(round(max(np.linalg.norm(c[1] - c[0]), np.linalg.norm(c[2] - c[3])) / cell))),
+                max(1, int(round(max(np.linalg.norm(c[3] - c[0]), np.linalg.norm(c[2] - c[1])) / cell))))
+
     @staticmethod
     def fold_angle(a, b, c, d):
         """The angle between the triangles (a, b, c) and (a, c, d) (radians)"""
@@ -304,6 +507,24 @@ class Mesh:
 
     def folded(self, c, limit=math.radians(8)):
         return min(self.fold_angle(c[0], c[1], c[2], c[3]), self.fold_angle(c[1], c[2], c[3], c[0])) > limit
+
+    def flat_quads(self, corners, material, colors=None, normal=None, most=8):
+        """A quad given in parts along its edges 0-1 and 3-2 (its texture or its colors cut the same way: a texture whose
+        quad is cut needs its parts, see Texture.crop()) where it is folded: 1, 2, 4... parts up to most, the first count
+        whose parts are all flat (a T-junction on the edges 0-3 and 1-2 only if the neighbors are cut differently: cut
+        the quads that share these edges the same way)
+        @return The number of parts"""
+        c = [np.asarray(p, float) for p in corners]
+        parts = 1
+        while True:
+            pts = [(c[0] + (c[1] - c[0]) * k / parts, c[3] + (c[2] - c[3]) * k / parts) for k in range(parts + 1)]
+            quads = [[pts[k][0], pts[k + 1][0], pts[k + 1][1], pts[k][1]] for k in range(parts)]
+            if parts >= most or not any(self.folded(q) for q in quads):
+                break
+            parts *= 2
+        for q in quads:
+            self.quad(q, material, colors=colors, normal=normal)
+        return parts
 
     def triangle(self, pts, material, colors, n):
         """A triangle as a quad (A, B, C, C): its shortest edge first (A-B: the VDP1 draws it in fewer lines), the
@@ -463,8 +684,8 @@ def count_commands(items, cameras, choose=None, size=GAME_SCREEN, focal=GAME_FOC
 def check_light_spacing(mesh, names, spacing):
     """Raises ValueError when a quad of the materials names has a side longer than spacing (meters): the surfaces lit by
     a light that moves (the point lights of the engine, jo/light.h: the headlights of a car, a torch). Their light is in
-    the corners of the polygons, linear between them: corners far apart show the light in bands with straight edges (a
-    tunnel wall in quads of 8.6 m lit by headlights, 13/12/2026). About half the radius of the light at most"""
+    the corners of the polygons, linear between them: corners far apart show the light in bands with straight edges.
+    About half the radius of the light at most"""
     for k, (idx, m, _, _) in enumerate(mesh.quads):
         if m.name not in names:
             continue
@@ -527,10 +748,64 @@ def _triangles2d(pts):
     return out
 
 
+def drawn_together(mesh, a, b):
+    """True when the game draws the quads a and b at the same time (see Mesh.drawn_together)"""
+    sets = getattr(mesh, 'drawn_together', None)
+    if sets is None:
+        return True
+    return any(any(f <= a < f + n for f, n in ranges) and any(f <= b < f + n for f, n in ranges) for ranges in sets)
+
+
+def _decal(mesh, a, b):
+    """True when the quad a is a decal on the quad b: sorted on its nearest corner (SORT_MIN), all its corners in front of
+    b by DECAL_GAP at least (the sort draws it after b, see Material)"""
+    idx, m, _, _ = mesh.quads[a]
+    if not m.flags & SORT_MIN:
+        return False
+    ib, _, _, nb = mesh.quads[b]
+    origin = np.mean([mesh.points[i] for i in ib], 0)
+    return min(float(np.dot(mesh.points[i] - origin, nb)) for i in idx) >= DECAL_GAP
+
+
+# A point of a quad on an edge of another quad, between its ends (meters): a T-junction
+T_JUNCTION_DISTANCE = 0.002
+
+
+def check_t_junctions(mesh):
+    """The T-junctions of a mesh: a corner of a quad lying on an edge of another quad, between the 2 ends of the edge.
+    The VDP1 draws the edge in a straight line of pixels and the 2 smaller edges along it in their own lines: thin cracks
+    along the edge, the background seen through them (a quad cut in parts must have its neighbors cut the same way)
+    @return [(point index, quad index, edge)]"""
+    pts = np.array(mesh.points, float)
+    if len(pts) == 0:
+        return []
+    found = []
+    for k, (idx, m, col, n) in enumerate(mesh.quads):
+        corners = list(dict.fromkeys(idx))
+        if len(corners) < 3:
+            continue
+        for e in range(len(corners)):
+            a, b = corners[e], corners[(e + 1) % len(corners)]
+            pa, pb = pts[a], pts[b]
+            d = pb - pa
+            length2 = float(np.dot(d, d))
+            if length2 < 1e-12:
+                continue
+            t = (pts - pa) @ d / length2
+            closest = pa + np.outer(t, d)
+            dist = np.linalg.norm(pts - closest, axis=1)
+            margin = T_JUNCTION_DISTANCE / math.sqrt(length2)
+            on = np.where((dist < T_JUNCTION_DISTANCE) & (t > margin) & (t < 1 - margin))[0]
+            for i in on:
+                found.append((int(i), k, e))
+    return found
+
+
 def check_overlap(mesh):
     """The pairs of quads in the same plane facing the same way that overlap (a polygon on another one, a folded band of
     ground): [(quad, quad, common area in square meters)]. Two faces back to back (the 2 sides of a thin wall) are not
-    an overlap: one of them is always turned away"""
+    an overlap: one of them is always turned away; nor a decal (_decal()), nor 2 quads never drawn together
+    (Mesh.drawn_together)"""
     boxes = []
     cell = {}
     size = 4.0
@@ -555,42 +830,568 @@ def check_overlap(mesh):
             continue
         ia, _, _, na = mesh.quads[a]
         ib, _, _, nb = mesh.quads[b]
-        if np.dot(na, nb) < cos_limit:
+        if np.dot(na, nb) < cos_limit or not drawn_together(mesh, a, b) or _decal(mesh, a, b) or _decal(mesh, b, a):
             continue
-        pa = [mesh.points[i] for i in ia]
-        pb = [mesh.points[i] for i in ib]
-        origin = pa[0]
-        if max(abs(np.dot(q - origin, na)) for q in pb) > OVERLAP_DISTANCE:
-            continue
-        u = np.cross(na, [0.0, 0.0, 1.0] if abs(na[2]) < 0.9 else [1.0, 0.0, 0.0])
-        u /= np.linalg.norm(u)
-        v = np.cross(na, u)
-        ta = _triangles2d([(np.dot(q - origin, u), np.dot(q - origin, v)) for q in pa])
-        tb = _triangles2d([(np.dot(q - origin, u), np.dot(q - origin, v)) for q in pb])
-        common = sum(abs(_area2d(c)) for x in ta for y in tb for c in [_clip_convex(x, y)] if len(c) >= 3)
-        smaller = min(sum(abs(_area2d(x)) for x in ta), sum(abs(_area2d(y)) for y in tb))
-        if smaller > 0 and common > smaller * OVERLAP_PART:
+        common = overlap_area([mesh.points[i] for i in ia], na, [mesh.points[i] for i in ib], nb)
+        if common:
             found.append((a, b, common))
     return found
 
 
-def check_fine_lines(texture):
-    """The longest line of contrast of a texture, as a part of its size (0: none; see FINE_LINE_CONTRAST)"""
-    rgb = texture.preview().astype(float)
-    lum = rgb @ np.array([0.299, 0.587, 0.114])
-    half = FINE_LINE_AREA // 2
-    mean = sum(np.roll(np.roll(lum, dy, 0), dx, 1) for dy in range(-half, half + 1) for dx in range(-half, half + 1))
-    mask = np.abs(lum - mean / FINE_LINE_AREA ** 2) > FINE_LINE_CONTRAST
-    h, w = mask.shape
-    longest = 0.0
-    for lines, size in ((mask, w), (mask.T, h)):
-        for line in lines:
-            run = best = 0
-            for v in line:
-                run = run + 1 if v else 0
-                best = max(best, run)
-            longest = max(longest, best / float(size))
-    return longest
+def overlap_area(pa, na, pb, nb):
+    """The common area of 2 polygons (4 corners, a triangle with its last corner twice; their normals) in the same plane
+    facing the same way (check_overlap()), 0 when they do not overlap"""
+    if np.dot(na, nb) < math.cos(OVERLAP_ANGLE):
+        return 0.0
+    # (the plane of a: through the middle of its corners (the same plane whatever its first corner: a barrier of 24 m a
+    # little twisted had a board in front of it or not as its corners turned))
+    origin = np.mean(np.asarray(pa, float), 0)
+    if max(abs(np.dot(q - origin, na)) for q in pb) > OVERLAP_DISTANCE:
+        return 0.0
+    u = np.cross(na, [0.0, 0.0, 1.0] if abs(na[2]) < 0.9 else [1.0, 0.0, 0.0])
+    u /= np.linalg.norm(u)
+    v = np.cross(na, u)
+    ta = _triangles2d([(np.dot(q - origin, u), np.dot(q - origin, v)) for q in pa])
+    tb = _triangles2d([(np.dot(q - origin, u), np.dot(q - origin, v)) for q in pb])
+    common = sum(abs(_area2d(c)) for x in ta for y in tb for c in [_clip_convex(x, y)] if len(c) >= 3)
+    smaller = min(sum(abs(_area2d(x)) for x in ta), sum(abs(_area2d(y)) for y in tb))
+    return common if smaller > 0 and common > smaller * OVERLAP_PART else 0.0
+
+
+def _crossing_triangles(points, quads):
+    """The triangles of the quads (2 each, a triangle once): [(quad, 3 x 3 points)]"""
+    out = []
+    for k, idx in enumerate(quads):
+        for tri in ((0, 1, 2), (0, 2, 3)):
+            ids = [idx[t] for t in tri]
+            if len(set(ids)) < 3:
+                continue
+            t = np.array([points[i] for i in ids], float)
+            if np.linalg.norm(np.cross(t[1] - t[0], t[2] - t[0])) > 1e-9:
+                out.append((k, t))
+    return out
+
+
+def _triangle_cuts(t, n, d):
+    """The interval of the triangle t on the line where it crosses a plane (normal n, offset d), along the direction of the
+    line (n x the normal of the other plane, see _triangles_cross()): None if it does not go CROSSING_DEPTH through the
+    plane on both sides"""
+    s = t @ n - d
+    if s.max() <= CROSSING_DEPTH or s.min() >= -CROSSING_DEPTH:
+        return None
+    pts = []
+    for i in range(3):
+        j = (i + 1) % 3
+        if (s[i] > 0) != (s[j] > 0):
+            pts.append(t[i] + (t[j] - t[i]) * (s[i] / (s[i] - s[j])))
+    return pts if len(pts) == 2 else None
+
+
+def _over(t, other, n):
+    """The part of the triangle t over the triangle other (inside the prism of other along its normal n): its corners"""
+    poly = list(t)
+    for i in range(3):
+        e0, e1, e2 = other[i], other[(i + 1) % 3], other[(i + 2) % 3]
+        m = np.cross(n, e1 - e0)
+        if np.dot(m, e2 - e0) < 0:
+            m = -m
+        out = []
+        for k in range(len(poly)):
+            p, q = poly[k], poly[(k + 1) % len(poly)]
+            dp, dq = float(np.dot(m, p - e0)), float(np.dot(m, q - e0))
+            if dp >= 0:
+                out.append(p)
+            if (dp >= 0) != (dq >= 0):
+                out.append(p + (q - p) * (dp / (dp - dq)))
+        poly = out
+        if not poly:
+            break
+    return poly
+
+
+def _goes_through(t, other, n):
+    """The triangle t goes CROSSING_DEPTH through the plane of the triangle other (normal n) on both sides, where it is
+    over it (a foot standing on the ground, a little in it, is not through it: the rest of the face is far over it)"""
+    part = _over(t, other, n)
+    if not part:
+        return False
+    s = np.array([float(np.dot(p - other[0], n)) for p in part])
+    return s.max() > CROSSING_DEPTH and s.min() < -CROSSING_DEPTH
+
+
+def _triangles_cross(a, b):
+    """The 2 triangles go through each other (see CROSSING_DEPTH)"""
+    na = np.cross(a[1] - a[0], a[2] - a[0])
+    nb = np.cross(b[1] - b[0], b[2] - b[0])
+    la, lb = np.linalg.norm(na), np.linalg.norm(nb)
+    if la < 1e-12 or lb < 1e-12:
+        return False
+    na = na / la
+    nb = nb / lb
+    line = np.cross(na, nb)
+    if np.linalg.norm(line) < 1e-6:
+        return False
+    sb = _triangle_cuts(b, na, float(np.dot(na, a[0])))
+    sa = _triangle_cuts(a, nb, float(np.dot(nb, b[0])))
+    if sa is None or sb is None:
+        return False
+    line /= np.linalg.norm(line)
+    ia = sorted(float(np.dot(p, line)) for p in sa)
+    ib = sorted(float(np.dot(p, line)) for p in sb)
+    if min(ia[1], ib[1]) - max(ia[0], ib[0]) <= CROSSING_DEPTH:
+        return False
+    return _goes_through(a, b, nb) and _goes_through(b, a, na)
+
+
+def check_crossing(mesh, other=None, cell_size=4.0):
+    """The polygons that go through each other (no z-buffer on the Saturn: the order of the painter between them changes
+    with the camera, the part of one inside the other is seen, then hidden: a foot of a tree in the verge in front of it,
+    a box in another one). Each object stands on, leans on or touches the others; it never goes into them. other: a
+    second mesh (the scenery against the ground of a track: the pairs of one in each mesh only).
+    Returns [(quad of mesh, quad of mesh or other, point)] (the point: the middle of their crossing, meters)"""
+    groups = [(0, mesh)] + ([(1, other)] if other is not None else [])
+    tris = []
+    for g, m in groups:
+        tris += [(g, k, t) for k, t in _crossing_triangles(m.points, [q[0] for q in m.quads])]
+    cells = {}
+    boxes = []
+    for n, (g, k, t) in enumerate(tris):
+        lo, hi = t.min(0) - CROSSING_DEPTH, t.max(0) + CROSSING_DEPTH
+        boxes.append((lo, hi))
+        for cx in range(int(math.floor(lo[0] / cell_size)), int(math.floor(hi[0] / cell_size)) + 1):
+            for cy in range(int(math.floor(lo[1] / cell_size)), int(math.floor(hi[1] / cell_size)) + 1):
+                for cz in range(int(math.floor(lo[2] / cell_size)), int(math.floor(hi[2] / cell_size)) + 1):
+                    cells.setdefault((cx, cy, cz), []).append(n)
+    seen = set()
+    found = {}
+    for ns in cells.values():
+        for i in range(len(ns)):
+            for j in range(i + 1, len(ns)):
+                a, b = ns[i], ns[j]
+                ga, ka, ta = tris[a]
+                gb, kb, tb = tris[b]
+                if (other is not None and ga == gb) or (ga == gb and ka == kb) or (a, b) in seen:
+                    continue
+                seen.add((a, b))
+                (la, ha), (lb, hb) = boxes[a], boxes[b]
+                if (la > hb).any() or (lb > ha).any():
+                    continue
+                key = (ka, kb) if ga == 0 else (kb, ka)
+                if key in found:
+                    continue
+                if _triangles_cross(ta, tb):
+                    found[key] = (ta.mean(0) + tb.mean(0)) / 2
+    return [(ka, kb, p) for (ka, kb), p in sorted(found.items()) if other is not None or drawn_together(mesh, ka, kb)]
+
+
+# The foot of a face cut along the ground drawn (trim_to_ground()): the ground sampled along it every so many meters (and
+# at each edge of the ground it crosses), the foot this much over it, moving by TRIM_TOLERANCE at most between the points
+# kept; a face standing up: the h of its normal at most (by its corners)
+TRIM_STEP = 0.25
+TRIM_CLEARANCE = 0.03
+TRIM_TOLERANCE = 0.02
+TRIM_VERTICAL = 0.1
+# A textured face cut along the ground: one quad with a straight foot over the ground (the whole texture on each quad);
+# in parts where its foot would be more than TRIM_GAP over the ground (a hole under it), each part TRIM_PART_MIN wide at
+# least (meters)
+TRIM_GAP = 0.15
+TRIM_PART_MIN = 0.5
+# The ground in front of a face (its side that is seen) this far from it (m); where it is lower than the ground in the
+# plane of the face by TRIM_STEP at least (a step: the ground under a house higher than the street), the face goes down to
+# it
+TRIM_FRONT = 0.1
+TRIM_STEP = 0.25
+# (capped: the ground this near under the top of a face is the ground it hangs from, not cut along; the ground over its
+# top by FACE_TOP to FACE_BURIED covers it: the face removed there; higher, another level (a road over it))
+FACE_TOP = 0.02
+FACE_BURIED = 2.0
+
+
+class GroundHeights:
+    """The ground as the VDP1 draws it, its exact height at any point: the highest of the 2 ways to cut each quad in 2
+    triangles (a quad not flat is drawn between them), the highest quad where several are over each other. The objects
+    that stand on it are cut or put on this ground, not on the height field it was made from: a foot under the ground
+    drawn goes through the polygons in front of it (see check_crossing()). A subclass picks the polygons drawn with a
+    given object (_select())"""
+    CELL = 4.0
+
+    def __init__(self, polys=()):
+        self.tris = []
+        self.cells = {}
+        for q in polys:
+            self.add(q)
+
+    def add(self, q):
+        """Adds the quad (or triangle) q; returns the count of triangles added"""
+        added = 0
+        for tri in ((0, 1, 2), (0, 2, 3), (0, 1, 3), (1, 2, 3)):
+            if max(tri) >= len(q):
+                continue
+            a, b, c = (np.asarray(q[k], float) for k in tri)
+            den = (b[2] - c[2]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[2] - c[2])
+            if abs(den) < 1e-9:
+                continue
+            k = len(self.tris)
+            self.tris.append((a, b, c, den))
+            added += 1
+            for cx in range(int(min(a[0], b[0], c[0]) // self.CELL), int(max(a[0], b[0], c[0]) // self.CELL) + 1):
+                for cz in range(int(min(a[2], b[2], c[2]) // self.CELL), int(max(a[2], b[2], c[2]) // self.CELL) + 1):
+                    self.cells.setdefault((cx, cz), []).append(k)
+        return added
+
+    def _arrays(self):
+        if getattr(self, '_np', None) is None or len(self._np[0]) != len(self.tris):
+            self._np = tuple(np.array([t[k] for t in self.tris]) for k in range(4))
+        return self._np
+
+    def _select(self, ks, ctx):
+        """The triangles ks drawn with the object of the context ctx (all by default)"""
+        return np.ones(len(ks), bool)
+
+    def heights(self, xs, zs, lowest=False, below=None, ctx=None, above=None):
+        """The heights at many points: an array, nan where no ground is drawn (lowest: the lowest polygon there; below:
+        the polygons under these heights only, FACE_TOP lower at least; above: over these heights only, FACE_TOP higher at
+        least)"""
+        xs = np.asarray(xs, float).ravel()
+        zs = np.asarray(zs, float).ravel()
+        out = np.full(len(xs), np.nan)
+        if not len(xs) or not self.tris:
+            return out
+        a, b, c, den = self._arrays()
+        keys = np.stack([np.floor(xs / self.CELL).astype(np.int64), np.floor(zs / self.CELL).astype(np.int64)], 1)
+        uniq, inv = np.unique(keys, axis=0, return_inverse=True)
+        pi, ti = [], []
+        for u, key in enumerate(map(tuple, uniq)):
+            tris = self.cells.get(key)
+            if not tris:
+                continue
+            pts = np.nonzero(inv.ravel() == u)[0]
+            pi.append(np.repeat(pts, len(tris)))
+            ti.append(np.tile(np.asarray(tris), len(pts)))
+        if not pi:
+            return out
+        pi = np.concatenate(pi)
+        ti = np.concatenate(ti)
+        keep = self._select(ti, ctx)
+        pi, ti = pi[keep], ti[keep]
+        x, z = xs[pi], zs[pi]
+        A, B, C, D = a[ti], b[ti], c[ti], den[ti]
+        w0 = ((B[:, 2] - C[:, 2]) * (x - C[:, 0]) + (C[:, 0] - B[:, 0]) * (z - C[:, 2])) / D
+        w1 = ((C[:, 2] - A[:, 2]) * (x - C[:, 0]) + (A[:, 0] - C[:, 0]) * (z - C[:, 2])) / D
+        w2 = 1.0 - w0 - w1
+        inside = (w0 >= -1e-6) & (w1 >= -1e-6) & (w2 >= -1e-6)
+        y = w0 * A[:, 1] + w1 * B[:, 1] + w2 * C[:, 1]
+        if below is not None:
+            inside &= y <= np.asarray(below, float).ravel()[pi] - FACE_TOP
+        if above is not None:
+            inside &= y >= np.asarray(above, float).ravel()[pi] + FACE_TOP
+        if lowest:
+            best = np.full(len(xs), np.inf)
+            np.minimum.at(best, pi[inside], y[inside])
+        else:
+            best = np.full(len(xs), -np.inf)
+            np.maximum.at(best, pi[inside], y[inside])
+        found = np.isfinite(best)
+        out[found] = best[found]
+        return out
+
+    def height(self, x, z, ctx=None):
+        """The height of the ground drawn at (x, z), None where none"""
+        y = self.heights([x], [z], ctx=ctx)[0]
+        return None if np.isnan(y) else float(y)
+
+    def breaks(self, a, b, ctx=None):
+        """The parts (0 to 1) of the segment a - b (in plan) where it crosses an edge of the ground: between them the
+        ground drawn is the highest of planes, under the line between its heights at both ends (the foot of a face cut
+        there never goes into it)"""
+        if not self.tris:
+            return np.zeros(0)
+        A, B, C, D = self._arrays()
+        lo = np.minimum(a, b)
+        hi = np.maximum(a, b)
+        ks = set()
+        for cx in range(int(lo[0] // self.CELL), int(hi[0] // self.CELL) + 1):
+            for cz in range(int(lo[2] // self.CELL), int(hi[2] // self.CELL) + 1):
+                ks.update(self.cells.get((cx, cz), ()))
+        if not ks:
+            return np.zeros(0)
+        ks = np.array(sorted(ks))
+        ks = ks[self._select(ks, ctx)]
+        d = (b - a)[[0, 2]]
+        out = []
+        for P, Q in ((A, B), (B, C), (C, A)):
+            p, q = P[ks][:, [0, 2]], Q[ks][:, [0, 2]]
+            e = q - p
+            den = d[0] * e[:, 1] - d[1] * e[:, 0]
+            ok = np.abs(den) > 1e-12
+            w = p - a[[0, 2]]
+            t = np.where(ok, (w[:, 0] * e[:, 1] - w[:, 1] * e[:, 0]) / np.where(ok, den, 1.0), -1.0)
+            u = np.where(ok, (w[:, 0] * d[1] - w[:, 1] * d[0]) / np.where(ok, den, 1.0), -1.0)
+            hit = ok & (t > 0) & (t < 1) & (u >= 0) & (u <= 1)
+            out.append(t[hit])
+        return np.unique(np.concatenate(out))
+
+
+def _simplified(x, y, tol):
+    """The indexes of the points of the polyline (x, y) kept so that it moves by tol at most (Douglas-Peucker)"""
+    keep = {0, len(x) - 1}
+    stack = [(0, len(x) - 1)]
+    while stack:
+        i, j = stack.pop()
+        if j <= i + 1:
+            continue
+        t = (x[i + 1:j] - x[i]) / max(x[j] - x[i], 1e-9)
+        d = np.abs(y[i + 1:j] - (y[i] + (y[j] - y[i]) * t))
+        k = int(np.argmax(d))
+        if d[k] > tol:
+            keep.add(i + 1 + k)
+            stack += [(i, i + 1 + k), (i + 1 + k, j)]
+    return sorted(keep)
+
+
+def _trim_ground(view, xs, zs, top, capped):
+    """The foot of a face cut along the ground (trim_to_ground()) at the points (xs, zs) of its foot, its top there: the
+    ground plus TRIM_CLEARANCE, nan where none; capped: the ground under the top (the top where the ground covers it)"""
+    if not capped:
+        return view.heights(xs, zs) + TRIM_CLEARANCE
+    g = view.heights(xs, zs, below=top) + TRIM_CLEARANCE
+    buried = view.heights(xs, zs, below=top + FACE_BURIED, above=top)
+    return np.where(np.isnan(buried), g, top + TRIM_TOLERANCE)
+
+
+def _face_span(P, f):
+    """The bottom and the top of the face standing up P (its corners, in order) over the parts f (0 to 1) of its line in
+    plan (from its first corner to its farthest one): 2 arrays"""
+    plan = [p[[0, 2]] for p in P]
+    a = plan[0]
+    d = plan[int(np.argmax([np.linalg.norm(q - a) for q in plan]))] - a
+    s = [float(np.dot(q - a, d) / np.dot(d, d)) for q in plan]
+    bot = np.full(len(f), np.inf)
+    top = np.full(len(f), -np.inf)
+    for k in range(len(P)):
+        j = (k + 1) % len(P)
+        s0, s1, y0, y1 = s[k], s[j], P[k][1], P[j][1]
+        lo, hi = min(s0, s1), max(s0, s1)
+        on = (f >= lo - 1e-9) & (f <= hi + 1e-9)
+        if hi - lo < 1e-9:
+            ys = np.where(on, min(y0, y1), np.inf), np.where(on, max(y0, y1), -np.inf)
+        else:
+            y = y0 + (y1 - y0) * (f - s0) / (s1 - s0)
+            ys = np.where(on, y, np.inf), np.where(on, y, -np.inf)
+        bot = np.minimum(bot, ys[0])
+        top = np.maximum(top, ys[1])
+    return bot, top
+
+
+def _front_ground(view, xs, zs, top, capped, nrm, mat):
+    """The ground a face is cut along (_trim_ground()) at the points (xs, zs) of its foot: where the ground in front of it
+    (on its side that is seen, both sides of a face of 2 sides) is lower by TRIM_STEP at least, that one (a step of the
+    ground at the face: cut at the higher ground, the step under it was a hole); nan where none is drawn in front; not
+    for a face of the ground (capped)"""
+    g = _trim_ground(view, xs, zs, top, capped)
+    n = np.asarray(nrm, float)[[0, 2]]
+    length = float(np.linalg.norm(n))
+    # (capped: a face of the ground itself (the skirt of a side, a wall along a ramp): the ground beside it goes on under
+    # it, cut at the ground in its plane)
+    if capped or length < 1e-9:
+        return g
+    n /= length
+    for side in ((1.0, -1.0) if mat.flags & DUAL_PLANE else (1.0,)):
+        near, far = [_trim_ground(view, xs + n[0] * side * k * TRIM_FRONT, zs + n[1] * side * k * TRIM_FRONT, top, capped)
+                     for k in (1, 2)]
+        # (the ground in front, followed to the plane of the face: a slope in front that goes up to the face, the face
+        # down to it, not into it)
+        front = np.where(np.isnan(far), near, np.minimum(2 * near - far, g))
+        g = np.where(np.isnan(near) | (front < g - TRIM_STEP), front, g)
+    return g
+
+
+def _face_params(P, a, b):
+    """The place of the corners P of a face standing up along its line in plan from a to b (0 to 1)"""
+    d = (b - a)[[0, 2]]
+    return [float(np.dot((q - a)[[0, 2]], d) / np.dot(d, d)) for q in P]
+
+
+def _face_color(P, cols, s, f, y):
+    """The gouraud color of a face standing up (corners P, colors cols, their places s along its line) at the place f
+    and the height y: between its corners at each end, then between its ends"""
+    ends = []
+    for e in (0.0, 1.0):
+        near = sorted(range(len(P)), key=lambda k: abs(s[k] - e))[:2]
+        lo, hi = sorted(near, key=lambda k: P[k][1])
+        if abs(s[lo] - s[hi]) > 0.5 or abs(P[hi][1] - P[lo][1]) < 1e-9:
+            ends.append(np.asarray(cols[near[0]], float))
+            continue
+        t = min(1.0, max(0.0, (y - P[lo][1]) / (P[hi][1] - P[lo][1])))
+        ends.append(np.asarray(cols[lo], float) * (1 - t) + np.asarray(cols[hi], float) * t)
+    return tuple(ends[0] * (1 - f) + ends[1] * f)
+
+
+def _support_line(f, req, slope):
+    """The straight line over all the points (f, req) that is the lowest at f = 0.5 (on the upper hull of the points),
+    its slope the nearest to slope where several lines touch the hull there: its heights at f = 0 and 1"""
+    hull = []
+    for x, y in sorted(zip(f, req)):
+        while len(hull) >= 2 and (hull[-1][0] - hull[-2][0]) * (y - hull[-2][1]) - \
+                (hull[-1][1] - hull[-2][1]) * (x - hull[-2][0]) >= 0:
+            hull.pop()
+        hull.append((x, y))
+    slopes = [(y1 - y0) / (x1 - x0) if x1 > x0 else 0.0 for (x0, y0), (x1, y1) in zip(hull[:-1], hull[1:])]
+    for k, (x, y) in enumerate(hull):
+        steeper = slopes[k - 1] if k > 0 else np.inf
+        flatter = slopes[k] if k < len(slopes) else -np.inf
+        if k + 1 < len(hull) and x < 0.5 < hull[k + 1][0]:
+            return y - slopes[k] * x, y + slopes[k] * (1 - x)
+        if abs(x - 0.5) < 1e-9 or (k == 0 and x >= 0.5) or (k == len(hull) - 1 and x <= 0.5):
+            t = min(steeper, max(flatter, slope))
+            return y - t * x, y + t * (1 - x)
+    y = max(req)
+    return y, y
+
+
+def _ground_parts(out, P, corners, s, a, b, f, bot, new_bot, start, end, length, min_height, face):
+    """The parts of the textured face P (trim_to_ground()) from start to end along its line (each (f, true where the
+    ground covers its top there)), its foot over new_bot at the points f: one quad, or 2 parts split where its foot goes
+    the most over the ground when that is more than TRIM_GAP"""
+    (fa, cut_a), (fb, cut_b) = start, end
+    ends_bot, ends_top = _face_span(corners, np.array([fa, fb]))
+    inside = (f > fa + 1e-9) & (f < fb - 1e-9)
+    fs = np.concatenate([[fa], f[inside], [fb]])
+    req = np.concatenate([[ends_top[0] - min_height if cut_a else float(np.interp(fa, f, new_bot))], new_bot[inside],
+                          [ends_top[1] - min_height if cut_b else float(np.interp(fb, f, new_bot))]])
+    u = (fs - fa) / (fb - fa)
+    y0, y1 = _support_line(u, req, float(bot[-1] - bot[0]) * (fb - fa))
+    gap = y0 + (y1 - y0) * u - req
+    if len(fs) > 2 and gap.max() > TRIM_GAP:
+        # (split where the foot is the most over the ground; over a bump (the foot the most over it at the ends), where it
+        # touches the ground)
+        inner = gap[1:-1]
+        k = int(np.argmax(inner) if inner.max() >= max(gap[0], gap[-1]) else np.argmin(inner)) + 1
+        if min(fs[k] - fa, fb - fs[k]) * length >= TRIM_PART_MIN:
+            _ground_parts(out, P, corners, s, a, b, f, bot, new_bot, start, (fs[k], False), length, min_height, face)
+            _ground_parts(out, P, corners, s, a, b, f, bot, new_bot, (fs[k], False), end, length, min_height, face)
+            return
+    # (where the foot line goes over the top of the face, minus min_height: the face ends there)
+    d0, d1 = ends_top[0] - min_height - y0, ends_top[1] - min_height - y1
+    if d0 < 0 and d1 < 0:
+        return
+    if d0 < 0 or d1 < 0:
+        t = d0 / (d0 - d1)
+        y = y0 + (y1 - y0) * t
+        if d0 < 0:
+            fa, y0 = fa + (fb - fa) * t, y
+        else:
+            fb, y1 = fa + (fb - fa) * t, y
+        if fb - fa < 1e-6:
+            return
+        ends_bot, ends_top = _face_span(corners, np.array([fa, fb]))
+    Q = [q.copy() for q in P]
+    for e, fe, y, yb, yt in ((0.0, fa, y0, ends_bot[0], ends_top[0]), (1.0, fb, y1, ends_bot[1], ends_top[1])):
+        end_corners = sorted(range(4), key=lambda k: abs(s[k] - e))[:2]
+        lo, hi = sorted(end_corners, key=lambda k: P[k][1])
+        x, z = a[0] + (b[0] - a[0]) * fe, a[2] + (b[2] - a[2]) * fe
+        Q[lo] = np.array([x, min(max(y, yb), yt - min_height), z])
+        Q[hi] = np.array([x, yt, z])
+    out.quad(Q, *face)
+
+
+def trim_to_ground(pm, view, capped=False, min_height=0.01, keep=None):
+    """Each face standing up of the mesh pm (a quad, a triangle) cut along the ground drawn under it (view:
+    heights(xs, zs, below=None, above=None), breaks(a, b) if it has it, like GroundHeights), its parts under the ground
+    removed: it went through the ground in front of it (see check_crossing()). capped: the ground under the top of the
+    face only (the strip it hangs from left out; the ground just over the top covers the face there, a road far over it
+    is left out); the parts lower than min_height removed; keep(material): true for the faces left as they are (the walls of
+    a tunnel under the hill over it). Returns the mesh cut (its count of faces cut: cut); its other quads as they were"""
+    import copy
+    out = copy.copy(pm)
+    out.points, out.index, out.quads = [], {}, []
+    out.cut = 0
+    for idx, mat, cols, nrm in pm.quads:
+        P = [np.asarray(pm.points[k], float) for k in idx]
+        # (the faces standing up only, by their corners (not by the normal of their light: the skirt of a side of a
+        # road is lit as the slope of the side); a roof, a deck stay as they are)
+        corners = [P[k] for k in range(4) if idx[k] not in idx[:k]]
+        across = np.cross(P[2] - P[0], P[3] - P[1])
+        if (len(corners) < 3 or abs(float(across[1])) > TRIM_VERTICAL * float(np.linalg.norm(across)) or
+                (keep is not None and keep(mat))):
+            out.quad(P, mat, cols, nrm)
+            continue
+        a = np.array(corners[0])
+        far = corners[int(np.argmax([np.hypot(*(q - a)[[0, 2]]) for q in corners]))]
+        b = np.array(far)
+        length = float(np.hypot(*(b - a)[[0, 2]]))
+        if length < TRIM_TOLERANCE:
+            out.quad(P, mat, cols, nrm)
+            continue
+        n = max(2, int(math.ceil(length / TRIM_STEP)) + 1)
+        f = np.linspace(0.0, 1.0, n)
+        if hasattr(view, 'breaks'):
+            f = np.union1d(f, view.breaks(a, b))
+        xs, zs = a[0] + (b[0] - a[0]) * f, a[2] + (b[2] - a[2]) * f
+        bot, top = _face_span(corners, f)
+        g = _front_ground(view, xs, zs, top, capped, nrm, mat)
+        # (the ground up to the depth of a crossing over its foot: left as it is, see CROSSING_DEPTH)
+        if not np.any(g > bot + TRIM_TOLERANCE + TRIM_CLEARANCE):
+            out.quad(P, mat, cols, nrm)
+            continue
+        new_bot = np.where(np.isnan(g), bot, np.maximum(bot, g + TRIM_TOLERANCE))
+        # (where the foot reaches the top of the face: the face ends there, never raised over its top (into the face
+        # over it: 2 faces in the same plane, see check_overlap()))
+        over = new_bot - top
+        cross = [f[k] + (f[k + 1] - f[k]) * over[k] / (over[k] - over[k + 1])
+                 for k in range(len(f) - 1) if (over[k] > 0) != (over[k + 1] > 0)]
+        if cross:
+            f = np.union1d(f, cross)
+            xs, zs = a[0] + (b[0] - a[0]) * f, a[2] + (b[2] - a[2]) * f
+            bot, top = _face_span(corners, f)
+            g = _front_ground(view, xs, zs, top, capped, nrm, mat)
+            new_bot = np.where(np.isnan(g), bot, np.maximum(bot, g + TRIM_TOLERANCE))
+        new_bot = np.minimum(new_bot, top)
+        out.cut += 1
+        s = _face_params(P, a, b)
+        if mat.texture is not None:
+            # (a texture: the face in as few quads as it can (the VDP1 draws the whole texture on each quad: in parts, the
+            # texture of a facade was drawn again on each one), each with its foot raised along the straight line over the
+            # ground that is the lowest in its middle, a part more where that line goes more than TRIM_GAP over the ground
+            # (the sky seen under it); its ends brought in where the ground covers it; all under the ground: removed)
+            room = top - new_bot - min_height
+            runs, start = [], None
+            for k, ok in enumerate(list(room >= 0) + [False]):
+                if ok and start is None:
+                    start = k
+                elif not ok and start is not None:
+                    runs.append((start, k - 1))
+                    start = None
+            for i0, i1 in runs:
+                fa = f[i0] if i0 == 0 else f[i0 - 1] + (f[i0] - f[i0 - 1]) * room[i0 - 1] / (room[i0 - 1] - room[i0])
+                fb = f[i1] if i1 == len(f) - 1 else f[i1] + (f[i1 + 1] - f[i1]) * room[i1] / (room[i1] - room[i1 + 1])
+                if fb - fa > 1e-6:
+                    _ground_parts(out, P, corners, s, a, b, f, bot, new_bot, (fa, i0 > 0), (fb, i1 < len(f) - 1), length,
+                                  min_height, (mat, cols, nrm))
+            continue
+        # (the parts between the points where the foot bends more than TRIM_TOLERANCE (raised by it: the straight foot
+        # between them never under the ground), a quad each, their gouraud colors those of the face at their corners;
+        # the parts under the ground removed; a part ending in a point where the cut meets the top: a triangle)
+        ends = {int(np.argmin(np.abs(f - c))) for c in cross}
+        kept = sorted(set(_simplified(f * length, new_bot, TRIM_TOLERANCE)) | set(_simplified(f * length, top, 1e-6))
+                      | ends)
+        upward = np.dot(np.cross(P[2] - P[0], P[3] - P[1]), nrm) > 0
+        for k0, k1 in zip(kept[:-1], kept[1:]):
+            h0, h1 = top[k0] - new_bot[k0], top[k1] - new_bot[k1]
+            if h0 <= min_height and h1 <= min_height:
+                continue
+            q0 = np.array([xs[k0], new_bot[k0], zs[k0]])
+            q1 = np.array([xs[k1], new_bot[k1], zs[k1]])
+            t0 = np.array([xs[k0], top[k0], zs[k0]])
+            t1 = np.array([xs[k1], top[k1], zs[k1]])
+            fs = [f[k0], f[k1], f[k1], f[k0]]
+            quad = [t0, t1, q1, q0]
+            if (np.dot(np.cross(quad[2] - quad[0], quad[3] - quad[1]), nrm) > 0) != upward:
+                quad = [t1, t0, q0, q1]
+                fs = [f[k1], f[k0], f[k0], f[k1]]
+            colors = [_face_color(P, cols, s, fq, q[1]) for fq, q in zip(fs, quad)] if cols else None
+            out.quad(quad, mat, colors, nrm)
+    return out
 
 
 # Lights (emitters()): a face that emits light is a point light (a halo facing the camera) when it is about as wide as
@@ -668,6 +1469,98 @@ def check_strip(rows, name='strip'):
                          'the inside of the turns)' % (name, len(bad), bad[0][0], bad[0][1]))
 
 
+_EDGE_SLIDES = {}
+
+
+def edge_slide(length, closest, focal=GAME_FOCAL, half_screen=GAME_SCREEN[0] / 2, near=GAME_NEAR):
+    """The most the texture slides along an edge of a polygon drawn as one (pixels): the edge (its length in Saturn
+    units) seen whole on the screen from closest units or more, by the rule of the engine (its size on the screen x the
+    difference of the depths of its ends / (2 x their sum), see jo_3d_subdivision_level_unbudgeted() in 3d.c)"""
+    key = (int(round(length)), int(round(closest)), focal, half_screen, near)
+    if key in _EDGE_SLIDES:
+        return _EDGE_SLIDES[key]
+    length, closest = float(key[0]), max(float(key[1]), near)
+    best = 0.0
+    turns = np.linspace(0.0, 2.0 * math.pi, 73)
+    # (the eye at the origin, looking along z: an end of the edge at each place of the view, the other end all around it)
+    for d in np.geomspace(closest, closest * 8.0 + length * 4.0, 24):
+        for alpha in np.linspace(-math.pi / 2, math.pi / 2, 37):
+            ax, az = d * math.sin(alpha), d * math.cos(alpha)
+            if az < near or abs(focal * ax / az) > half_screen:
+                continue
+            bx, bz = ax + length * np.sin(turns), az + length * np.cos(turns)
+            seen = (bz >= near) & (np.abs(focal * bx / np.maximum(bz, 1e-6)) <= half_screen) & (np.hypot(bx, bz) >= closest)
+            if seen.any():
+                size = np.abs(focal * ax / az - focal * bx[seen] / bz[seen])
+                best = max(best, float((size * np.abs(az - bz[seen]) / (2.0 * (az + bz[seen]))).max()))
+    _EDGE_SLIDES[key] = best
+    return best
+
+
+def texture_contrast(texture):
+    """How much the texels of a texture differ from the ones next to them (levels of 255): the difference that 5 % of the
+    pairs of neighbors pass (see SLIDE_CONTRAST)"""
+    rgb = texture.rgb.astype(int)
+    diffs = [np.abs(rgb[:, 1:] - rgb[:, :-1]).max(axis=2).ravel(), np.abs(rgb[1:] - rgb[:-1]).max(axis=2).ravel()]
+    diffs = np.concatenate([d for d in diffs if d.size])
+    return float(np.percentile(diffs, 95)) if diffs.size else 0.0
+
+
+def check_perspective(mesh, closest=None, most=SLIDE_MOST):
+    """The quads whose texture slides next to the camera: drawn as one polygon whatever the distance (a material with
+    SUBDIVISION_NEAR: the promise of a model cut in small quads), longer than the camera is near (closest, meters:
+    Mesh.closest, else GAME_CLOSEST), with a texture whose slide is seen (texture_contrast() over SLIDE_CONTRAST; not
+    Material.slide_ok). Returns a list of (material, quads, the longest edge in meters, its slide in pixels)"""
+    if closest is None:
+        closest = mesh.closest if mesh.closest is not None else GAME_CLOSEST
+    found = {}
+    contrasts = {}
+    for idx, m, _, _ in mesh.quads:
+        if m.texture is None or getattr(m, 'slide_ok', False) or (m.flags & SUBDIVISION) or not (m.flags & SUBDIVISION_NEAR):
+            continue
+        if m.texture not in contrasts:
+            contrasts[m.texture] = texture_contrast(m.texture)
+        if contrasts[m.texture] < SLIDE_CONTRAST:
+            continue
+        pts = [mesh.points[i] for i in idx]
+        longest = max(float(np.linalg.norm(pts[k] - pts[(k + 1) % 4])) for k in range(4))
+        slide = edge_slide(longest / UNIT, closest / UNIT)
+        if slide <= most:
+            continue
+        count, length, worst = found.get(m, (0, 0.0, 0.0))
+        found[m] = (count + 1, max(length, longest), max(worst, slide))
+    return sorted(((m, c, l, s) for m, (c, l, s) in found.items()), key=lambda r: -r[3])
+
+
+def check_hidden(mesh):
+    """The faces never seen from outside of the model (jo_model.hidden_faces(): every ray from them stopped by the opaque
+    faces of the model, or by its ground: mesh.ground). Returns (inward, hidden): the indexes of the faces turned toward
+    the inside of a volume (a wall given in the wrong order: its back outside, a hole), and of all the faces never seen"""
+    if not mesh.quads:
+        return [], []
+    points = [saturn(p) for p in mesh.points]
+    quads = [q[0] for q in mesh.quads]
+    normals = [(n[0], -n[1], n[2]) for _, _, _, n in mesh.quads]
+    opaque = [not m.flags & (HALF_TRANSPARENT | SCREEN_DOORS) and (m.texture is None or bool(m.texture.alpha.all()))
+              for _, m, _, _ in mesh.quads]
+    both = [bool(m.flags & DUAL_PLANE) for _, m, _, _ in mesh.quads]
+    ground = None if mesh.ground is None else -mesh.ground / UNIT
+    return jo_model.hidden_faces(points, quads, normals, opaque, both, ground)
+
+
+def check_volume(mesh, what='model'):
+    """A whole object (a building, a car, a prop: not a part of it cut by a chunk) checked by its generator before it is
+    added to a model: ValueError if a face is turned toward the inside of its volume (its back outside: a hole, see
+    check_hidden()). Give its ground (mesh.ground) if it stands on it without a floor"""
+    inward = check_hidden(mesh)[0]
+    if inward:
+        idx, m, _, n = mesh.quads[inward[0]]
+        c = np.mean([mesh.points[i] for i in idx], axis=0)
+        raise ValueError('%s: %d faces turned toward the inside of its volume (the first: material %s at (%.1f, %.1f, %.1f), '
+                         'normal (%.2f, %.2f, %.2f)): their back is outside, give their corners in the other order' %
+                         (what, len(inward), m.name, c[0], c[1], c[2], n[0], n[1], n[2]))
+
+
 def fix_pairs(mesh, names):
     """The textured quads of these materials given counterclockwise: their corners swapped by pairs (0-1, 2-3: the
     texture mirrored, not transposed as check_winding() would do)"""
@@ -702,32 +1595,71 @@ def gour(c):
     return 0x8000 | (v[2] << 10) | (v[1] << 5) | v[0]
 
 
-def write(mesh, embed=True, embedded_names=(), in_place=False):
-    """The JOM file of a mesh (ValueError: a quad twisted more than jo_model.MAX_TWIST). embed: the textures are embedded (TIMG chunk), except the ones in embedded_names
+def write(mesh, embed=True, embedded_names=(), in_place=False, keep_hidden=False):
+    """The JOM file of a mesh (ValueError: a quad twisted more than jo_model.MAX_TWIST, a T-junction (check_t_junctions()),
+    2 quads over each other in the same plane (check_overlap()) or through each other (check_crossing())). The faces never seen are removed
+    (see check_hidden(); keep_hidden: kept, the game finds a polygon by its index). embed: the textures are embedded (TIMG chunk), except the ones in embedded_names
     (already embedded in another model: shared by name). in_place: a model created in place
     (jo_3d_create_model_in_place()): the chunks used only while the model is created (the embedded textures, the names
     of the textures, the gouraud colors) last, the game can read the next model over them; a file loaded by
     jo_3d_load_model() has its embedded textures first"""
     check_winding(mesh)
+    # (the faces never seen cost CPU and VDP1 time for nothing: removed, unless keep_hidden. Their blockers are in the
+    # same model: drawn with it)
+    hidden = [] if keep_hidden else check_hidden(mesh)[1]
+    if hidden:
+        gone = set(hidden)
+        mesh.quads = [q for k, q in enumerate(mesh.quads) if k not in gone]
+        mesh.hidden_removed += len(hidden)
+        # (their points too: the engine transforms every point at each frame)
+        used = sorted({i for q in mesh.quads for i in q[0]})
+        remap = {old: new for new, old in enumerate(used)}
+        mesh.points = [mesh.points[i] for i in used]
+        mesh.index = {key: remap[i] for key, i in mesh.index.items() if i in remap}
+        mesh.quads = [([remap[i] for i in idx], m, col, n) for idx, m, col, n in mesh.quads]
     # (a twisted quad is a hole from some angles: the generator adds a row of points there, see jo_model.quad_twist())
     twisted = jo_model.twisted_quads([saturn(p) for p in mesh.points], [q[0] for q in mesh.quads])
     if twisted:
         raise ValueError('%d quads twisted more than %.2f (the first: %d, material %s, %.2f): a row of points more in the '
                          'model there' % (len(twisted), jo_model.MAX_TWIST, twisted[0][0], mesh.quads[twisted[0][0]][1].name,
                                           twisted[0][1]))
-    for m in {id(q[1]): q[1] for q in mesh.quads}.values():
-        if m.texture is not None and m.flags & (SUBDIVISION | SUBDIVISION_NEAR):
-            part = check_fine_lines(m.texture)
-            if part >= FINE_LINE_PART:
-                raise ValueError('material %s: a thin line of contrast across %d %% of its texture %s, drawn in parts near the '
-                                 'camera: squeezed into a diagonal where the ground crosses the near plane; make the marking '
-                                 'a band of its own (geometry)' % (m.name, int(part * 100), m.texture.name))
+    # (a texture drawn without perspective on a quad longer than the camera is near: its lines bend, see check_perspective())
+    if mesh.near:
+        rows = check_perspective(mesh)
+        if rows:
+            m, count, length, slide = rows[0]
+            text = ('%d materials with SUBDIVISION_NEAR have quads too long for a camera %.1f m away (the first: %s, %d quads '
+                    'up to %.1f m: its texture slides %d pixels, %d at most): their textures are drawn without perspective '
+                    'next to the camera, their lines bend. Give them SUBDIVISION (jo_subdivision 1), or cut their quads '
+                    'shorter than the camera is near, or set Mesh.closest (a model the camera never comes near) or '
+                    'Material.slide_ok (a texture without lines)' %
+                    (len(rows), mesh.closest if mesh.closest is not None else GAME_CLOSEST, m.name, count, length, slide,
+                     SLIDE_MOST))
+            if PERSPECTIVE_FATAL:
+                raise ValueError(text)
+            sys.stderr.write('warning: %s\n' % text)
+    junctions = check_t_junctions(mesh)
+    if junctions:
+        i, k, e = junctions[0]
+        p = mesh.points[i]
+        raise ValueError('%d T-junctions (the first: a corner at (%.2f, %.2f, %.2f) m on the edge %d of the quad %d, material %s): '
+                         'cracks along the edge, cut its quad and its neighbors the same way' %
+                         (len(junctions), p[0], p[1], p[2], e, k, mesh.quads[k][1].name))
     overlaps = check_overlap(mesh)
     if overlaps:
         a, b, area = overlaps[0]
         raise ValueError('%d pairs of quads overlap in the same plane (the first: %d, material %s and %d, material %s, %.2f '
                          'square meters): no polygon on another one, the VDP1 shows one or the other' %
                          (len(overlaps), a, mesh.quads[a][1].name, b, mesh.quads[b][1].name, area))
+    crossing = check_crossing(mesh)
+    if crossing:
+        a, b, p = crossing[0]
+        text = ('%d pairs of quads go through each other (the first: %d, material %s and %d, material %s, at %.2f %.2f %.2f m): '
+                'no polygon in another one, the VDP1 shows one then the other as the camera moves' %
+                ((len(crossing), a, mesh.quads[a][1].name, b, mesh.quads[b][1].name) + tuple(p)))
+        if CROSSING_FATAL:
+            raise ValueError(text)
+        sys.stderr.write('warning: %s\n' % text)
     mats = []
     for _, m, _, _ in mesh.quads:
         if m not in mats:
@@ -784,6 +1716,8 @@ def write(mesh, embed=True, embedded_names=(), in_place=False):
                 v = [x - over for x in v]
             v = [max(int(lo[k]), min(int(hi[k]), max(0, min(31, v[k])))) for k in range(3)]
             g.append(0x8000 | (v[2] << 10) | (v[1] << 5) | v[0])
+    if any(getattr(m, 'palette', None) is not None for m in mats):
+        out += jo_model.values_chunk('MPAL', [NO_PALETTE if getattr(m, 'palette', None) is None else m.palette for m in mats])
     out += jo_model.values_chunk('GOUR', g)
     out += jo_model.chunk('END ', b'')
     return out

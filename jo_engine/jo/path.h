@@ -137,6 +137,77 @@ bool                                jo_path_follow(jo_path_follower * const foll
                                                const jo_pos3D_fixed * const to, const int elapsed, jo_fixed * const x,
                                                jo_fixed * const z);
 
+/*
+** Rails: a closed line of frames sampled every step (a race track, a ride, the way of a camera): the frame at a distance
+** along it, the points across and over it, its turns
+*/
+
+/** @brief A frame of a rail: its position and its axes (unit vectors, Saturn Y: down) */
+typedef struct
+{
+    jo_pos3D_fixed                  pos;
+    jo_vector_fixed                 fwd;
+    jo_vector_fixed                 right;
+    jo_vector_fixed                 up;
+}                                   jo_rail_frame;
+
+/** @brief A rail: its frames (the data of the game, a file of the CD for example: not copied) */
+typedef struct
+{
+    const jo_rail_frame             *frames;
+    int                             count;
+    jo_fixed                        step;           // Distance between 2 frames
+    jo_fixed                        length;         // count x step: the distance of a lap
+}                                   jo_rail;
+
+/** @brief Start a rail on its frames
+ *  @param rail Rail
+ *  @param frames The frames, one every step along the line (the last one followed by the first one)
+ *  @param count Number of frames
+ *  @param step Distance between 2 frames
+ */
+void                                jo_rail_init(jo_rail * const rail, const jo_rail_frame * const frames, const int count,
+                                                 const jo_fixed step);
+
+/** @brief A distance along a rail brought back in its lap (0 to its length)
+ *  @param rail Rail
+ *  @param s Distance (any: before the start or after a lap)
+ *  @return The distance in the lap
+ */
+jo_fixed                            jo_rail_wrap(const jo_rail * const rail, jo_fixed s);
+
+/** @brief The frame of a rail before a distance
+ *  @param rail Rail
+ *  @param s Distance along it (any)
+ *  @return Index of the frame
+ */
+int                                 jo_rail_sample(const jo_rail * const rail, const jo_fixed s);
+
+/** @brief The frame of a rail at a distance: the 2 frames around it interpolated
+ *  @param rail Rail
+ *  @param s Distance along it (any)
+ *  @param out The frame (its axes are about unit vectors)
+ */
+void                                jo_rail_frame_at(const jo_rail * const rail, const jo_fixed s, jo_rail_frame * const out);
+
+/** @brief A point across and over a frame of a rail
+ *  @param frame Frame
+ *  @param across Distance on its right (left < 0)
+ *  @param over Distance along its up
+ *  @param out The point in the world
+ */
+void                                jo_rail_point(const jo_rail_frame * const frame, const jo_fixed across, const jo_fixed over,
+                                                  jo_pos3D_fixed * const out);
+
+/** @brief How fast a rail turns after a frame, toward an axis of this frame (its right: the turns, its up: the dips and the
+ *  crests), in radians per unit of distance (16.16)
+ *  @param rail Rail
+ *  @param sample Index of the frame
+ *  @param axis An axis of the frame (&rail->frames[sample].right or &rail->frames[sample].up)
+ *  @return The turn toward the axis per unit (> 0: toward it)
+ */
+jo_fixed                            jo_rail_turn(const jo_rail * const rail, const int sample, const jo_vector_fixed * const axis);
+
 #ifdef __cplusplus
 }
 #endif

@@ -46,6 +46,19 @@ extern jo_vdp1_window       __jo_vdp1_windows[JO_VDP1_WINDOW_COUNT];
  */
 void                        __jo_vdp1_set_off_screen_window(const bool only);
 
+/** @brief The right of the area where a window draws (system clipping, the screen at most but for the off screen window
+ *  when only it draws beyond the screen: see __jo_vdp1_set_off_screen_window())
+ *  @param window Window
+ *  @return Right (pixels)
+ */
+short                       __jo_vdp1_window_area_right(const int window);
+
+/** @brief The bottom of the area where a window draws (see __jo_vdp1_window_area_right())
+ *  @param window Window
+ *  @return Bottom (pixels)
+ */
+short                       __jo_vdp1_window_area_bottom(const int window);
+
 /** @brief Initialize the VDP1 (internal usage) */
 void                        __jo_vdp1_init(void);
 
@@ -67,6 +80,11 @@ void                        __jo_vdp1_vblank_out(void);
  *  @return Frame number (it increases at each frame)
  */
 unsigned int                __jo_vdp1_frame_tag(void);
+
+/** @brief Wait until the VDP1 has taken the preceding command table before reusing double-buffered data.
+ *  @param frame Number of the frame being built when the update was scheduled
+ */
+void                        __jo_vdp1_wait_previous_table(const unsigned int frame);
 
 /** @brief Called during the VBLANK, after __jo_vdp1_vblank() (internal usage, a VBLANK callback): the image of an other
  *  frame is displayed from this field

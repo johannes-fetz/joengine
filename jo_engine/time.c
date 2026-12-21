@@ -38,6 +38,7 @@
 #include "jo/core.h"
 #include "internal/core.h"
 
+JO_LOW_WORK_RAM_CODE
 void                                    jo_time_init(unsigned char mode)
 {
     unsigned char                       tcr;

@@ -133,7 +133,7 @@ void                                jo_3d_turn_quads_inside_out(jo_vertice * con
 # define JO_3D_DEFAULT_PERSPECTIVE_ANGLE    (90)
 
 /** @brief Default display level (see jo_3d_display_level()) */
-# define JO_3D_DEFAULT_DISPLAY_LEVEL        (3)
+# define JO_3D_DEFAULT_DISPLAY_LEVEL        (4)
 
 /*
 ** 3D model data
@@ -284,6 +284,8 @@ bool    jo_3d_create_sprite_quad(const int sprite_id);
 */
 /** @brief Polygon count of the current frame (Internal usage) */
 extern unsigned short               __jo_3d_polygon_count;
+/** @brief Polygon count of the frame before (Internal usage, see jo_3d_get_last_frame_polygon_count()) */
+extern unsigned short               __jo_3d_last_frame_polygon_count;
 /** @brief Vertice count of the current frame (Internal usage) */
 extern unsigned short               __jo_3d_vertice_count;
 /** @brief Displayed polygon count of the current frame (Internal usage) */
@@ -426,6 +428,167 @@ static  __jo_force_inline void      jo_3d_camera_look_at(jo_camera * const cam)
     __jo_3d_look_at(cam->viewpoint, cam->target, cam->z_angle);
 }
 
+/** @brief The view of a camera placed by its axes, in place of jo_3d_camera_look_at(): a camera that follows an object
+ *  upside down (a loop of a track, a plane that rolls), without a vertical of the world nor angles
+ *  @param eye Position of the camera (world units, Q16.16)
+ *  @param right Its right (unit vector)
+ *  @param down Its down: the down of the screen (unit vector, the Saturn Y goes down)
+ *  @param forward Where it looks (unit vector)
+ *  @remarks The 3 axes at right angles. The vertical screen (jo_tate_set()) is not turned: build the axes turned
+ */
+void                                jo_3d_look_from_axes(const jo_pos3D_fixed * const eye, const jo_pos3D_fixed * const right,
+                                                         const jo_pos3D_fixed * const down, const jo_pos3D_fixed * const forward);
+
+/** @brief The whole of an input of jo_3d_free_camera_move() (a key held, a stick at its end) */
+# define JO_3D_FREE_CAMERA_FULL             (256)
+/** @brief Speeds of a free camera after jo_3d_free_camera_init(), for each tick of 1/60 s: about 170 and 110 degrees per
+ *  second */
+# define JO_3D_FREE_CAMERA_TURN_SPEED       JO_DEG_TO_ANGLE(2.8)
+# define JO_3D_FREE_CAMERA_LOOK_SPEED       JO_DEG_TO_ANGLE(1.8)
+/** @brief How far a free camera looks up and down after jo_3d_free_camera_init() */
+# define JO_3D_FREE_CAMERA_PITCH_MAX        JO_DEG_TO_ANGLE(60)
+
+/** @brief A camera moved freely (a walk in a level, a fly over a scene, the camera of a sample): it goes forward and aside
+ *  and turns at speeds that ease in and out, as far as the time of the last frame (the same speed at any frame rate, in
+ *  PAL and in NTSC)
+ *  @remarks jo_3d_free_camera_init() once, then at each frame jo_3d_free_camera_move_with_pad() or
+ *  jo_3d_free_camera_move(), the collisions of the game on its position, and jo_3d_free_camera_look_at()
+ */
+typedef struct
+{
+    /** @brief The eye (world): the game can change it (a collision, a teleport) */
+    jo_pos3D_fixed  position;
+    /** @brief Where it looks around the Y axis (0: toward +Z) and up or down (see jo_3d_free_camera_set_angles()) */
+    jo_angle        yaw;
+    jo_angle        pitch;
+    /** @brief Its top speeds for each tick of 1/60 s: world units (Q16.16) forward and aside, angles */
+    jo_fixed        walk_speed;
+    jo_angle        turn_speed;
+    jo_angle        look_speed;
+    /** @brief How far it looks up and down */
+    jo_angle        pitch_max;
+    /** @brief Its speeds now and its angles in fine steps (Internal usage) */
+    jo_fixed        forward;
+    jo_fixed        aside;
+    int             turn;
+    int             look;
+    unsigned int    yaw_steps;
+    int             pitch_steps;
+}                   jo_3d_free_camera;
+
+/** @brief Prepare a free camera: at the origin, looking toward +Z, with the default turn speeds
+ *  @param cam Free camera
+ *  @param walk_speed Its top speed forward and aside for each tick of 1/60 s (world units, Q16.16)
+ */
+void                                jo_3d_free_camera_init(jo_3d_free_camera * const cam, const jo_fixed walk_speed);
+
+/** @brief Turn a free camera at once (a cut, a camera on a path that the player takes back): its speeds are zeroed
+ *  @param cam Free camera
+ *  @param yaw Angle around the Y axis
+ *  @param pitch Angle up (positive) or down
+ */
+void                                jo_3d_free_camera_set_angles(jo_3d_free_camera * const cam, const jo_angle yaw, const jo_angle pitch);
+
+/** @brief Move a free camera for the time of the last frame (jo_core_get_frame_ticks()): once per frame
+ *  @param cam Free camera
+ *  @param forward Forward (JO_3D_FREE_CAMERA_FULL) or backward (-JO_3D_FREE_CAMERA_FULL), less for an analog stick, 0: it
+ *  eases to a stop
+ *  @param aside To its right (positive) or to its left
+ *  @param turn Turn to the right (positive) or to the left
+ *  @param look Look up (positive) or down
+ *  @return true if an input is not 0
+ */
+bool                                jo_3d_free_camera_move(jo_3d_free_camera * const cam, const int forward, const int aside, const int turn,
+                                                           const int look);
+
+/** @brief jo_3d_free_camera_move() with a pad: Up and Down forward and backward, Left and Right turn, L and R aside, X and
+ *  Y look up and down
+ *  @param cam Free camera
+ *  @param port Port of the pad (JO_INPUT_PORT1_FIRST_DEVICE...)
+ *  @return true if one of these keys is pressed
+ */
+bool                                jo_3d_free_camera_move_with_pad(jo_3d_free_camera * const cam, const int port);
+
+/** @brief Look at the scene from a free camera (jo_3d_camera_look_at() from its position along its angles)
+ *  @param cam Free camera
+ */
+void                                jo_3d_free_camera_look_at(const jo_3d_free_camera * const cam);
+
+/** @brief The whole of an input of jo_3d_orbit_camera_move() (a key held, a stick at its end) */
+# define JO_3D_ORBIT_CAMERA_FULL            (256)
+/** @brief Turn speed of an orbit camera after jo_3d_orbit_camera_init(), for each tick of 1/60 s: 120 degrees per second */
+# define JO_3D_ORBIT_CAMERA_TURN_SPEED      JO_DEG_TO_ANGLE(2)
+
+/** @brief A camera that turns around a target and looks at it (an object shown, a character followed, the camera of a
+ *  sample): it turns, comes nearer and goes up at speeds that ease in and out, as far as the time of the last frame (the
+ *  same speed at any frame rate, in PAL and in NTSC)
+ *  @remarks jo_3d_orbit_camera_init() once, then at each frame jo_3d_orbit_camera_move_with_pad() or
+ *  jo_3d_orbit_camera_move(), and jo_3d_orbit_camera_look_at()
+ */
+typedef struct
+{
+    /** @brief The point it turns around and looks at (world): the game can change it (it follows a character) */
+    jo_pos3D_fixed  target;
+    /** @brief Where it looks around the Y axis (0: toward +Z, the camera at -Z of its target): the game can change it (a
+     *  camera that turns on its own) */
+    jo_angle        yaw;
+    /** @brief Its distance to its target on the ground and its height above it (world units, Q16.16): the game can change
+     *  them */
+    jo_fixed        distance;
+    jo_fixed        height;
+    /** @brief Its limits (after jo_3d_orbit_camera_init(): from a quarter of its distance to 4 times its distance, as
+     *  high and as low as its farthest distance) */
+    jo_fixed        distance_min;
+    jo_fixed        distance_max;
+    jo_fixed        height_min;
+    jo_fixed        height_max;
+    /** @brief Its top speeds for each tick of 1/60 s: angle, world units (Q16.16) nearer or farther, up or down */
+    jo_angle        turn_speed;
+    jo_fixed        zoom_speed;
+    jo_fixed        rise_speed;
+    /** @brief Its speeds now and its angle in fine steps (Internal usage) */
+    int             turn;
+    jo_fixed        zoom;
+    jo_fixed        rise;
+    unsigned int    yaw_fraction;
+}                   jo_3d_orbit_camera;
+
+/** @brief Prepare an orbit camera: its target at the origin, the camera at -Z of it, looking toward +Z
+ *  @param cam Orbit camera
+ *  @param distance Its distance to its target on the ground (world units, Q16.16): its speeds nearer, farther, up and down
+ *  are distance / 128 for each tick of 1/60 s
+ *  @param height Its height above its target (world units, Q16.16)
+ */
+void                                jo_3d_orbit_camera_init(jo_3d_orbit_camera * const cam, const jo_fixed distance, const jo_fixed height);
+
+/** @brief Move an orbit camera for the time of the last frame (jo_core_get_frame_ticks()): once per frame
+ *  @param cam Orbit camera
+ *  @param turn Around its target to its right (JO_3D_ORBIT_CAMERA_FULL) or to its left (-JO_3D_ORBIT_CAMERA_FULL), less for
+ *  an analog stick, 0: it eases to a stop
+ *  @param zoom Nearer (positive) or farther
+ *  @param rise Up (positive) or down
+ *  @return true if an input is not 0
+ */
+bool                                jo_3d_orbit_camera_move(jo_3d_orbit_camera * const cam, const int turn, const int zoom, const int rise);
+
+/** @brief jo_3d_orbit_camera_move() with a pad: Left and Right turn, Up and Down nearer and farther, R and L up and down
+ *  @param cam Orbit camera
+ *  @param port Port of the pad (JO_INPUT_PORT1_FIRST_DEVICE...)
+ *  @return true if one of these keys is pressed
+ */
+bool                                jo_3d_orbit_camera_move_with_pad(jo_3d_orbit_camera * const cam, const int port);
+
+/** @brief Where an orbit camera is
+ *  @param cam Orbit camera
+ *  @param position Its eye (world, Q16.16)
+ */
+void                                jo_3d_orbit_camera_get_position(const jo_3d_orbit_camera * const cam, jo_pos3D_fixed * const position);
+
+/** @brief Look at the scene from an orbit camera (jo_3d_camera_look_at() from its position to its target)
+ *  @param cam Orbit camera
+ */
+void                                jo_3d_orbit_camera_look_at(const jo_3d_orbit_camera * const cam);
+
 /*
 ███████╗████████╗ █████╗ ████████╗██╗███████╗████████╗██╗ ██████╗███████╗
 ██╔════╝╚══██╔══╝██╔══██╗╚══██╔══╝██║██╔════╝╚══██╔══╝██║██╔════╝██╔════╝
@@ -443,6 +606,14 @@ static  __jo_force_inline void      jo_3d_camera_look_at(jo_camera * const cam)
 static  __jo_force_inline unsigned int       jo_3d_get_polygon_count(void)
 {
     return (__jo_3d_polygon_count);
+}
+
+/** @brief Get the polygon count of the frame before (visible and not visible): its whole count, whenever it is read
+ *  @return polygon count
+ */
+static  __jo_force_inline unsigned int       jo_3d_get_last_frame_polygon_count(void)
+{
+    return (__jo_3d_last_frame_polygon_count);
 }
 
 /** @brief Get vertice count
@@ -776,6 +947,30 @@ static  __jo_force_inline void      jo_3d_set_mesh_palette(jo_3d_mesh * const me
         jo_3d_set_mesh_polygon_palette(mesh, palette_id, i);
 }
 
+/** @brief Draw the polygons of a 16 colors texture of a mesh with another color lookup table (a palette swap: each car
+ *  of a race in its colors, the same pixels in the VRAM)
+ *  @param mesh Mesh
+ *  @param sprite_id A 16 colors texture with its color lookup table (jo_sprite_add_4bits_lut(), the textures "jo_lut" of
+ *  the JOM files)
+ *  @param lut A table in the VRAM (jo_sprite_get_lut() of another 16 colors texture), JO_NULL: the table of the texture
+ *  @remarks The draws of the mesh take the table set when they are called: set it before each copy of the mesh drawn in its
+ *  colors. A polygon drawn with a copy of the table that holds its light (see jo_3d_set_uniform_gouraud_skipped()) gets the
+ *  new table without it: load such a model between jo_3d_set_uniform_gouraud_skipped(false) and (true)
+ */
+static  __jo_force_inline void      jo_3d_set_mesh_texture_lut(jo_3d_mesh * const mesh, const int sprite_id, const jo_color * const lut)
+{
+    unsigned short                  table;
+    unsigned short                  own;
+    unsigned int                    i;
+
+    own = __jo_sprite_lut[sprite_id];
+    table = lut == (const jo_color *)0 ? own : (unsigned short)JO_DIV_BY_8((unsigned int)lut - JO_VDP1_VRAM);
+    for (i = 0; i < mesh->data.polygon_count; ++i)
+        if (mesh->data.attributes[i].texture_id == sprite_id &&
+            (mesh->data.attributes[i].draw_mode & JO_VDP1_COLOR_MODE_MASK) == JO_VDP1_COLOR_MODE_16_LOOKUP)
+            mesh->data.attributes[i].color = table;
+}
+
 /** @brief Set a palette on the quadrilateral
  *  @param quad Address to a jo_3d_quad allocated struct
  *  @param palette_id Palette id from jo_create_palette()
@@ -961,9 +1156,10 @@ void                                jo_3d_set_mesh_light(jo_3d_mesh * const mesh
  *           jo_3d_set_smooth_light_tables() for more (several objects drawn in a frame). Out of tables: one level per polygon
  *  @remarks Drawn by the C loop (the light of 4 vertices per polygon instead of one: about 3 times the time of the polygons
  *           of the assembly loop), by both CPUs. With the cel shading, the vertices take the level of their band
- *           (jo_3d_set_light_bands()): the bands blend over one polygon instead of steps
+ *           (jo_3d_set_light_bands()): the bands blend over one polygon instead of steps. If all four levels agree,
+ *           their common level is used without allocating a Gouraud table for the polygon
  *  @remarks One level per polygon: a matrix that scales the object differently on its axes, the palette lighting
- *           (jo_3d_set_palette_light()), a polygon with its 4 vertices at the same level, a textured polygon in high
+ *           (jo_3d_set_palette_light()), a textured polygon in high
  *           resolution, a shadow. The polygon data drawn must be the one of the mesh (not jo_3d_model_draw_morph() or
  *           jo_3d_model_draw_pose()); jo_3d_free_mesh() stops its light at the vertices
  */
@@ -996,6 +1192,41 @@ static  __jo_force_inline void      jo_3d_set_light(jo_3d_quad *const quad, cons
    ╚═╝   ╚═╝  ╚═╝╚═╝  ╚═╝╚═╝  ╚═══╝╚══════╝╚═╝     ╚═╝  ╚═╝╚═╝  ╚═╝╚══════╝╚═╝  ╚═══╝ ╚═════╝   ╚═╝
 
 */
+
+/** @brief Set the sort of a polygon attribute (the other bits of its sort field are kept)
+ *  @param attribute Polygon attribute
+ *  @param sort JO_3D_SORT_CENTER, JO_3D_SORT_MIN, JO_3D_SORT_MAX or JO_3D_SORT_PREVIOUS
+ */
+static  __jo_force_inline void      jo_3d_set_attribute_sort(jo_3d_polygon_attribute * const attribute, const unsigned char sort)
+{
+    attribute->sort = (unsigned char)((attribute->sort & ~JO_3D_SORT_MASK) | (sort & JO_3D_SORT_MASK));
+}
+
+/** @brief Set the sort of one polygon on the mesh: the depth that places it in the painter's sort
+ *  @param mesh Address to a jo_3d_mesh allocated struct
+ *  @param sort JO_3D_SORT_CENTER (default), JO_3D_SORT_MIN, JO_3D_SORT_MAX or JO_3D_SORT_PREVIOUS
+ *  @param index polygon index on the mesh
+ *  @remarks Near the camera a big textured polygon is drawn in parts: with JO_3D_SORT_CENTER each part is sorted on its
+ *  own center, with JO_3D_SORT_MIN and JO_3D_SORT_MAX all the parts take the key of the whole polygon. A floor that must
+ *  stay behind the objects on it: JO_3D_SORT_MAX
+ *  @warning Call it after jo_3d_set_mesh_polygon_texture() and jo_3d_set_mesh_polygon_color(): they set JO_3D_SORT_CENTER
+ */
+void                                jo_3d_set_mesh_polygon_sort(jo_3d_mesh * const mesh, const unsigned char sort, const unsigned int index);
+
+/** @brief Set the sort of all the polygons on the mesh (see jo_3d_set_mesh_polygon_sort())
+ *  @param mesh Address to a jo_3d_mesh allocated struct
+ *  @param sort JO_3D_SORT_CENTER (default), JO_3D_SORT_MIN, JO_3D_SORT_MAX or JO_3D_SORT_PREVIOUS
+ */
+void                                jo_3d_set_mesh_sort(jo_3d_mesh * const mesh, const unsigned char sort);
+
+/** @brief Set the sort of the quadrilateral (see jo_3d_set_mesh_polygon_sort())
+ *  @param quad Address to a jo_3d_quad allocated struct
+ *  @param sort JO_3D_SORT_CENTER (default), JO_3D_SORT_MIN, JO_3D_SORT_MAX or JO_3D_SORT_PREVIOUS
+ */
+static  __jo_force_inline void      jo_3d_set_sort(jo_3d_quad * const quad, const unsigned char sort)
+{
+    jo_3d_set_mesh_polygon_sort((jo_3d_mesh *)quad, sort, 0);
+}
 
 /** @brief Enable/Disable transparency on one polygon on the mesh
  *  @param mesh Address to a jo_3d_mesh allocated struct
@@ -1564,6 +1795,20 @@ static  __jo_force_inline void      jo_3d_draw_billboard(const int sprite_id, co
     jo_sprite_draw(sprite_id, &__jo_sprite_pos, true, true);
 }
 
+/** @brief Draw billboard turned on the screen (a halo that leans with a vehicle in a turn)
+ *  @param sprite_id Sprite Id returned by jo_sprite_add(), jo_sprite_add_tga() or jo_sprite_add_image_pack()
+ *  @param x X coordinate
+ *  @param y Y coordinate
+ *  @param z Z coordinate
+ *  @param angle Angle on the screen (degrees)
+ */
+static  __jo_force_inline void      jo_3d_draw_billboard_rotated(const int sprite_id, const int x, const int y, const int z, const int angle)
+{
+    extern jo_pos3D __jo_sprite_pos;
+    __internal_jo_sprite_set_position3D(x, y, z);
+    jo_sprite_draw_rotate(sprite_id, &__jo_sprite_pos, angle, true, true);
+}
+
 /** @brief Draw billboard with a specific scale
  *  @param sprite_id Sprite Id returned by jo_sprite_add(), jo_sprite_add_tga() or jo_sprite_add_image_pack()
  *  @param x X coordinate
@@ -1735,7 +1980,13 @@ static  __jo_force_inline void      jo_3d_set_perspective(const jo_angle angle)
 }
 
 /** @brief Set the display level of the viewing volume
- *  @param level Distance from the viewpoint and the projection surface
+ *  @param level The near plane is at the projection distance / 2^level (see jo_3d_get_projection_distance()): nothing is
+ *  drawn nearer. JO_3D_DEFAULT_DISPLAY_LEVEL (4) by default: 10 units in 320 x 224 with the default angle of view
+ *  @remarks Breaking change: the default level was 3 (20 units). A game that counted on it (objects hidden when they
+ *  come nearer than 20 units) calls jo_3d_display_level(3)
+ *  @remarks A polygon cut by the near plane on the screen is seen through and goes through the clipping at each frame
+ *  (about a millisecond each): choose a level whose near plane is nearer than the camera can come to a wall (a first
+ *  person view), so that the polygons cross it beside the screen
  */
 static  __jo_force_inline void      jo_3d_display_level(const unsigned short level)
 {
@@ -1767,13 +2018,13 @@ void                                jo_3d_disable_dsp(void);
 extern int                          __jo_3d_guard_band;
 
 /** @brief Set the guard band around the screen used by the clipping of the polygons drawn after this call
- *  @param pixels Distance outside of the screen (0 to JO_3D_MAX_GUARD_BAND pixels). A polygon that goes further is clipped by the CPU
- *  (at the edges of the screen), a polygon that stays inside is drawn by the VDP1 as it is
+ *  @param pixels Distance outside of the screen (0 to JO_3D_MAX_GUARD_BAND pixels). A polygon without texture that goes further is
+ *  clipped by the CPU (at the edges of the screen), a polygon that stays inside is drawn by the VDP1 as it is
  *  @remarks The VDP1 also spends time on the pixels outside of the screen: a small guard band (64 pixels for instance) saves VDP1 time,
- *  a big one saves CPU time. A big guard band is useful for big polygons near the camera that always go a little outside of the screen
- *  (the weapon of a first person game for instance)
- *  @warning The VDP1 maps the whole texture on each part of a clipped polygon: the texture of a clipped polygon is distorted.
- *  A small guard band is fine for detail textures (ground, grass) but not for a texture with lines (a grid for instance)
+ *  a big one saves CPU time
+ *  @remarks A textured polygon is cut only beyond JO_3D_MAX_GUARD_BAND: each part gets its exact piece of the texture, it costs
+ *  much more CPU time than the VDP1 spends on the pixels outside of the screen. With fewer parts (see jo_3d_set_fewer_parts()),
+ *  the textured polygons too are cut beyond this guard band
  *  @remarks The default is JO_3D_DEFAULT_GUARD_BAND (only the polygons too big for the VDP1 are clipped).
  *  The guard band isn't reset at the end of the frame
  */
@@ -1854,10 +2105,34 @@ void                                jo_3d_get_matrix(jo_fixed *m);
  */
 void                                jo_3d_reflect_matrix(const jo_pos3D_fixed * const normal, const jo_fixed distance);
 
+/** @brief Place an object by its axes: the current matrix multiplied by the matrix whose rows are the axes of the object
+ *  and its position (a ship on a banked track, a vehicle on a slope: no angles to compute)
+ *  @param position Position of the object (units of the current matrix, Q16.16)
+ *  @param x_axis Its X axis (its right, unit vector)
+ *  @param y_axis Its Y axis (its down: the Saturn Y goes down, unit vector)
+ *  @param z_axis Its Z axis (its forward, unit vector)
+ *  @remarks The 3 axes at right angles: other axes stretch or skew the object (its normals then light it wrong)
+ */
+void                                jo_3d_place_matrix(const jo_pos3D_fixed * const position, const jo_pos3D_fixed * const x_axis,
+                                                       const jo_pos3D_fixed * const y_axis, const jo_pos3D_fixed * const z_axis);
+
 /** @brief The next polygons of the master CPU are seen in a mirror: their front faces are counterclockwise on the screen
  *  @param mirror true in a reflected view (see jo_3d_reflect_matrix()), false after it
  */
 void                                jo_3d_set_mirror(const bool mirror);
+
+/** @brief Start the view reflected in a floor (polished stone, wet ground, calm water): the objects drawn until
+ *  jo_3d_floor_reflection_end() are seen upside down under it. Draw the floor after it, see-through (screen doors,
+ *  jo_3d_set_mesh_screen_doors()) or half transparent
+ *  @param floor_y Height of the floor (world, Q16.16)
+ *  @param depth_bias Depth bias of the reflection: behind the scene (positive: farther, see jo_3d_set_depth_bias())
+ *  @remarks The current matrix is pushed (jo_3d_push_matrix()), reflected (jo_3d_reflect_matrix()) and the view is a mirror
+ *  (jo_3d_set_mirror())
+ */
+void                                jo_3d_floor_reflection_begin(const jo_fixed floor_y, const int depth_bias);
+
+/** @brief End the view started by jo_3d_floor_reflection_begin(): the matrix and the depth bias of before */
+void                                jo_3d_floor_reflection_end(void);
 
 /** @brief Get the projection distance (distance of the projection plane, in pixels)
  *  @return Q16.16 distance: a point of the view space (x, y, z) is drawn at (x * distance / z, y * distance / z)
@@ -1866,6 +2141,24 @@ void                                jo_3d_set_mirror(const bool mirror);
 static  __jo_force_inline jo_fixed  jo_3d_get_projection_distance(void)
 {
     return (__jo_vdp1_projection_distance);
+}
+
+/** @brief A camera looking nearly straight up or down: the horizon computed for this horizontal share of its direction at
+ *  least (see jo_3d_get_horizon_y()) */
+# define JO_3D_HORIZON_LEAST                (JO_FIXED_1 / 8)
+
+/** @brief The row of the screen where a camera sees the horizon (a sky of the VDP2 that follows the camera: its horizon
+ *  drawn on this row; its scroll from the heading: jo_atan2_fixed(forward->x, forward->z))
+ *  @param forward Direction of the camera in the world (unit vector, Saturn Y: down)
+ *  @return Row of the screen: below the middle when the camera looks up (out of the screen when it looks far up or down)
+ */
+static  __jo_force_inline int       jo_3d_get_horizon_y(const jo_vector_fixed * const forward)
+{
+    jo_fixed                        flat;
+
+    flat = jo_fixed_sqrt(jo_fixed_mult(forward->x, forward->x) + jo_fixed_mult(forward->z, forward->z));
+    return (JO_DIV_BY_2(jo_core_get_screen_height()) -
+            jo_fixed2int(jo_fixed_mult(jo_3d_get_projection_distance(), jo_fixed_div(forward->y, JO_MAX(flat, JO_3D_HORIZON_LEAST)))));
 }
 
 /** @brief A point of the view of a first person camera in the world: the muzzle of the weapon held, a lamp in the hand, the
@@ -2013,6 +2306,30 @@ bool                                jo_3d_mesh_ray_hit(const jo_3d_mesh * const 
                                                        const jo_pos3D_fixed * const dir, jo_fixed * const best,
                                                        jo_pos3D_fixed * const normal);
 
+/** @brief Check if a ray hits a box (a pillar, a crate, a wall as a box: a shadow for jo_3d_point_lights_set_occlusion(),
+ *  a halo hidden for jo_3d_glows_set_occlusion(), a line of sight), far cheaper than the polygons of a mesh
+ *  @param origin Origin (world, Q16.16)
+ *  @param dir Direction (unit vector)
+ *  @param max_t Length of the ray (Q16.16)
+ *  @param center Center of the box (world, Q16.16), its sides along the axes
+ *  @param half_size Half of its sizes (Q16.16)
+ *  @return true if the ray goes through the inside of the box (a ray along a face doesn't hit)
+ *  @remarks No division for an axis where the ray stays between the 2 faces of the box (a pillar from the floor to the
+ *  ceiling) or where it stays out
+ */
+bool                                jo_3d_ray_box_hit(const jo_pos3D_fixed * const origin, const jo_pos3D_fixed * const dir, const jo_fixed max_t,
+                                                      const jo_pos3D_fixed * const center, const jo_pos3D_fixed * const half_size);
+
+/** @brief Keep a point out of a box (a walker and a pillar, a crate, a wall as a box): a point in the box goes to its nearest
+ *  side on X or on Z, its height unchanged
+ *  @param position The point (world, Q16.16), moved if it is in the box
+ *  @param center Center of the box (world, Q16.16), its sides along the axes
+ *  @param half_size Half of its sizes (Q16.16), with the radius of the walker added on X and on Z
+ *  @return true if the point was in the box
+ */
+bool                                jo_3d_push_out_of_box(jo_pos3D_fixed * const position, const jo_pos3D_fixed * const center,
+                                                          const jo_pos3D_fixed * const half_size);
+
 /** @brief The planes of the polygons of a mesh for jo_3d_mesh_ray_hit_with_planes() (the rays are faster: the most polygons are
  *  rejected by their plane)
  *  @param mesh Mesh (its polygons don't change)
@@ -2063,6 +2380,8 @@ bool                                jo_3d_draw_standing_sprite(const int sprite_
 # define JO_3D_FADE_FINE_LEVELS             (7)
 /** @brief Bit of the level in the color code of a sprite (sprite type 3: its color calculation bits 12 and 11) */
 # define JO_3D_FADE_LEVEL_SHIFT             (11)
+/** @brief The bits of the level in the color code of a sprite (the fine fade: bits 13 to 11) */
+# define JO_3D_FADE_LEVEL_MASK              (JO_3D_FADE_FINE_LEVELS << JO_3D_FADE_LEVEL_SHIFT)
 
 /** @brief A standing sprite that fades with the distance (see jo_3d_set_fade_distances()): its 16 colors copied in a bank of
  *  a palette, used beyond the start of the fade
@@ -2084,6 +2403,19 @@ bool                                jo_3d_set_sprite_fade(const int sprite_id, c
  *  @remarks The slave CPU takes them at jo_3d_slave_begin() (see jo_3d_slave_set_fade_distances())
  */
 void                                jo_3d_set_fade_distances(const jo_fixed start, const jo_fixed end);
+
+/** @brief The level of the fade of the polygons of a mesh drawn in the colors of a palette (16 colors textures drawn in a bank:
+ *  jo_3d_set_mesh_polygon_texture_bank(), the models loaded with jo_3d_set_model_palette(); the palette colors without
+ *  texture): a whole object far away mixed with the screens of the VDP2 under it (the sky, the ground), as the standing
+ *  sprites (see jo_3d_set_sprite_fade()). The VDP2 mixes each pixel once: no time of the VDP1 nor of the CPU
+ *  @param mesh Mesh
+ *  @param level 0 (opaque) to jo_3d_get_fade_levels() (the most transparent)
+ *  @remarks The RGB polygons and the textures with their color lookup table stay opaque (ratio 0). A palette pixel is not
+ *  shaded by the gouraud of the VDP1: no gouraud on these polygons. Their color codes below 2048 (the palettes 0 to 7): the
+ *  bits 11 to 13 are the level. The VDP2 as for the standing sprites (see jo_3d_set_sprite_fade())
+ *  @remarks A scene fades its far instances itself: jo_3d_scene_set_fade()
+ */
+void                                jo_3d_set_mesh_fade_level(jo_3d_mesh * const mesh, const int level);
 
 /** @brief The levels of the fade of the sprites: JO_3D_FADE_LEVELS (default) or JO_3D_FADE_FINE_LEVELS (smoother steps: the
  *  VDP2 in its fine blend, jo_vdp2_set_sprite_fine_blend(true), and the ratios 1 to 7 set with jo_vdp2_set_sprite_blend_ratio())
@@ -2116,6 +2448,11 @@ jo_3d_mesh                          *jo_3d_create_indexed_mesh(const unsigned in
  *  vertex, or when it crosses the near plane
  *  @remarks The tiles are new sprites (copies of the texture: about twice the VRAM of the texture). Call it once, after the
  *  texture was added (jo_sprite_add(), jo_sprite_add_bin(), etc)
+ *  @remarks Without this call, the engine makes the tiles of a texture (and its finer tiles, see
+ *  jo_3d_set_texture_subdivision_fine()) the first time one of its polygons needs them, in a cache in the free VRAM after
+ *  the sprites (given back when a sprite needs the room; the tiles not drawn for a while are replaced by the next ones): the
+ *  polygons are drawn in parts from the next frame. The call keeps the tiles for good (no frame without them, no time to
+ *  make them while the game runs)
  *  @remarks A texture magnified near the camera (a few texels on a big quad): see jo_3d_set_texture_subdivision_fine()
  */
 bool                                jo_3d_set_texture_subdivision(const int sprite_id);
@@ -2135,11 +2472,61 @@ bool                                jo_3d_set_texture_subdivision(const int spri
  */
 bool                                jo_3d_set_texture_subdivision_fine(const int sprite_id);
 
+/** @brief Draw the polygons of a texture without tiles in bands of its lines when they are spread in depth (on by default
+ *  for the textures of the models and of jo_3d_set_mesh_polygon_texture(): the textures stretched in fans are gone)
+ *  @param sprite_id Texture
+ *  @param enabled true: in bands, false: as one polygon
+ *  @remarks The VDP1 maps a texture without perspective: a polygon far deeper at one end than at the other (a road ahead, a
+ *  floor, a wall seen along it) has its texture stretched in a fan. The lines of a texture one after the other in the VRAM, a
+ *  band of its lines is a texture too: the polygon is drawn in 2 to 16 bands along its edges A-D and B-C (the lines of the
+ *  texture), each one projected from its corners (the error of jo_3d_set_texture_subdivision_error() divided by their
+ *  count), with no copy of the texture (no VRAM). Only where the depth changes more along the edges A-D and B-C than along
+ *  the lines (from A to B); a polygon that crosses the near plane, when its lines are nearly parallel to it (each band cut
+ *  along its lines). The other way: jo_3d_set_texture_bands_turned()
+ *  @remarks The height of the texture is cut in bands whose first line starts at a multiple of 8 bytes in the VRAM
+ */
+void                                jo_3d_set_texture_bands(const int sprite_id, const bool enabled);
+
+/** @brief Draw the polygons of a texture in bands both ways (see jo_3d_set_texture_bands()): a copy of the texture turned by
+ *  90 degrees, whose lines are the columns of the texture, for the polygons whose depth changes more along the lines of the
+ *  texture (a ground seen across its texture, a wall seen along it)
+ *  @param sprite_id Texture (RGB, 256 colors or 16 colors sprite; its height a multiple of 8 pixels, 16 for 16 colors)
+ *  @return true if the copy exists
+ *  @remarks One more sprite, as much VRAM as the texture: for the big polygons seen from any side (the ground, the roads,
+ *  the floors). Load the textures used everywhere first: the VRAM taken by the copies is not there for the next textures
+ */
+bool                                jo_3d_set_texture_bands_turned(const int sprite_id);
+
+/** @brief Draw the polygons of a texture that repeats as a grid of cells, the whole texture on each one
+ *  @param sprite_id Texture (for its tiles: RGB, 256 colors or 16 colors sprite, width multiple of 16, of 32 for the 4 x 4
+ *  tiles, see jo_3d_set_texture_subdivision())
+ *  @param cell Size of the texture in the world (units): a polygon is cut in about its sides / cell cells on each side (1 to
+ *  16), 0: as one polygon (the default)
+ *  @remarks The VDP1 maps a texture without perspective: on small cells it doesn't fan out and nothing is clipped. Only the
+ *  4 corners of a polygon are transformed, the points of its grid are placed between them in the view space and projected
+ *  (about 80 cycles a point), the cells written straight in the command table (about 110 cycles a cell). The cells out of the
+ *  screen or behind the camera are skipped; the rows of cells near the camera cut in 2 x 2 or 4 x 4 parts with the tiles of
+ *  the texture (4 x 4 through the near plane), the parts through the near plane clipped, the big parts partly out of the
+ *  screen cut where they leave it (a few thousand cycles each: the VDP1 would spend its time out of the screen); the smaller
+ *  copies of the texture (jo_3d_set_texture_mipmaps()) chosen row by row, half as many cells on a side far away. A shaded
+ *  polygon (gouraud table with 4 different colors) gets the gouraud colors of each cell (slower)
+ *  @remarks A floor, a wall, a road made of big quads (fewer points and polygons in the model, less memory and CPU for
+ *  the transformation), the texture repeated: a quad of 8 x 4 m with a texture of 2 m: 4 x 2 cells. A quad made for a
+ *  texture drawn once (most models) keeps cell 0. Not the triangles. jo_model.py --grid cuts the quads of a model whose
+ *  texture repeats (UV beyond 0 to 1) in quads of one texture each
+ *  @remarks The tiles are new sprites (about twice the VRAM of the texture), made once by this function
+ */
+void                                jo_3d_set_texture_grid(const int sprite_id, const int cell);
+
 /** @brief Like jo_3d_set_texture_subdivision(), but only the polygons that cross the near plane (or go very far outside of
  *  the screen) are drawn in parts: a model already cut in small quads when it was made keeps its quads as they are,
  *  the parts of a quad next to a whole quad overlapped it
  *  @param sprite_id Texture (see jo_3d_set_texture_subdivision())
  *  @return true if the tiles were created
+ *  @remarks Only for quads shorter than the camera is near (a wall of cells of 1 m the camera stays 1 m away from): these
+ *  quads are never cut for the perspective of their texture. On longer quads (the bay of a facade, 8 m) the texture is
+ *  drawn without perspective next to the camera: the lines of a window or of bricks bend, its parts are not the same
+ *  size. Use jo_3d_set_texture_subdivision() for them (jo_mesh.py stops on such a model, see check_perspective())
  */
 bool                                jo_3d_set_texture_subdivision_near_only(const int sprite_id);
 
@@ -2214,10 +2601,35 @@ bool                                jo_3d_set_texture_mipmap_copies(const int sp
  */
 void                                jo_3d_slave_begin(void);
 
+/** @brief Reflect the current matrix of the slave CPU through a plane (call it on the slave CPU, see jo_3d_reflect_matrix()):
+ *  the reflection of a floor or of a mirror drawn by the slave CPU while the master CPU does something else
+ *  @param normal Normal of the plane (unit vector)
+ *  @param distance Distance of the plane from the origin along its normal (Q16.16)
+ */
+void                                jo_3d_slave_reflect_matrix(const jo_pos3D_fixed * const normal, const jo_fixed distance);
+
+/** @brief Place an object by its axes on the slave CPU (call it on the slave CPU, see jo_3d_place_matrix()) */
+void                                jo_3d_slave_place_matrix(const jo_pos3D_fixed * const position, const jo_pos3D_fixed * const x_axis,
+                                                             const jo_pos3D_fixed * const y_axis, const jo_pos3D_fixed * const z_axis);
+
+/** @brief The objects drawn next by the slave CPU are in a reflected view (call it on the slave CPU, see jo_3d_set_mirror())
+ *  @param mirror true in a reflected view (see jo_3d_slave_reflect_matrix()), false after it
+ */
+void                                jo_3d_slave_set_mirror(const bool mirror);
+
 /** @brief Change the depth bias of the objects drawn by the slave CPU (call it on the slave CPU)
  *  @param bias Depth (see jo_3d_set_depth_bias())
  */
 void                                jo_3d_slave_set_depth_bias(const int bias);
+
+/** @brief Start the view reflected in a floor on the slave CPU (call it on the slave CPU, see jo_3d_floor_reflection_begin())
+ *  @param floor_y Height of the floor (world, Q16.16)
+ *  @param depth_bias Depth bias of the reflection
+ */
+void                                jo_3d_slave_floor_reflection_begin(const jo_fixed floor_y, const int depth_bias);
+
+/** @brief End the view started by jo_3d_slave_floor_reflection_begin() (call it on the slave CPU) */
+void                                jo_3d_slave_floor_reflection_end(void);
 
 /** @brief Change the guard band of the objects drawn by the slave CPU (call it on the slave CPU, see jo_3d_set_guard_band())
  *  @param pixels Distance outside of the screen (0 to JO_3D_MAX_GUARD_BAND)
@@ -2350,6 +2762,31 @@ int                                 jo_3d_slave_get_max_vertices(void);
  */
 void                                jo_3d_slave_end(void);
 
+/** @brief Start a list of meshes drawn by the 2 CPUs: each jo_3d_shared_mesh_draw() until jo_3d_shared_end() adds a mesh to
+ *  the list instead of drawing it
+ *  @remarks The simple way to use the second CPU for many objects (the cars of a race, the enemies of a level, the pieces
+ *  of a scene): the same calls as with jo_3d_mesh_draw(), no function for the slave CPU to write. The 2 CPUs draw about
+ *  twice as many objects per frame
+ *  @remarks Not between jo_3d_slave_begin() and jo_3d_slave_end() (the list uses them)
+ */
+void                                jo_3d_shared_begin(void);
+
+/** @brief Add a mesh to the list of jo_3d_shared_begin(), with the current matrix and the current depth bias: drawn by
+ *  jo_3d_shared_end()
+ *  @param mesh Mesh (it must not change before jo_3d_shared_end())
+ *  @remarks Drawn at once, as by jo_3d_mesh_draw(): out of a list, or a mesh of more points than the slave CPU can draw (see
+ *  jo_3d_slave_get_max_vertices()). The list holds JO_3D_SHARED_MAX meshes (128 by default): full, its meshes are drawn by
+ *  the 2 CPUs and it is filled again
+ */
+void                                jo_3d_shared_mesh_draw(jo_3d_mesh * const mesh);
+
+/** @brief Draw the meshes of the list of jo_3d_shared_begin(): the master CPU the first ones, the slave CPU the last ones
+ *  at the same time; the split moves at each frame to give the same time to the 2 CPUs (see jo_core_split_rows())
+ *  @remarks Returns when both CPUs are done. The meshes that the command table of the slave CPU could not hold
+ *  (JO_3D_SLAVE_MAX_COMMANDS) are drawn by the master CPU
+ */
+void                                jo_3d_shared_end(void);
+
 /** @brief VDP1 commands kept for what is drawn after jo_3d_slave_end() (the weapon, the HUD): the polygons of the slave CPU
  *  don't take them. Without it, a frame full of polygons left no room for the HUD (and JO_DEBUG stopped the game: "Too many
  *  VDP1 commands in a frame")
@@ -2359,8 +2796,24 @@ void                                jo_3d_slave_set_kept_commands(const int coun
 
 #endif /* !JO_COMPILE_WITH_DUAL_CPU_SUPPORT */
 
+#ifndef JO_COMPILE_WITH_DUAL_CPU_SUPPORT
+/** @brief Without the second CPU (JO_COMPILE_WITH_DUAL_CPU_MODULE = 0): the meshes of a list are drawn at once */
+static  __jo_force_inline void      jo_3d_shared_begin(void)
+{
+}
+
+static  __jo_force_inline void      jo_3d_shared_mesh_draw(jo_3d_mesh * const mesh)
+{
+    jo_3d_mesh_draw(mesh);
+}
+
+static  __jo_force_inline void      jo_3d_shared_end(void)
+{
+}
+#endif
+
 /** @brief Add gouraud tables in the VDP1 VRAM (4 colors per table, one per vertex of a polygon)
- *  @param tables Colors (4 per table), or JO_NULL to only reserve the memory (black)
+ *  @param tables Colors (4 per table), or JO_NULL to only reserve the memory (black, in a sprite of its own)
  *  @param count Table count
  *  @return Address / 8 of the first table (gouraud_table of a polygon attribute, the next table is + 1), 0 if out of memory
  *  @remarks The tables use the memory of the sprites (2 tables per line of a sprite of 8 pixels wide).
@@ -2371,9 +2824,10 @@ unsigned short                      jo_3d_add_gouraud_tables(const jo_color * co
 /** @brief Give back gouraud tables of jo_3d_add_gouraud_tables() (jo_3d_free_model() gives back the tables of a model)
  *  @param adr Address / 8 returned by jo_3d_add_gouraud_tables()
  *  @param count Table count given to jo_3d_add_gouraud_tables()
- *  @remarks The memory is given back for the last set of the shared sprite of the small sets, or for a set in its own
- *  sprite when it is the last sprite: free the sets in the reverse order of their adding. Else it stays used
- *  (jo_sprite_free_from() of an earlier sprite gives it back)
+ *  @remarks A small set with colors (a model of up to 256 polygons) is in a sprite shared by the small sets: given back in
+ *  any order, its place is used again by the next small sets (the models of a streamed world, freed in any order). A bigger
+ *  set, or a set added without colors, has its own sprite, given back when it is the last sprite: free them in the reverse
+ *  order of their adding. Else it stays used (jo_sprite_free_from() of an earlier sprite gives it back)
  */
 void                                jo_3d_free_gouraud_tables(const unsigned short adr, const unsigned int count);
 

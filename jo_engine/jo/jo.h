@@ -77,6 +77,8 @@
 #include "light_trails.h"
 #include "box_shadow.h"
 #include "level.h"
+#include "lamp.h"
+#include "scene.h"
 #include "water.h"
 #include "sun.h"
 #include "transparency.h"

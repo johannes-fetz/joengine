@@ -62,6 +62,13 @@
  *                                                                            table of its own texture). The same pixels
  *                                                                            in several colors, like the palettes of the
  *                                                                            VDP1 (a table alone: a texture of 8 x 1)
+ *    "MPAL"  u32 count (materials), then count x u16 (+ pad)                   (optional) The color of each material in
+ *                                                                            the palette of jo_3d_set_model_palette()
+ *                                                                            (0xFFFF: none): a color index (1 to 255)
+ *                                                                            without texture, the first color of a bank
+ *                                                                            (a multiple of 16) for a 16 colors texture
+ *                                                                            drawn in that bank. The models of the 640
+ *                                                                            and 704 pixels modes (8 bits frame buffer)
  *    "NTAB"  u32 count, then count x (fixed x, fixed y, fixed z)               Normals (OBJ vn)
  *    "CNRM"  u32 count (4 x polygons), then count x u16 (+ pad)                Normal of each corner of each polygon
  *    "VCOL"  u32 count (points), then count x (fixed r, fixed g, fixed b)      Vertex colors (OBJ v x y z r g b), 1.0 = 0x10000
@@ -304,6 +311,18 @@ typedef struct
                                                                 // jo_3d_model_use_fast_memory()), JO_NULL: none
 }                                           jo_3d_model;
 
+/** @brief The color lookup table of a material of a model (a 16 colors texture drawn with the table of another one: the
+ *  texture of a team, of a state, of a light)
+ *  @param model Model
+ *  @param material Index of the material
+ *  @return Sprite Id of the texture whose table the material uses (jo_sprite_get_lut()), -1: the table of its own texture
+ */
+static  __jo_force_inline int               jo_3d_model_material_lut(const jo_3d_model * const model, const unsigned int material)
+{
+    return (model->material_luts == (short *)0 || model->material_luts[material] < 0 ? -1 :
+            model->textures[model->material_luts[material]]);
+}
+
 /** @brief Create a model from the content of a JOM file
  *  @param data Content of the file (4 bytes aligned)
  *  @param size Size in bytes
@@ -351,6 +370,53 @@ static  __jo_force_inline const unsigned short  *jo_3d_model_gouraud_colors(cons
         return (JO_NULL);
     return (jo_3d_model_file_gouraud_colors(model->file, model->mesh->data.polygon_count));
 }
+
+/** @brief Colors of a model swapped for a tint (a livery: each car of a race in its colors, one model in the VRAM). The
+ *  16 colors textures get a tinted copy of their color lookup table, the polygons without texture a tinted color
+ */
+typedef struct
+{
+    unsigned short                          *polygons;          // The polygons in a color of the livery (or with a table)
+    unsigned short                          *own_colors;        // Their colors (or tables) in the model
+    unsigned short                          *colors;            // Their colors (or tables) in the livery
+    unsigned int                            polygon_count;
+}                                           jo_3d_model_livery;
+
+/** @brief A color of a model that takes the tint of a livery (see jo_3d_model_make_livery())
+ *  @param color Color of the model (a color of a 16 colors table, or of a polygon without texture)
+ *  @return true to swap it
+ */
+typedef bool                                (*jo_3d_model_livery_color)(const jo_color color);
+
+/** @brief Make a livery of a model: its colors chosen by a function in a tint, as bright as they are (the brightest
+ *  channel of a color gives the level of the tint)
+ *  @param model Model
+ *  @param livery The livery to fill (free it with jo_3d_model_free_livery())
+ *  @param tint Color of the livery
+ *  @param is_livery_color The colors to swap
+ *  @return false if out of memory or sprites
+ *  @remarks Each texture with a swapped color takes a sprite (a tiny texture that holds the tinted table): free the
+ *  sprites added after the model before the model
+ */
+bool                                        jo_3d_model_make_livery(const jo_3d_model * const model, jo_3d_model_livery * const livery,
+                                                                    const jo_color tint, const jo_3d_model_livery_color is_livery_color);
+
+/** @brief Draw the next copies of a model in a livery (call it before each copy drawn in its colors)
+ *  @param model Model of the livery
+ *  @param livery Livery made by jo_3d_model_make_livery()
+ */
+void                                        jo_3d_model_wear_livery(jo_3d_model * const model, const jo_3d_model_livery * const livery);
+
+/** @brief Draw the next copies of a model in its own colors after a livery
+ *  @param model Model of the livery
+ *  @param livery Any livery of the model made by jo_3d_model_make_livery()
+ */
+void                                        jo_3d_model_take_off_livery(jo_3d_model * const model, const jo_3d_model_livery * const livery);
+
+/** @brief Free the memory of a livery (not its sprites, see jo_3d_model_make_livery())
+ *  @param livery Livery made by jo_3d_model_make_livery()
+ */
+void                                        jo_3d_model_free_livery(jo_3d_model_livery * const livery);
 
 /** @brief Environment map on the polygons of a model whose material has a flag (the paint and the glass of a car, see
  *  jo_3d_set_mesh_environment())
@@ -444,6 +510,15 @@ static  __jo_force_inline bool              jo_3d_model_set_smooth_light(const j
  */
 void                                        jo_3d_set_unique_gouraud_tables(const bool unique);
 
+/** @brief The palette of the materials of the next models loaded or created ("MPAL" chunk, jo_mesh.py Material palette):
+ *  a material of a palette color gets the color of this palette, a 16 colors texture its colors in a bank of 16 colors of
+ *  this palette (in place of its color lookup table), lit by the palette lighting (see jo_3d_set_palette_light())
+ *  @param palette The palette (jo_palette_load(), the palette of the screen in the 640 and 704 pixels modes:
+ *  jo_core_set_screen_palette()), JO_NULL: the RGB colors and the color lookup tables of the materials (the default)
+ *  @remarks The VDP1 of the 640 and 704 pixels modes draws 8 bits per pixel: only the colors of a palette are displayed
+ */
+void                                        jo_3d_set_model_palette(const jo_palette * const palette);
+
 /** @brief The next models created or loaded draw without gouraud only the polygons whose 4 gouraud colors leave the
  *  texels as they are (16, 16, 16 each): the same picture (see jo_3d_set_uniform_gouraud_skipped(), on by default, that
  *  does it too)
@@ -457,10 +532,12 @@ void                                        jo_3d_set_neutral_gouraud_skipped(co
  *  flat light), the light put in their color: the same picture, the VDP1 draws them faster (default: on)
  *  @param skipped true: those polygons without gouraud (the neutral ones too, see jo_3d_set_neutral_gouraud_skipped());
  *  false: all the polygons keep their gouraud table (the models that the game tints or lights by their tables, see
- *  below). Both: the copies of the color lookup tables made until then are not shared with the next models any more
+ *  below)
  *  @remarks An untextured polygon: its RGB color + the light. A texture of 16 colors (color lookup table): a copy of
- *  the table with the light (32 bytes of the VRAM with the gouraud tables of the model, shared by the next models until
- *  sprites are freed or until this function is called). The other textures (RGB, palette) and the lit polygons
+ *  the table with the light, shared by all the models (a block of the VRAM of its own: 256 copies, 8 KB, made at the
+ *  first copy; full, the next polygons keep their gouraud; the copies forgotten when this block is among the sprites
+ *  freed). A color lookup table changed later (jo_sprite_get_lut()): its copies keep the colors of their creation. The
+ *  other textures (RGB, palette) and the lit polygons
  *  (JO_3D_MATERIAL_LIGHT) keep their gouraud, the models of the entities (a tint) and of the cells (the point lights)
  *  too
  *  @remarks Load between jo_3d_set_uniform_gouraud_skipped(false) and (true) a model that the game tints

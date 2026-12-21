@@ -495,7 +495,7 @@ RM = rm -rf
 
 CMNDIR = $(COMPILER_DIR)/COMMON
 
-# -O2: faster than -O3 (bigger code, the cache of the SH-2 is 4 KB) and -Os on the Saturn (measured on a 3D level)
+# -O2: faster than -O3 (bigger code, the cache of the SH-2 is 4 KB). The files of the engine: JO_ENGINE_SIZE_OPTIMIZE
 # A pointer to another type is an error: a pointer to a short array read as int (the rays of the cells went through the
 # walls) or the other way corrupts the data silently
 # -fno-isolate-erroneous-paths-dereference: a path that writes through a null pointer (an allocation not checked, out of
@@ -638,8 +638,16 @@ $(ISO_TO_BIN_EXE): $(CMNDIR)/JoEngineIsoToBin.c
 	cc -O2 -o "$(ISO_TO_BIN_EXE)" "$(CMNDIR)/JoEngineIsoToBin.c"
 endif
 
+# The files of the engine are compiled for their size (-Os: 10 to 15 % smaller, about 2 % slower on the 3D), except the
+# files of the loops on each pixel or sample (with -Os a line of a bitmap of the VDP2 takes 3 times longer, printf 15 %
+# longer). A game sets JO_ENGINE_SIZE_OPTIMIZE to nothing in its makefile for -O2 in every file
+JO_ENGINE_SIZE_OPTIMIZE ?= -Os
+JO_ENGINE_SPEED_FILES = vdp2 tools math software_renderer voxel mode7 video audio
+$(JO_ENGINE_SRC_DIR)/%.o: JO_ENGINE_OPTIMIZE = $(JO_ENGINE_SIZE_OPTIMIZE)
+$(foreach f,$(JO_ENGINE_SPEED_FILES),$(JO_ENGINE_SRC_DIR)/$(f).o): JO_ENGINE_OPTIMIZE =
+
 .c.o:
-	$(CC) $< $(DFLAGS) $(CCFLAGS) $(_CCFLAGS) -o $@
+	$(CC) $< $(DFLAGS) $(CCFLAGS) $(JO_ENGINE_OPTIMIZE) $(_CCFLAGS) -o $@
 
 %.o: %.cpp
 	$(CC) $< $(DFLAGS) $(CXXFLAGS) $(_CXXFLAGS) -o $@

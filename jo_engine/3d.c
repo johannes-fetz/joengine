@@ -44,6 +44,7 @@
 #include "jo/fs.h"
 #include "jo/math.h"
 #include "jo/list.h"
+#include "jo/input.h"
 #include "jo/3d.h"
 #include "jo/render_to_image.h"
 #include "jo/profile.h"
@@ -104,6 +105,10 @@ _Static_assert(JO_3D_MAX_VERTICES >= 64 && JO_3D_MAX_VERTICES <= 65535, "JO_3D_M
 /** @brief Distortion of a texture (pixels, see jo_3d_subdivision_level()): more, the polygon is drawn in 2 x 2 parts
  *  (4 x 4 parts above 4 times more) */
 # define JO_3D_SUBDIVISION_ERROR            (8)
+/** @brief The same for a polygon whose 4 corners are on the screen (seen whole: the lines of its texture bend where it meets
+ *  the polygons next to it, its texture moves when its parts change; a polygon that leaves the screen or crosses the near
+ *  plane costs more parts for the same distortion) */
+# define JO_3D_SUBDIVISION_ERROR_ON_SCREEN  (8)
 # define JO_3D_CLIP_MAX_VERTICES            (12)
 /** @brief A textured polygon seen as a thin line (the ground at a grazing angle: its 4 corners nearly on a line of the screen)
  *  is drawn as a polygon of the mean color of its texture (known for the textures with smaller copies, see
@@ -116,6 +121,11 @@ _Static_assert(JO_3D_MAX_VERTICES >= 64 && JO_3D_MAX_VERTICES <= 65535, "JO_3D_M
  *  Test: JO_TEST_NO_SLIVER draws them as they are (the test of the assembly loop stays) */
 # define JO_3D_SLIVER_EXTENT                (64)
 # define JO_3D_SLIVER_WIDTH                 (4)
+/** @brief The widest strip drawn for such a polygon (pixels). A quad folded on the screen (the ground over a crest: 2 of
+ *  its edges cross, its area is the difference of its 2 halves) passes the test of the mean width with a wide strip: a
+ *  flat rectangle was seen on the crests. Wider, the polygon is drawn as it is. (8 pixels: a long polygon with a pattern
+ *  seen from afar, the red and white curb of a road, became a flat band of its mean color for a frame now and then) */
+# define JO_3D_SLIVER_MAX_WIDTH             (JO_DIV_BY_2(JO_3D_SLIVER_WIDTH))
 /** @brief A part of a subdivided polygon partly out of the screen that is at least this big on the screen (pixels) is cut
  *  along the lines of its tile where it leaves the screen (see jo_3d_crop_part()): the VDP1 spends its time on the pixels
  *  out of the screen too (the parts of a road under the bottom of the screen were a fourth of the pixels of a frame;
@@ -331,6 +341,18 @@ typedef struct
     unsigned int                            smooth_table_first; // Its gouraud tables: taken as the ones of the clipped polygons
     unsigned int                            smooth_table_count; // (see jo_3d_frame_table())
 #endif
+    unsigned int                            cell_block_first;   // The pieces of the tiles of the cells of the frame (see jo_3d_cell_block()):
+    unsigned int                            cell_block_count;   // the master CPU from the start of the set up, the slave CPU from its end
+                                                                // down (offset in the sets, bytes taken)
+    const jo_3d_polygon                     *light_detail_mesh; // The last object with a polygon lit in detail by the point
+    unsigned int                            light_detail_generation; // lights drawn by the CPU (its polygons), the grids of the
+    const unsigned short                    *light_detail_of;   // light of its polygons (see __jo_3d_light_details) when the
+                                                                // lights gave them (__jo_3d_light_detail_generation)
+    const jo_color                          *light_detail;      // The grid of the polygon drawn, JO_NULL: none
+    bool                                    light_whole;        // The polygon drawn is cut for its light only: sorted as one
+                                                                // polygon (see jo_3d_light_detail_level())
+    bool                                    light_parts;        // The polygon drawn is cut for its light only (see
+                                                                // jo_3d_light_parts_row())
 }                                           jo_3d_cpu_context;
 
 /** @brief Levels of tiles of a texture (2 x 2, 4 x 4) */
@@ -345,6 +367,14 @@ typedef struct
  *  budget was spent, the ground next to the camera had its texture squeezed by up to half of it (streaks, a road
  *  marking in diagonals), in a racing game with 900 commands per frame */
 # define JO_3D_NEAR_SUBDIVISION_BUDGET      (jo_vdp1_command_max() - 64)
+/** @brief The polygons cut for the perspective: the ones nearer than a depth (see __jo_3d_subdivision_near), in 1/16 of the
+ *  projection distance, and its most. Within JO_3D_SUBDIVISION_BUDGET only, the polygons cut were the first ones to come: the
+ *  ground next to the camera was cut at a frame and not at the next one (the 2 CPUs draw at once, their share changes at
+ *  each frame), its texture trembled. The depth is smaller after a frame whose budget was spent, bigger after
+ *  JO_3D_SUBDIVISION_NEAR_CALM frames without, by 1/8: the polygons cut are the nearest ones, the same from a frame to the
+ *  next */
+# define JO_3D_SUBDIVISION_NEAR_MOST        (16 * 64)
+# define JO_3D_SUBDIVISION_NEAR_CALM        (30)
 /** @brief Size on the screen under which a texture copy of a size is used: 11/16 of the next bigger copy (see jo_3d_mipmap()) */
 # define JO_3D_MIPMAP_LIMIT(SIZE)           (JO_MULT_BY_2(SIZE) - JO_DIV_BY_2(SIZE) - JO_DIV_BY_8(SIZE))
 
@@ -360,13 +390,44 @@ typedef struct
                                                         // the 8 x 8 then the 16 x 16 tiles in one sprite (see jo_3d_tile_level())
     jo_fixed                                depth;      // Only the polygons whose nearest vertex is nearer than this are drawn in
                                                         // parts, 0: all (see jo_3d_set_texture_subdivision_depth())
+    unsigned short                          cell;       // The texture repeats every cell units: its polygons drawn as a grid of
+                                                        // cells, the whole texture on each one, 0: none (see jo_3d_set_texture_grid())
+    unsigned char                           used;       // The last frame its tiles of the cache were drawn (JO_3D_TILES_CACHED)
+    unsigned char                           cache;      // Its entry of the cache of the tiles (JO_3D_TILES_CACHED)
 }                                           jo_3d_texture_tiles;
 
 /** @brief Flag of jo_3d_texture_tiles.levels: only the polygons that cross the near plane (or go far outside of the screen)
  *  are drawn in parts (see jo_3d_set_texture_subdivision_near_only()) */
 # define JO_3D_TILES_NEAR_ONLY              (0x80)
+/** @brief Flag of jo_3d_texture_tiles.levels: a texture without tiles drawn in bands of its lines when its polygons are spread
+ *  in depth (see jo_3d_set_texture_bands()): a band of lines of a texture is a texture too (its lines one after the other in
+ *  the VRAM), no copy */
+# define JO_3D_TILES_BANDS                  (0x40)
+/** @brief Flag of jo_3d_texture_tiles.levels: a copy of the texture turned by 90 degrees (sprite[0], see
+ *  jo_3d_set_texture_bands_turned()): the bands along its columns */
+# define JO_3D_TILES_TURNED                 (0x20)
+/** @brief Flag of jo_3d_texture_tiles.levels: its tiles are in the cache of the tiles (made by the engine when its polygons
+ *  needed them, see jo_3d_tile_cache_update()): the entry jo_3d_texture_tiles.cache, sprite[] not used (a turned copy kept) */
+# define JO_3D_TILES_CACHED                 (0x10)
+/** @brief Flag of jo_3d_texture_tiles.levels: the tiles of the texture can't be made in the cache (its size, its colors) */
+# define JO_3D_TILES_NO_CACHE               (0x08)
+/** @brief Flag of the band count of a polygon: the bands of the turned copy (see jo_3d_band_count()) */
+# define JO_3D_BANDS_TURNED                 (0x40)
+/** @brief Flag of the level of a polygon: drawn as a grid (see jo_3d_emit_grid()) */
+# define JO_3D_GRID_LEVEL                   (0x100)
+/** @brief Most cells on a side of a polygon drawn as a grid (see jo_3d_emit_grid()) */
+# define JO_3D_GRID_MAX                     (16)
+/** @brief Size of a cell on the screen (pixels) under which a grid has half its cells on a side (far away: the texture
+ *  repeated half as often, under the size where it is seen) */
+# define JO_3D_GRID_LOD_PIXELS              (4)
+/** @brief Bands of a polygon through the near plane (see jo_3d_band_count()) */
+# define JO_3D_NEAR_BANDS                   (8)
+/** @brief Most bands of a polygon (see jo_3d_band_count()) */
+# define JO_3D_BANDS_MAX                    (16)
 /** @brief Levels of tiles of a texture (without the flag) */
-# define JO_3D_TILE_LEVEL_COUNT(T)          ((T)->levels & 7)
+/** @brief Bits of jo_3d_texture_tiles.levels that count the levels (the others: the flags JO_3D_TILES_xxx) */
+# define JO_3D_TILE_LEVEL_MASK              (7)
+# define JO_3D_TILE_LEVEL_COUNT(T)          ((T)->levels & JO_3D_TILE_LEVEL_MASK)
 /** @brief The last sprite of the tiles of a texture (the finer levels share one) */
 # define JO_3D_TILE_LAST_SPRITE(T)          ((T)->sprite[JO_MIN(JO_3D_TILE_LEVEL_COUNT(T), JO_3D_TILE_LEVELS + 1) - 1])
 
@@ -377,11 +438,93 @@ typedef struct
 jo_3d_texture_tiles                         *__jo_3d_tiles[JO_MAX_SPRITE] __attribute__((used, externally_visible));
 
 /** @brief No tiles (read in place of the tiles of a texture without them) */
-static const jo_3d_texture_tiles            __jo_3d_no_tiles;
+/* (read by the assembly polygon loop for a texture never set: kept with its name by the link time optimization) */
+const jo_3d_texture_tiles                   __jo_3d_no_tiles __attribute__((used, externally_visible));
+
+/*
+** The cache of the tiles: a texture whose polygons are drawn near the camera or spread in depth gets its tiles without a
+** call of the game (jo_3d_set_texture_subdivision()). The polygons ask for them (__jo_3d_tile_wanted), the master CPU makes
+** them at the end of the frame in the VRAM after the sprites (given back to the sprites when a texture needs it), the
+** tiles not drawn for a while are replaced by the next ones. Until they are made, the polygons are drawn as before
+*/
+/** @brief Textures whose tiles are in the cache at the same time */
+# define JO_3D_TILE_CACHE_ENTRIES           (48)
+/** @brief Bytes of tiles made at the end of a frame at most (the CPU copies them in the VRAM: about 2 ms for 8 KB) */
+# define JO_3D_TILE_CACHE_FRAME_BYTES       (16384)
+/** @brief Most VRAM of the cache */
+# define JO_3D_TILE_CACHE_MAX_BYTES         (262144)
+/** @brief Frames since their last use after which tiles can be replaced (the VDP1 draws a frame while the next one is
+ *  made: the tiles of the 2 last frames are still read) */
+# define JO_3D_TILE_CACHE_KEEP_FRAMES       (3)
+/** @brief Alignment of the tiles in the VRAM (the unit of the addresses of the VDP1: 8 bytes; a line of the cache: 32) */
+# define JO_3D_TILE_CACHE_ALIGN             (32)
+
+typedef struct
+{
+    short                                   texture;    // Texture of the tiles, -1: free
+    signed char                             fine;       // The entry of its finer tiles (8 x 8 and 16 x 16, see
+                                                        // jo_3d_set_texture_subdivision_fine()), -1: none; JO_3D_TILE_CACHE_FINE:
+                                                        // this entry holds the finer tiles of another one
+    unsigned char                           cmode;      // Color mode of the texture (JO_VDP1_TEXTURE_SIZE_SHIFT_xxx)
+    unsigned int                            adr;        // Offset in the VRAM (bytes)
+    unsigned int                            size;       // Bytes
+}                                           jo_3d_tile_cache_entry;
+/** @brief jo_3d_tile_cache_entry.fine of an entry that holds the finer tiles of another one */
+# define JO_3D_TILE_CACHE_FINE              (-2)
+/** @brief Values of __jo_3d_tile_wanted: the tiles, the finer tiles (a texture magnified near the camera), never (its size
+ *  or its colors: no tiles possible, not asked again until the sprite is freed) */
+# define JO_3D_TILE_WANTED                  (1)
+# define JO_3D_TILE_WANTED_FINE             (2)
+# define JO_3D_TILE_WANTED_NEVER            (0xFF)
+
+static jo_3d_tile_cache_entry               __jo_3d_tile_cache[JO_3D_TILE_CACHE_ENTRIES];
+/** @brief The tiles of the textures without settings of the game, each one with its entry of the cache (no jo_malloc() while
+ *  the game runs: a block per texture near the camera fragmented the memory) */
+static jo_3d_texture_tiles                  __jo_3d_tile_cache_tiles[JO_3D_TILE_CACHE_ENTRIES];
+/** @brief The sprites of the tiles of each entry of the cache (the finer tiles: the first one); outside of the sprites of
+ *  the engine: their color mode is the one of the entry (see jo_3d_tile_line_bytes()) */
+static jo_texture_definition                __jo_3d_tile_cache_level[JO_3D_TILE_CACHE_ENTRIES][JO_3D_TILE_LEVELS];
+/** @brief The bottom of the cache in the VRAM (offset, bytes): the cache from there to the end of the sprites, 0: no cache yet */
+static unsigned int                         __jo_3d_tile_cache_bottom = 0;
+/** @brief The textures whose polygons asked for tiles in this frame (written by both CPUs through their cache-through
+ *  addresses) */
+static unsigned char                        __jo_3d_tile_wanted[JO_MAX_SPRITE];
+static volatile bool                        __jo_3d_tile_any_wanted = false;
+/** @brief The frames made (the stamps of use of the tiles of the cache) */
+static unsigned char                        __jo_3d_tile_frame = 0;
+/** @brief The depth beyond which the polygons are not cut for the perspective (see JO_3D_SUBDIVISION_NEAR_MOST): in 1/16 of
+ *  the projection distance, set by the master CPU at the end of each frame (read by both CPUs without the cache) */
+static int                                  __jo_3d_subdivision_near = JO_3D_SUBDIVISION_NEAR_MOST;
+/** @brief A polygon of the frame was not cut for the perspective because of JO_3D_SUBDIVISION_BUDGET (written by both CPUs
+ *  without the cache), and the frames in a row without that */
+static volatile bool                        __jo_3d_subdivision_refused = false;
+static int                                  __jo_3d_subdivision_calm = 0;
+
+/*
+** Cells (see jo_3d_emit_cells()): a part of a subdivided polygon that crosses the near plane or goes far outside of the
+** screen is cut into cells, each one drawn with exactly its piece of the tile: its lines (the VDP1 starts a texture at any
+** line), its columns copied into a block of the VRAM when it is narrower than the tile
+*/
+
+/** @brief Bytes of the pieces of the tiles of a frame (a set per frame in turn, as the gouraud tables of the clipped polygons:
+ *  the VDP1 draws the previous frame, see JO_3D_CLIP_GOURAUD_SETS) */
+# define JO_3D_CELL_SET_BYTES               (4096)
+/** @brief Bytes of a piece at most (a bigger one: the cell is cut, its lines first) */
+# define JO_3D_CELL_PIECE_BYTES             (512)
+/** @brief Bytes of the sets (in the cache of the tiles) */
+# define JO_3D_CELL_SCRATCH_BYTES           (JO_3D_CELL_SET_BYTES * JO_3D_CLIP_GOURAUD_SETS)
+/** @brief The sets in the VRAM (offset, bytes), 0: none yet (taken in the cache of the tiles at the end of a frame that
+ *  needed them, see jo_3d_tile_cache_update()) */
+static unsigned int                         __jo_3d_cell_scratch = 0;
+/** @brief A cell needed a piece and there were no sets (written by both CPUs through their cache-through addresses) */
+static volatile bool                        __jo_3d_cell_scratch_wanted = false;
+/** @brief The set of the frame (offset in the sets), and the bytes taken by each CPU in the frame (through the cache) */
+static unsigned int                         __jo_3d_cell_block_base = 0;
+static volatile unsigned int                __jo_3d_cell_blocks_used[2] = {0, 0};
 
 // (the assembly polygon loop reads the pointer of the tiles at sprite x 4, then their levels, error and depth)
 // (the assembly polygon loop uses these values, see its label 50)
-_Static_assert(JO_3D_SUBDIVISION_ERROR == 8 && JO_3D_TILES_NEAR_ONLY == 128 && (JO_3D_CODE_SCREEN | JO_3D_CODE_VIEW) == 79 &&
+_Static_assert(JO_3D_SUBDIVISION_ERROR_ON_SCREEN == 8 && JO_3D_TILES_NEAR_ONLY == 128 && (JO_3D_CODE_SCREEN | JO_3D_CODE_VIEW) == 79 &&
                JO_3D_CODE_MASK == 127 && JO_3D_SLIVER_EXTENT == 64 && JO_3D_SLIVER_WIDTH == 4, "__jo_3d_polygon_loop: constants");
 _Static_assert(__builtin_offsetof(jo_3d_texture_tiles, depth) == 8, "__jo_3d_polygon_loop: offset of depth");
 _Static_assert(__builtin_offsetof(jo_3d_polygon_attribute, draw_mode) == 4 && JO_VDP1_COLOR_CALC_HALF_TRANSPARENT == 3,
@@ -440,6 +583,12 @@ _Static_assert(__builtin_offsetof(jo_3d_texture_mipmaps, first) == 2 && __builti
  *  stay in the 4 KB cache) */
 # define JO_3D_TEXTURE_HAS_TILES            (1)
 # define JO_3D_TEXTURE_HAS_MIPMAPS          (2)
+/** @brief Flag of __jo_3d_texture_flags: its polygons are drawn as a grid (see jo_3d_set_texture_grid()): always by the C code */
+# define JO_3D_TEXTURE_GRID                 (4)
+/** @brief Flag of __jo_3d_texture_flags: a texture without tiles that never gets them (its size, its colors, see
+ *  jo_3d_tile_cache_never()): its polygons are not tested for them. Without tiles and without this flag, its polygons spread
+ *  in depth ask for the tiles of the cache */
+# define JO_3D_TEXTURE_NO_TILES             (8)
 unsigned char                               __jo_3d_texture_flags[JO_MAX_SPRITE] __attribute__((used, externally_visible));
 /** @brief JO_VDP1_HIGH_SPEED_SHRINK: added to the draw mode of every textured polygon (see jo_3d_set_high_speed_shrink(),
  *  on by default) */
@@ -485,6 +634,12 @@ static void                                 *jo_3d_texture_entry_new(unsigned ch
     return (entry);
 }
 
+/** @brief The tiles of a texture are those of an entry of the cache (a texture without settings of the game) */
+static  __jo_force_inline bool              jo_3d_tiles_of_cache(const jo_3d_texture_tiles * const tiles)
+{
+    return (tiles >= __jo_3d_tile_cache_tiles && tiles < __jo_3d_tile_cache_tiles + JO_3D_TILE_CACHE_ENTRIES);
+}
+
 /** @brief Give back an entry (to its pool, or to jo_malloc()) */
 static void                                 jo_3d_texture_entry_free(void * const entry, unsigned char * const pool,
                                                                      unsigned char * const used, const unsigned int size)
@@ -500,9 +655,21 @@ static void                                 jo_3d_texture_entry_free(void * cons
  */
 static jo_3d_texture_tiles                  *jo_3d_tiles_for_write(const int sprite_id)
 {
-    if (__jo_3d_tiles[sprite_id] == JO_NULL)
-        __jo_3d_tiles[sprite_id] = (jo_3d_texture_tiles *)jo_3d_texture_entry_new((unsigned char *)__jo_3d_tile_pool, __jo_3d_tile_pool_used,
-                                                                                  sizeof(jo_3d_texture_tiles));
+    jo_3d_texture_tiles                     *tiles;
+
+    tiles = __jo_3d_tiles[sprite_id];
+    if (tiles != JO_NULL && !jo_3d_tiles_of_cache(tiles))
+        return (tiles);
+    __jo_3d_tiles[sprite_id] = (jo_3d_texture_tiles *)jo_3d_texture_entry_new((unsigned char *)__jo_3d_tile_pool, __jo_3d_tile_pool_used,
+                                                                              sizeof(jo_3d_texture_tiles));
+    // (the tiles of the cache kept with the settings of the game, in an entry of their own)
+    if (tiles != JO_NULL)
+    {
+        if (__jo_3d_tiles[sprite_id] != JO_NULL)
+            *__jo_3d_tiles[sprite_id] = *tiles;
+        else
+            __jo_3d_tiles[sprite_id] = tiles;
+    }
     return (__jo_3d_tiles[sprite_id]);
 }
 
@@ -518,8 +685,16 @@ static void                                 jo_3d_tiles_release(const int sprite
 {
     if (__jo_3d_tiles[sprite_id] == JO_NULL)
         return;
-    jo_3d_texture_entry_free(__jo_3d_tiles[sprite_id], (unsigned char *)__jo_3d_tile_pool, __jo_3d_tile_pool_used,
-                             sizeof(jo_3d_texture_tiles));
+    // (its entries of the cache freed: the flags of the texture are set by the caller)
+    if (__jo_3d_tiles[sprite_id]->levels & JO_3D_TILES_CACHED)
+    {
+        if (__jo_3d_tile_cache[__jo_3d_tiles[sprite_id]->cache].fine >= 0)
+            __jo_3d_tile_cache[(int)__jo_3d_tile_cache[__jo_3d_tiles[sprite_id]->cache].fine].texture = -1;
+        __jo_3d_tile_cache[__jo_3d_tiles[sprite_id]->cache].texture = -1;
+    }
+    if (!jo_3d_tiles_of_cache(__jo_3d_tiles[sprite_id]))
+        jo_3d_texture_entry_free(__jo_3d_tiles[sprite_id], (unsigned char *)__jo_3d_tile_pool, __jo_3d_tile_pool_used,
+                                 sizeof(jo_3d_texture_tiles));
     __jo_3d_tiles[sprite_id] = JO_NULL;
 }
 
@@ -554,14 +729,571 @@ static void                                 jo_3d_update_texture_flags(const int
 
     // (the entries left empty given back: tiles not made, no settings; copies not made)
     tiles = __jo_3d_tiles[sprite_id];
-    if (tiles != JO_NULL && tiles->levels == 0 && tiles->error == 0 && tiles->depth == 0)
+    if (tiles != JO_NULL && tiles->levels == 0 && tiles->error == 0 && tiles->depth == 0 && tiles->cell == 0)
         jo_3d_tiles_release(sprite_id);
     mip = __jo_3d_mipmaps[sprite_id];
     if (mip != JO_NULL && mip->levels == 0)
         jo_3d_mipmaps_release(sprite_id);
-    __jo_3d_texture_flags[sprite_id] = (unsigned char)((__jo_3d_tiles[sprite_id] != JO_NULL && __jo_3d_tiles[sprite_id]->levels != 0 ?
+    tiles = __jo_3d_tiles[sprite_id];
+    __jo_3d_texture_flags[sprite_id] = (unsigned char)((tiles != JO_NULL && ((tiles->levels & ~JO_3D_TILES_NO_CACHE) != 0 || tiles->cell != 0) ?
                                                         JO_3D_TEXTURE_HAS_TILES : 0) |
-                                                       (__jo_3d_mipmaps[sprite_id] != JO_NULL ? JO_3D_TEXTURE_HAS_MIPMAPS : 0));
+                                                       (tiles != JO_NULL && tiles->cell != 0 ? JO_3D_TEXTURE_GRID : 0) |
+                                                       (__jo_3d_mipmaps[sprite_id] != JO_NULL ? JO_3D_TEXTURE_HAS_MIPMAPS : 0) |
+                                                       (*(volatile unsigned char *)JO_CACHE_THROUGH(&__jo_3d_tile_wanted[sprite_id]) ==
+                                                        JO_3D_TILE_WANTED_NEVER ? JO_3D_TEXTURE_NO_TILES : 0));
+}
+
+/** @brief The end of the sprites in the VRAM (offset, bytes) */
+JO_LOW_WORK_RAM_CODE
+static unsigned int                         jo_3d_tile_cache_sprites_end(void)
+{
+    return (JO_VDP1_USER_AREA_END_ADDR - JO_VDP1_VRAM - jo_sprite_free_memory());
+}
+
+/** @brief The end of the cache in the VRAM (offset, bytes): the end of the area of the sprites */
+static  __jo_force_inline unsigned int      jo_3d_tile_cache_top(void)
+{
+    return (JO_DIV_BY_32(JO_VDP1_USER_AREA_END_ADDR - JO_VDP1_VRAM) * JO_3D_TILE_CACHE_ALIGN);
+}
+
+/** @brief An entry of the cache given back: its texture without its tiles (drawn as before they were made) */
+JO_LOW_WORK_RAM_CODE
+static void                                 jo_3d_tile_cache_evict(jo_3d_tile_cache_entry * const e)
+{
+    jo_3d_texture_tiles                     *tiles;
+
+    if (e->texture < 0)
+        return;
+    tiles = __jo_3d_tiles[e->texture];
+    if (e->fine == JO_3D_TILE_CACHE_FINE)
+    {
+        // (the finer tiles only: the 2 x 2 and 4 x 4 tiles kept)
+        if (tiles != JO_NULL && (tiles->levels & JO_3D_TILES_CACHED))
+        {
+            __jo_3d_tile_cache[tiles->cache].fine = -1;
+            tiles->levels = (unsigned char)((tiles->levels & ~JO_3D_TILE_LEVEL_MASK) | JO_3D_TILE_LEVELS);
+        }
+        e->texture = -1;
+        return;
+    }
+    if (e->fine >= 0)
+        __jo_3d_tile_cache[(int)e->fine].texture = -1;
+    if (tiles != JO_NULL && (tiles->levels & JO_3D_TILES_CACHED))
+    {
+        tiles->levels &= (unsigned char)~(JO_3D_TILES_CACHED | JO_3D_TILE_LEVEL_COUNT(tiles));
+        // (the tiles of a texture without settings of the game: none again)
+        if (jo_3d_tiles_of_cache(tiles))
+            __jo_3d_tiles[e->texture] = JO_NULL;
+        jo_3d_update_texture_flags(e->texture);
+    }
+    e->texture = -1;
+}
+
+/** @brief The bottom of the cache moved up to its lowest entry (the VRAM below it is free for the sprites) */
+JO_LOW_WORK_RAM_CODE
+static void                                 jo_3d_tile_cache_shrink(void)
+{
+    unsigned int                            bottom;
+    int                                     k;
+
+    bottom = jo_3d_tile_cache_top();
+    for (JO_ZERO(k); k < JO_3D_TILE_CACHE_ENTRIES; ++k)
+        if (__jo_3d_tile_cache[k].texture >= 0)
+            bottom = JO_MIN(bottom, __jo_3d_tile_cache[k].adr);
+    if (__jo_3d_cell_scratch != 0)
+        bottom = JO_MIN(bottom, __jo_3d_cell_scratch);
+    __jo_3d_tile_cache_bottom = bottom;
+}
+
+JO_LOW_WORK_RAM_CODE
+void                                        __jo_3d_tile_cache_give_back(const unsigned int end)
+{
+    int                                     k;
+
+    if (__jo_3d_tile_cache_bottom == 0 || end <= __jo_3d_tile_cache_bottom)
+        return;
+    for (JO_ZERO(k); k < JO_3D_TILE_CACHE_ENTRIES; ++k)
+        if (__jo_3d_tile_cache[k].texture >= 0 && __jo_3d_tile_cache[k].adr < end)
+            jo_3d_tile_cache_evict(&__jo_3d_tile_cache[k]);
+    // (the blocks of the cells: taken again later, see jo_3d_cell_scratch_take())
+    if (__jo_3d_cell_scratch != 0 && __jo_3d_cell_scratch < end)
+        JO_ZERO(__jo_3d_cell_scratch);
+    jo_3d_tile_cache_shrink();
+}
+
+static unsigned int                         jo_3d_tile_cache_never(const int sprite_id);
+
+/** @brief The pixels of a texture were replaced (jo_sprite_replace(), a render to image, a video): its tiles of the cache
+ *  show its old pixels. They are given back and not made again: a texture that changes at each frame had its tiles copied
+ *  again at each frame (the frame rate of a render to image halved), always one frame late */
+JO_LOW_WORK_RAM_CODE
+void                                        __jo_3d_tile_cache_forget(const int sprite_id)
+{
+    if (__jo_3d_tiles[sprite_id] == JO_NULL || !(__jo_3d_tiles[sprite_id]->levels & JO_3D_TILES_CACHED))
+        return;
+    jo_3d_tile_cache_evict(&__jo_3d_tile_cache[__jo_3d_tiles[sprite_id]->cache]);
+    jo_3d_tile_cache_never(sprite_id);
+}
+
+/** @brief A place in the cache (a gap between its entries, else below them over the free VRAM)
+ *  @return Offset in the VRAM (bytes), 0: none
+ */
+JO_LOW_WORK_RAM_CODE
+static unsigned int                         jo_3d_tile_cache_place(const unsigned int size)
+{
+    unsigned int                            top;
+    unsigned int                            adr;
+    unsigned int                            best;
+    bool                                    overlap;
+    int                                     k;
+    int                                     j;
+
+    top = jo_3d_tile_cache_top();
+    if (__jo_3d_tile_cache_bottom == 0)
+        __jo_3d_tile_cache_bottom = top;
+    // (the highest place free between the entries: from the top down, under each entry and under the blocks of the cells)
+    JO_ZERO(best);
+    for (k = -2; k < JO_3D_TILE_CACHE_ENTRIES; ++k)
+    {
+        if ((k >= 0 && __jo_3d_tile_cache[k].texture < 0) || (k == -2 && __jo_3d_cell_scratch == 0))
+            continue;
+        adr = (k == -1 ? top : (k == -2 ? __jo_3d_cell_scratch : __jo_3d_tile_cache[k].adr));
+        if (adr < __jo_3d_tile_cache_bottom + size)
+            continue;
+        adr -= size;
+        // (the blocks of the cells: taken as an entry)
+        overlap = __jo_3d_cell_scratch != 0 && __jo_3d_cell_scratch < adr + size &&
+                  __jo_3d_cell_scratch + JO_3D_CELL_SCRATCH_BYTES > adr;
+        for (JO_ZERO(j); j < JO_3D_TILE_CACHE_ENTRIES && !overlap; ++j)
+            overlap = __jo_3d_tile_cache[j].texture >= 0 && __jo_3d_tile_cache[j].adr < adr + size &&
+                      __jo_3d_tile_cache[j].adr + __jo_3d_tile_cache[j].size > adr;
+        if (!overlap && adr > best)
+            best = adr;
+    }
+    if (best != 0)
+        return (best);
+    // (below the cache, over the VRAM after the sprites)
+    if (top - __jo_3d_tile_cache_bottom + size > JO_3D_TILE_CACHE_MAX_BYTES ||
+        __jo_3d_tile_cache_bottom < jo_3d_tile_cache_sprites_end() + size)
+        return (0);
+    __jo_3d_tile_cache_bottom -= size;
+    return (__jo_3d_tile_cache_bottom);
+}
+
+/** @brief The tiles of a level written in the VRAM: tile (i, j) of n x n under the tile before it (see
+ *  jo_3d_make_texture_subdivision())
+ *  @param src The texture in the VRAM
+ *  @param dst The tiles in the VRAM
+ *  @param line Bytes of a line of the texture
+ *  @param n Tiles per side
+ *  @param th Lines of a tile
+ */
+JO_LOW_WORK_RAM_CODE
+static void                                 jo_3d_tile_cache_copy(const volatile unsigned short * const src, volatile unsigned short *dst,
+                                                                  const int line, const int n, const int th)
+{
+    const volatile unsigned short           *from;
+    int                                     words;
+    int                                     i;
+    int                                     j;
+    int                                     y;
+    int                                     w;
+
+    words = JO_DIV_BY_2(line) / n;
+    for (JO_ZERO(j); j < n; ++j)
+        for (JO_ZERO(i); i < n; ++i)
+            for (JO_ZERO(y); y < th; ++y)
+            {
+                from = src + (j * th + y) * JO_DIV_BY_2(line) + i * words;
+                for (JO_ZERO(w); w < words; ++w)
+                    *dst++ = from[w];
+            }
+}
+
+/** @brief Tiles per side of a level (no shift by a variable amount: the SH-2 has no barrel shifter) */
+static  __jo_force_inline int               jo_3d_tiles_per_side(const int level)
+{
+    return (level == 0 ? 2 : (level == 1 ? 4 : (level == 2 ? 8 : 16)));
+}
+
+/** @brief Bytes of texels: 2 per texel (RGB), 1 per texel (256 colors), 2 texels per byte (16 colors; no shift by a
+ *  variable amount: the SH-2 has no barrel shifter) */
+static  __jo_force_inline int               jo_3d_texel_bytes(const int texels, const int cmode)
+{
+    if (cmode == JO_VDP1_TEXTURE_SIZE_SHIFT_16_COLORS)
+        return (JO_DIV_BY_2(texels));
+    return (cmode == JO_VDP1_TEXTURE_SIZE_SHIFT_256_COLORS ? texels : JO_MULT_BY_2(texels));
+}
+
+/** @brief Lines of the sprite of the finer tiles per 8 lines of the texture: 64 tiles of an 8th of its height, then 256 tiles
+ *  of a 16th (as high as 128 tiles of an 8th) */
+# define JO_3D_FINE_SPRITE_LINES_PER_8      (192)
+
+/** @brief Bytes of a line of the finer tiles at most: 64 texels of 16 bits (see jo_3d_fine_tiles_width()) */
+# define JO_3D_FINE_LINE_MAX_BYTES          (128)
+/** @brief Bytes of a line of a texture at most: 504 texels of 16 bits (the widest texture of the VDP1) */
+# define JO_3D_FINE_SOURCE_MAX_BYTES        (1008)
+
+/** @brief Width of the finer tiles in their sprite: the one of the 8 x 8 tiles, 8 texels at least (16 for 16 colors: a line of
+ *  8 bytes, the unit of the addresses of the VDP1, see jo_3d_cell_texture_words()); a narrower tile has each texel repeated (the
+ *  VDP1 spreads the width of the tile over the line: the same place on the screen)
+ *  @return The width, 0 if the texture cannot have finer tiles
+ */
+JO_LOW_WORK_RAM_CODE
+static int                                  jo_3d_fine_tiles_width(const jo_texture_definition * const texture, const int cmode)
+{
+    int                                     fw;
+
+    fw = JO_MAX(texture->width / 8, cmode == JO_VDP1_TEXTURE_SIZE_SHIFT_16_COLORS ? 16 : 8);
+    if (JO_MOD_POW2(texture->width, 16) != 0 || JO_MOD_POW2(texture->height, 16) != 0 || fw % (texture->width / 8) != 0 ||
+        fw % (texture->width / 16) != 0)
+        return (0);
+    return (fw);
+}
+
+/** @brief The lines of the finer tiles: the 8 x 8 tiles then the 16 x 16 tiles, each one under the other (tile (i, j) of a
+ *  level from the line first + (j * n + i) * th). Each line of the texture read once per level (from the VRAM: slow to read
+ *  texel by texel), then the lines of its tiles written
+ *  @param write Called with each line of the tiles (its texels in the mode of the texture), its index and the data given here
+ */
+JO_LOW_WORK_RAM_CODE
+static void                                 jo_3d_fine_tiles_lines(const jo_texture_definition * const texture, const int cmode,
+                                                                   const int fw,
+                                                                   void (*write)(const unsigned char *, int, int, void *),
+                                                                   void * const data)
+{
+    const unsigned char                     *pixels;
+    unsigned short                          source[JO_DIV_BY_2(JO_3D_FINE_SOURCE_MAX_BYTES)];
+    unsigned short                          out[JO_DIV_BY_2(JO_3D_FINE_LINE_MAX_BYTES)];
+    unsigned char                           *in8;
+    unsigned char                           *out8;
+    int                                     line;
+    int                                     bytes;
+    int                                     first;
+    int                                     level;
+    int                                     n;
+    int                                     tw;
+    int                                     th;
+    int                                     repeat;
+    int                                     col;
+    int                                     c;
+    int                                     i;
+    int                                     j;
+    int                                     k;
+    int                                     x;
+    int                                     y;
+
+    pixels = (const unsigned char *)(JO_VDP1_VRAM + JO_MULT_BY_8(texture->adr));
+    line = jo_3d_texel_bytes(texture->width, cmode);
+    bytes = jo_3d_texel_bytes(fw, cmode);
+    in8 = (unsigned char *)source;
+    out8 = (unsigned char *)out;
+    JO_ZERO(first);
+    for (level = 2; level < JO_3D_TILE_FINE_LEVELS; ++level)
+    {
+        n = jo_3d_tiles_per_side(level);
+        tw = texture->width / n;
+        th = texture->height / n;
+        repeat = fw / tw;
+        for (JO_ZERO(j); j < n; ++j)
+            for (JO_ZERO(y); y < th; ++y)
+            {
+                jo_memcpy(source, pixels + (j * th + y) * line, (unsigned int)line);
+                for (JO_ZERO(i); i < n; ++i)
+                {
+                    for (JO_ZERO(x), col = i * tw; col < (i + 1) * tw; ++col)
+                        for (JO_ZERO(k); k < repeat; ++k, ++x)
+                        {
+                            if (cmode == JO_VDP1_TEXTURE_SIZE_SHIFT_16_COLORS)
+                            {
+                                // (the first texel of a byte in its high 4 bits)
+                                c = (col & 1) ? (in8[JO_DIV_BY_2(col)] & 0xF) : JO_DIV_BY_16(in8[JO_DIV_BY_2(col)]);
+                                if (x & 1)
+                                    out8[JO_DIV_BY_2(x)] |= (unsigned char)c;
+                                else
+                                    out8[JO_DIV_BY_2(x)] = (unsigned char)JO_MULT_BY_16(c);
+                            }
+                            else if (cmode == JO_VDP1_TEXTURE_SIZE_SHIFT_256_COLORS)
+                                out8[x] = in8[col];
+                            else
+                                out[x] = source[col];
+                        }
+                    write(out8, bytes, first + (j * n + i) * th + y, data);
+                }
+            }
+        first += n * n * th;
+    }
+}
+
+/** @brief A free entry of the cache and its place in the VRAM (the tiles not drawn for the longest time given back, not
+ *  those the VDP1 may still read)
+ *  @param bytes Bytes (a multiple of JO_3D_TILE_CACHE_ALIGN)
+ *  @return The entry (its place in adr, size), JO_NULL if there is no room now
+ */
+JO_LOW_WORK_RAM_CODE
+static jo_3d_tile_cache_entry               *jo_3d_tile_cache_take(const unsigned int bytes)
+{
+    unsigned int                            adr;
+    unsigned char                           oldest;
+    unsigned char                           age;
+    int                                     victim;
+    int                                     k;
+
+    for (;;)
+    {
+        victim = -1;
+        JO_ZERO(oldest);
+        for (JO_ZERO(k); k < JO_3D_TILE_CACHE_ENTRIES; ++k)
+        {
+            if (__jo_3d_tile_cache[k].texture < 0)
+                continue;
+            age = (unsigned char)(__jo_3d_tile_frame - __jo_3d_tiles[__jo_3d_tile_cache[k].texture]->used);
+            // (the finer tiles of a texture before its other tiles)
+            if (age >= JO_3D_TILE_CACHE_KEEP_FRAMES &&
+                (age > oldest || (age == oldest && __jo_3d_tile_cache[k].fine == JO_3D_TILE_CACHE_FINE)))
+            {
+                oldest = age;
+                victim = k;
+            }
+        }
+        for (JO_ZERO(k); k < JO_3D_TILE_CACHE_ENTRIES && __jo_3d_tile_cache[k].texture >= 0; ++k)
+            ;
+        if (k < JO_3D_TILE_CACHE_ENTRIES && (adr = jo_3d_tile_cache_place(bytes)) != 0)
+            break;
+        if (victim < 0)
+            return (JO_NULL);
+        jo_3d_tile_cache_evict(&__jo_3d_tile_cache[victim]);
+        jo_3d_tile_cache_shrink();
+    }
+    __jo_3d_tile_cache[k].adr = adr;
+    __jo_3d_tile_cache[k].size = bytes;
+    __jo_3d_tile_cache[k].fine = -1;
+    return (&__jo_3d_tile_cache[k]);
+}
+
+/** @brief A texture whose tiles can't be made (its size, its colors): not asked again (until the sprite is freed)
+ *  @return 0 (no bytes written)
+ */
+JO_LOW_WORK_RAM_CODE
+static unsigned int                         jo_3d_tile_cache_never(const int sprite_id)
+{
+    if (__jo_3d_tiles[sprite_id] != JO_NULL)
+        __jo_3d_tiles[sprite_id]->levels |= JO_3D_TILES_NO_CACHE;
+    *(volatile unsigned char *)JO_CACHE_THROUGH(&__jo_3d_tile_wanted[sprite_id]) = JO_3D_TILE_WANTED_NEVER;
+    __jo_3d_texture_flags[sprite_id] |= JO_3D_TEXTURE_NO_TILES;
+    return (0);
+}
+
+/** @brief The tiles of a texture made in the cache (2 x 2 and 4 x 4, like jo_3d_set_texture_subdivision())
+ *  @return Bytes written, 0: none (no tiles possible: the texture is marked, or no place now: asked again later)
+ */
+JO_LOW_WORK_RAM_CODE
+static unsigned int                         jo_3d_tile_cache_make(const int sprite_id)
+{
+    jo_3d_texture_tiles                     *tiles;
+    const jo_texture_definition             *texture;
+    jo_3d_tile_cache_entry                  *e;
+    unsigned int                            line;
+    unsigned int                            bytes;
+    unsigned int                            adr;
+    int                                     cmode;
+    int                                     levels;
+    int                                     level;
+    int                                     n;
+    int                                     tw;
+    int                                     th;
+
+    tiles = __jo_3d_tiles[sprite_id];
+    if (__jo_sprite_def[sprite_id].width == 0 || (tiles != JO_NULL && (JO_3D_TILE_LEVEL_COUNT(tiles) != 0 ||
+                                                                       (tiles->levels & JO_3D_TILES_NO_CACHE))))
+        return (0);
+    texture = &__jo_sprite_def[sprite_id];
+    cmode = __jo_sprite_pic[sprite_id].color_mode;
+    if (cmode != JO_VDP1_TEXTURE_SIZE_SHIFT_32K_COLORS && cmode != JO_VDP1_TEXTURE_SIZE_SHIFT_256_COLORS &&
+        cmode != JO_VDP1_TEXTURE_SIZE_SHIFT_16_COLORS)
+        return (jo_3d_tile_cache_never(sprite_id));
+    // (the levels whose tiles start at a multiple of 8 bytes: see jo_3d_set_texture_subdivision_4bits())
+    line = (unsigned int)jo_3d_texel_bytes(texture->width, cmode);
+    JO_ZERO(levels);
+    for (level = 0, n = 2; level < JO_3D_TILE_LEVELS; ++level, n *= 2)
+    {
+        tw = texture->width / n;
+        th = texture->height / n;
+        if (tw == 0 || th == 0 || JO_MOD_POW2(tw, 8) != 0 || JO_MOD_POW2(jo_3d_texel_bytes(tw * th, cmode), 8) != 0)
+            break;
+        ++levels;
+    }
+    bytes = (unsigned int)levels * line * texture->height;
+    if (levels == 0 || bytes > JO_DIV_BY_2(JO_3D_TILE_CACHE_MAX_BYTES))
+        return (jo_3d_tile_cache_never(sprite_id));
+    bytes = (bytes + JO_3D_TILE_CACHE_ALIGN - 1) & ~(JO_3D_TILE_CACHE_ALIGN - 1);
+    if ((e = jo_3d_tile_cache_take(bytes)) == JO_NULL)
+        return (0);
+    e->texture = (short)sprite_id;
+    e->cmode = (unsigned char)cmode;
+    if (tiles == JO_NULL)
+    {
+        tiles = &__jo_3d_tile_cache_tiles[e - __jo_3d_tile_cache];
+        jo_memset(tiles, 0, sizeof(*tiles));
+        __jo_3d_tiles[sprite_id] = tiles;
+    }
+    adr = e->adr;
+    for (level = 0, n = 2; level < levels; ++level, n *= 2)
+    {
+        tw = texture->width / n;
+        th = texture->height / n;
+        jo_3d_tile_cache_copy((const volatile unsigned short *)(JO_VDP1_VRAM + JO_MULT_BY_8(texture->adr)),
+                              (volatile unsigned short *)(JO_VDP1_VRAM + adr), (int)line, n, th);
+        __jo_3d_tile_cache_level[e - __jo_3d_tile_cache][level].width = (unsigned short)tw;
+        __jo_3d_tile_cache_level[e - __jo_3d_tile_cache][level].height = (unsigned short)(th * n * n);
+        __jo_3d_tile_cache_level[e - __jo_3d_tile_cache][level].adr = (unsigned short)JO_DIV_BY_8(adr);
+        __jo_3d_tile_cache_level[e - __jo_3d_tile_cache][level].size = (unsigned short)JO_SPRITE_SIZE_WORD(tw, th * n * n);
+        adr += line * texture->height;
+    }
+    tiles->cache = (unsigned char)(e - __jo_3d_tile_cache);
+    tiles->used = __jo_3d_tile_frame;
+    tiles->levels = (unsigned char)((tiles->levels & ~JO_3D_TILE_LEVEL_MASK) | JO_3D_TILES_CACHED | levels);
+    jo_3d_update_texture_flags(sprite_id);
+    return (bytes);
+}
+
+/** @brief A line of the finer tiles written in the VRAM (see jo_3d_fine_tiles_lines()): data, the start of the sprite */
+JO_LOW_WORK_RAM_CODE
+static void                                 jo_3d_fine_line_to_vram(const unsigned char *line, int bytes, int index, void *data)
+{
+    volatile unsigned short                 *dst;
+    const unsigned short                    *src;
+
+    dst = (volatile unsigned short *)data + JO_DIV_BY_2(index * bytes);
+    for (src = (const unsigned short *)line; bytes > 0; bytes -= (int)sizeof(unsigned short))
+        *dst++ = *src++;
+}
+
+/** @brief A line of the finer tiles written in a buffer (see jo_3d_fine_tiles_lines()): data, the start of the buffer */
+JO_LOW_WORK_RAM_CODE
+static void                                 jo_3d_fine_line_to_buffer(const unsigned char *line, int bytes, int index, void *data)
+{
+    jo_memcpy((unsigned char *)data + index * bytes, line, (unsigned int)bytes);
+}
+
+/** @brief The finer tiles of a texture in the cache (8 x 8 then 16 x 16 in one sprite, see
+ *  jo_3d_set_texture_subdivision_fine(): a texture magnified near the camera)
+ *  @return Bytes written, 0: none
+ */
+JO_LOW_WORK_RAM_CODE
+static unsigned int                         jo_3d_tile_cache_make_fine(const int sprite_id)
+{
+    jo_3d_texture_tiles                     *tiles;
+    const jo_texture_definition             *texture;
+    jo_3d_tile_cache_entry                  *e;
+    unsigned int                            bytes;
+    int                                     cmode;
+    int                                     height;
+    int                                     fw;
+
+    tiles = __jo_3d_tiles[sprite_id];
+    if (tiles == JO_NULL || !(tiles->levels & JO_3D_TILES_CACHED) || JO_3D_TILE_LEVEL_COUNT(tiles) != JO_3D_TILE_LEVELS ||
+        __jo_3d_tile_cache[tiles->cache].fine >= 0)
+        return (0);
+    texture = &__jo_sprite_def[sprite_id];
+    cmode = __jo_sprite_pic[sprite_id].color_mode;
+    if ((fw = jo_3d_fine_tiles_width(texture, cmode)) == 0)
+        return (0);
+    height = JO_3D_FINE_SPRITE_LINES_PER_8 * JO_DIV_BY_8(texture->height);
+    bytes = ((unsigned int)jo_3d_texel_bytes(fw, cmode) * (unsigned int)height + JO_3D_TILE_CACHE_ALIGN - 1) &
+            ~(JO_3D_TILE_CACHE_ALIGN - 1);
+    if (bytes > JO_DIV_BY_2(JO_3D_TILE_CACHE_MAX_BYTES) || (e = jo_3d_tile_cache_take(bytes)) == JO_NULL)
+        return (0);
+    e->texture = (short)sprite_id;
+    e->fine = JO_3D_TILE_CACHE_FINE;
+    jo_3d_fine_tiles_lines(texture, cmode, fw, jo_3d_fine_line_to_vram, (void *)(JO_VDP1_VRAM + e->adr));
+    e->cmode = (unsigned char)cmode;
+    __jo_3d_tile_cache_level[e - __jo_3d_tile_cache][0].width = (unsigned short)fw;
+    __jo_3d_tile_cache_level[e - __jo_3d_tile_cache][0].height = (unsigned short)height;
+    __jo_3d_tile_cache_level[e - __jo_3d_tile_cache][0].adr = (unsigned short)JO_DIV_BY_8(e->adr);
+    __jo_3d_tile_cache_level[e - __jo_3d_tile_cache][0].size = (unsigned short)JO_SPRITE_SIZE_WORD(fw, height);
+    __jo_3d_tile_cache[tiles->cache].fine = (signed char)(e - __jo_3d_tile_cache);
+    tiles->levels = (unsigned char)((tiles->levels & ~JO_3D_TILE_LEVEL_MASK) | JO_3D_TILE_FINE_LEVELS);
+    return (bytes);
+}
+
+/** @brief The blocks of the cells taken in the cache of the tiles (see JO_3D_CELL_SCRATCH_BYTES): the tiles not used in the
+ *  last frames given back for them if needed */
+JO_LOW_WORK_RAM_CODE
+static void                                 jo_3d_cell_scratch_take(void)
+{
+    unsigned int                            adr;
+    unsigned char                           oldest;
+    unsigned char                           age;
+    int                                     victim;
+    int                                     k;
+
+    while ((adr = jo_3d_tile_cache_place(JO_3D_CELL_SCRATCH_BYTES)) == 0)
+    {
+        victim = -1;
+        JO_ZERO(oldest);
+        for (JO_ZERO(k); k < JO_3D_TILE_CACHE_ENTRIES; ++k)
+        {
+            if (__jo_3d_tile_cache[k].texture < 0)
+                continue;
+            age = (unsigned char)(__jo_3d_tile_frame - __jo_3d_tiles[__jo_3d_tile_cache[k].texture]->used);
+            if (age >= JO_3D_TILE_CACHE_KEEP_FRAMES && age > oldest)
+            {
+                oldest = age;
+                victim = k;
+            }
+        }
+        if (victim < 0)
+            return;
+        jo_3d_tile_cache_evict(&__jo_3d_tile_cache[victim]);
+        jo_3d_tile_cache_shrink();
+    }
+    __jo_3d_cell_scratch = adr;
+    *(volatile bool *)JO_CACHE_THROUGH(&__jo_3d_cell_scratch_wanted) = false;
+}
+
+/** @brief The tiles asked for by the polygons of the frame made in the cache (the master CPU, at the end of the frame) */
+JO_LOW_WORK_RAM_CODE
+static void                                 jo_3d_tile_cache_update(void)
+{
+    unsigned int                            made;
+    int                                     wanted;
+    int                                     k;
+
+    ++__jo_3d_tile_frame;
+    if (__jo_3d_cell_scratch == 0 && *(volatile bool *)JO_CACHE_THROUGH(&__jo_3d_cell_scratch_wanted))
+        jo_3d_cell_scratch_take();
+    if (!*(volatile bool *)JO_CACHE_THROUGH(&__jo_3d_tile_any_wanted))
+        return;
+    *(volatile bool *)JO_CACHE_THROUGH(&__jo_3d_tile_any_wanted) = false;
+    JO_ZERO(made);
+    for (JO_ZERO(k); k < JO_MAX_SPRITE; ++k)
+    {
+        if ((wanted = *(volatile unsigned char *)JO_CACHE_THROUGH(&__jo_3d_tile_wanted[k])) == 0 ||
+            wanted == JO_3D_TILE_WANTED_NEVER)
+            continue;
+        if (made >= JO_3D_TILE_CACHE_FRAME_BYTES)
+        {
+            *(volatile bool *)JO_CACHE_THROUGH(&__jo_3d_tile_any_wanted) = true;
+            break;
+        }
+        *(volatile unsigned char *)JO_CACHE_THROUGH(&__jo_3d_tile_wanted[k]) = 0;
+        made += jo_3d_tile_cache_make(k);
+        if (wanted == JO_3D_TILE_WANTED_FINE)
+            made += jo_3d_tile_cache_make_fine(k);
+    }
+}
+
+/** @brief A polygon of a texture would be drawn better with its tiles (or its finer tiles): they are asked for (made at the
+ *  end of the frame, see jo_3d_tile_cache_update()) */
+static  __jo_force_inline void              jo_3d_want_tiles(const int sprite_id, const unsigned char wanted)
+{
+    volatile unsigned char                  *slot;
+
+    slot = (volatile unsigned char *)JO_CACHE_THROUGH(&__jo_3d_tile_wanted[sprite_id]);
+    if (*slot < wanted)
+        *slot = wanted;
+    *(volatile bool *)JO_CACHE_THROUGH(&__jo_3d_tile_any_wanted) = true;
 }
 
 /*
@@ -1006,12 +1738,24 @@ void                                        __jo_3d_forget_sprites_from(const in
         else
         {
             // (the sprites of the last level are the last ones: one of them freed, the tiles are lost)
-            if (__jo_3d_tiles[i] != JO_NULL && __jo_3d_tiles[i]->levels != 0 && (int)JO_3D_TILE_LAST_SPRITE(__jo_3d_tiles[i]) >= sprite_id)
+            if (__jo_3d_tiles[i] != JO_NULL && JO_3D_TILE_LEVEL_COUNT(__jo_3d_tiles[i]) != 0 &&
+                !(__jo_3d_tiles[i]->levels & JO_3D_TILES_CACHED) && (int)JO_3D_TILE_LAST_SPRITE(__jo_3d_tiles[i]) >= sprite_id)
                 jo_3d_tiles_release(i);
+            // (the turned copy freed: the bands of the texture only)
+            else if (__jo_3d_tiles[i] != JO_NULL && (__jo_3d_tiles[i]->levels & JO_3D_TILES_TURNED) &&
+                     (JO_3D_TILE_LEVEL_COUNT(__jo_3d_tiles[i]) == 0 || (__jo_3d_tiles[i]->levels & JO_3D_TILES_CACHED)) &&
+                     (int)__jo_3d_tiles[i]->sprite[0] >= sprite_id)
+                __jo_3d_tiles[i]->levels &= (unsigned char)~JO_3D_TILES_TURNED;
             if (__jo_3d_mipmaps[i] != JO_NULL && (int)__jo_3d_mipmaps[i]->first + __jo_3d_mipmaps[i]->levels - 1 >= sprite_id)
                 jo_3d_mipmaps_release(i);
         }
         jo_3d_update_texture_flags(i);
+    }
+    // (the textures freed: their tiles asked for again when their sprites are reused)
+    for (i = JO_MAX(sprite_id, 0); i < JO_MAX_SPRITE; ++i)
+    {
+        *(volatile unsigned char *)JO_CACHE_THROUGH(&__jo_3d_tile_wanted[i]) = 0;
+        __jo_3d_texture_flags[i] &= (unsigned char)~JO_3D_TEXTURE_NO_TILES;
     }
     // The sprites that fade (see jo_3d_set_sprite_fade())
     for (i = __jo_3d_fade_sprite_count - 1; i >= 0; --i)
@@ -1084,6 +1828,10 @@ static unsigned int                         __jo_3d_clip_table_base = 0;
 int                                         __jo_3d_guard_band = JO_3D_DEFAULT_GUARD_BAND;
 /** @brief See jo_3d_set_fewer_parts() (read by both CPUs: through the cache-through address) */
 static volatile bool                        __jo_3d_fewer_parts = false;
+/** @brief The polygons are drawn whole, never in parts (the small picture of a live environment map, see
+ *  jo_3d_draw_environment_reflection(): the objects next to its camera were cut in hundreds of cells, more commands than a
+ *  frame holds) */
+static volatile bool                        __jo_3d_whole_polygons = false;
 #ifdef JO_TEST_SPAN
 /* Test (JO_TEST_SPAN, read by the game): the vertices transformed by the master CPU, its polygons, the points of their meshes */
 unsigned int                                __jo_3d_test_span[3];
@@ -1091,6 +1839,7 @@ unsigned int                                __jo_3d_test_span[3];
 
 /* Statistics of the current frame */
 unsigned short                              __jo_3d_polygon_count = 0;
+unsigned short                              __jo_3d_last_frame_polygon_count = 0;
 unsigned short                              __jo_3d_vertice_count = 0;
 unsigned short                              __jo_3d_displayed_polygon_count = 0;
 
@@ -1162,12 +1911,38 @@ static jo_3d_cpu_context                    __jo_3d_master = {__jo_3d_vertices, 
 #ifdef JO_COMPILE_WITH_3D_SMOOTH_LIGHT_SUPPORT
                                                               JO_NULL, 0, 0,
 #endif
+                                                              0, 0, JO_NULL, 0, JO_NULL, JO_NULL, false, false
                                                              };
+
+/** @brief The depth of __jo_3d_subdivision_near for the next frame: smaller when the budget of this frame was spent, bigger
+ *  after JO_3D_SUBDIVISION_NEAR_CALM frames without, by 1/8 */
+static void                                 jo_3d_subdivision_near_update(void)
+{
+    int                                     near;
+
+    near = *(volatile int *)JO_CACHE_THROUGH(&__jo_3d_subdivision_near);
+    if (*(volatile bool *)JO_CACHE_THROUGH(&__jo_3d_subdivision_refused))
+    {
+        near -= JO_MAX(1, JO_DIV_BY_8(near));
+        near = JO_MAX(0, near);
+        JO_ZERO(__jo_3d_subdivision_calm);
+    }
+    else if (++__jo_3d_subdivision_calm >= JO_3D_SUBDIVISION_NEAR_CALM)
+    {
+        near = JO_MIN(JO_3D_SUBDIVISION_NEAR_MOST, near + JO_MAX(1, JO_DIV_BY_8(near)));
+        JO_ZERO(__jo_3d_subdivision_calm);
+    }
+    *(volatile bool *)JO_CACHE_THROUGH(&__jo_3d_subdivision_refused) = false;
+    *(volatile int *)JO_CACHE_THROUGH(&__jo_3d_subdivision_near) = near;
+}
 
 /** @brief Reset the statistics of the frame (Internal usage) */
 void                                        __jo_3d_end_frame(void)
 {
+    jo_3d_tile_cache_update();
+    jo_3d_subdivision_near_update();
     __jo_3d_tint_new_frame();
+    __jo_3d_last_frame_polygon_count = __jo_3d_polygon_count;
     JO_ZERO(__jo_3d_polygon_count);
     JO_ZERO(__jo_3d_vertice_count);
     JO_ZERO(__jo_3d_displayed_polygon_count);
@@ -1179,6 +1954,14 @@ void                                        __jo_3d_end_frame(void)
     if (__jo_3d_clip_table_base >= JO_3D_CLIP_GOURAUD_TABLES * JO_3D_CLIP_GOURAUD_SETS)
         JO_ZERO(__jo_3d_clip_table_base);
     __jo_3d_master.clip_table_first = __jo_3d_clip_table_base;
+    // (the blocks of the cells: the same turns)
+    *(volatile unsigned int *)JO_CACHE_THROUGH(&__jo_3d_cell_blocks_used[0]) = 0;
+    *(volatile unsigned int *)JO_CACHE_THROUGH(&__jo_3d_cell_blocks_used[1]) = 0;
+    __jo_3d_cell_block_base += JO_3D_CELL_SET_BYTES;
+    if (__jo_3d_cell_block_base >= JO_3D_CELL_SCRATCH_BYTES)
+        JO_ZERO(__jo_3d_cell_block_base);
+    __jo_3d_master.cell_block_first = __jo_3d_cell_block_base;
+    JO_ZERO(__jo_3d_master.cell_block_count);
 #ifdef JO_COMPILE_WITH_3D_FOG_SUPPORT
     // (the tables of the fog: the same turns as the ones of the clipped polygons)
     __jo_3d_fog_last_count = *(volatile unsigned int *)JO_CACHE_THROUGH(&__jo_3d_fog_tables_used[0]) +
@@ -1567,9 +2350,12 @@ void                                        jo_3d_get_matrix(jo_fixed *m)
     jo_3d_copy_matrix((jo_fixed (*)[3])m, (const jo_fixed (*)[3])JO_3D_CURRENT_MATRIX);
 }
 
-static void                                 jo_3d_multiply_current_matrix(jo_3d_matrix m);
+static void                                 jo_3d_multiply_matrix(jo_fixed (* const c)[3], jo_3d_matrix m);
 
-void                                        jo_3d_reflect_matrix(const jo_pos3D_fixed * const normal, const jo_fixed distance)
+/** @brief See jo_3d_reflect_matrix()
+ *  @param c Matrix reflected (the current matrix of the master CPU or of the slave CPU)
+ */
+static void                                 jo_3d_reflect(jo_fixed (* const c)[3], const jo_pos3D_fixed * const normal, const jo_fixed distance)
 {
     jo_3d_matrix                            r;
     jo_fixed                                columns[3][3];
@@ -1589,17 +2375,76 @@ void                                        jo_3d_reflect_matrix(const jo_pos3D_
     // (the translation d n added twice in the view space: 2 d n overflowed for a plane at 16384 units or more from the
     // origin, the reflection of a mirror of a big level was at a wrong place. The camera is near the plane: its
     // translation added first, each half fits)
-    jo_3d_get_columns(JO_3D_CURRENT_MATRIX, columns);
+    jo_3d_get_columns(c, columns);
     jo_3d_transform_vector(columns, r[3], offset);
-    jo_3d_multiply_current_matrix(r);
-    JO_3D_CURRENT_MATRIX[3][0] += offset[0];
-    JO_3D_CURRENT_MATRIX[3][1] += offset[1];
-    JO_3D_CURRENT_MATRIX[3][2] += offset[2];
+    jo_3d_multiply_matrix(c, r);
+    c[3][0] += offset[0];
+    c[3][1] += offset[1];
+    c[3][2] += offset[2];
+}
+
+void                                        jo_3d_reflect_matrix(const jo_pos3D_fixed * const normal, const jo_fixed distance)
+{
+    jo_3d_reflect(JO_3D_CURRENT_MATRIX, normal, distance);
+}
+
+/** @brief See jo_3d_place_matrix()
+ *  @param c Matrix (the current matrix of the master CPU or of the slave CPU)
+ */
+static void                                 jo_3d_place(jo_fixed (* const c)[3], const jo_pos3D_fixed * const position,
+                                                        const jo_pos3D_fixed * const x_axis, const jo_pos3D_fixed * const y_axis,
+                                                        const jo_pos3D_fixed * const z_axis)
+{
+    jo_3d_matrix                            m;
+
+    m[0][0] = x_axis->x;
+    m[0][1] = x_axis->y;
+    m[0][2] = x_axis->z;
+    m[1][0] = y_axis->x;
+    m[1][1] = y_axis->y;
+    m[1][2] = y_axis->z;
+    m[2][0] = z_axis->x;
+    m[2][1] = z_axis->y;
+    m[2][2] = z_axis->z;
+    m[3][0] = position->x;
+    m[3][1] = position->y;
+    m[3][2] = position->z;
+    jo_3d_multiply_matrix(c, m);
+}
+
+void                                        jo_3d_place_matrix(const jo_pos3D_fixed * const position, const jo_pos3D_fixed * const x_axis,
+                                                               const jo_pos3D_fixed * const y_axis, const jo_pos3D_fixed * const z_axis)
+{
+    jo_3d_place(JO_3D_CURRENT_MATRIX, position, x_axis, y_axis, z_axis);
 }
 
 void                                        jo_3d_set_mirror(const bool mirror)
 {
     __jo_3d_master.mirror = mirror;
+}
+
+/** @brief The depth bias before jo_3d_floor_reflection_begin() */
+static int                                  __jo_3d_reflection_bias;
+
+void                                        jo_3d_floor_reflection_begin(const jo_fixed floor_y, const int depth_bias)
+{
+    jo_pos3D_fixed                          up;
+
+    up.x = 0;
+    up.y = -JO_FIXED_1;
+    up.z = 0;
+    __jo_3d_reflection_bias = jo_3d_get_depth_bias();
+    jo_3d_push_matrix();
+    jo_3d_reflect_matrix(&up, -floor_y);
+    jo_3d_set_mirror(true);
+    jo_3d_set_depth_bias(depth_bias);
+}
+
+void                                        jo_3d_floor_reflection_end(void)
+{
+    jo_3d_set_depth_bias(__jo_3d_reflection_bias);
+    jo_3d_set_mirror(false);
+    jo_3d_pop_matrix();
 }
 
 void                                        jo_3d_view_to_world(const jo_pos3D_fixed * const eye, const int yaw, const int pitch,
@@ -1655,17 +2500,16 @@ void                                        jo_3d_world_to_view(const jo_pos3D_f
     view->y = jo_fixed_mult(dy, cp) - jo_fixed_mult(fz, sp);
 }
 
-/** @brief Multiply the current matrix by m (current = current * m)
+/** @brief Multiply a matrix by m (c = c * m)
+ *  @param c Matrix (the current matrix of the master CPU or of the slave CPU)
  *  @param m Matrix
  */
-static void                                 jo_3d_multiply_current_matrix(jo_3d_matrix m)
+static void                                 jo_3d_multiply_matrix(jo_fixed (* const c)[3], jo_3d_matrix m)
 {
-    jo_fixed                                (*c)[3];
     jo_fixed                                columns[3][3];
     jo_fixed                                translation[3];
     register int                            row;
 
-    c = JO_3D_CURRENT_MATRIX;
     // The axes are copied, so the current matrix can be overwritten row by row
     jo_3d_get_columns(c, columns);
     translation[0] = c[3][0];
@@ -1736,9 +2580,29 @@ void                                        __jo_3d_look_at(const jo_fixed * con
         roll[0][1] = s;
         roll[1][0] = -s;
         roll[1][1] = c;
-        jo_3d_multiply_current_matrix(roll);
+        jo_3d_multiply_matrix(JO_3D_CURRENT_MATRIX, roll);
     }
-    jo_3d_multiply_current_matrix(v);
+    jo_3d_multiply_matrix(JO_3D_CURRENT_MATRIX, v);
+}
+
+void                                        jo_3d_look_from_axes(const jo_pos3D_fixed * const eye, const jo_pos3D_fixed * const right,
+                                                                 const jo_pos3D_fixed * const down, const jo_pos3D_fixed * const forward)
+{
+    jo_3d_matrix                            v;
+
+    v[0][0] = right->x;
+    v[0][1] = down->x;
+    v[0][2] = forward->x;
+    v[1][0] = right->y;
+    v[1][1] = down->y;
+    v[1][2] = forward->y;
+    v[2][0] = right->z;
+    v[2][1] = down->z;
+    v[2][2] = forward->z;
+    v[3][0] = -jo_fixed_dot((const jo_fixed *)right, (const jo_fixed *)eye);
+    v[3][1] = -jo_fixed_dot((const jo_fixed *)down, (const jo_fixed *)eye);
+    v[3][2] = -jo_fixed_dot((const jo_fixed *)forward, (const jo_fixed *)eye);
+    jo_3d_multiply_matrix(JO_3D_CURRENT_MATRIX, v);
 }
 
 /*
@@ -2118,6 +2982,17 @@ void                                        jo_3d_set_palette_light(const int le
         JO_3D_LIGHT_BAND(LEVEL); \
     } while (0)
 
+/** @brief Apply a uniform light level to the original RGB color, clamping each channel. */
+static __jo_force_inline jo_color           jo_3d_lit_rgb(const int color, const int level)
+{
+    const unsigned char * const             clamp = jo_3d_light_clamp + level;
+
+    return ((color & JO_COLOR_SATURN_MSB) |
+            ((int)clamp[JO_COLOR_SATURN_GET_B(color)] << 10) |
+            ((int)clamp[JO_COLOR_SATURN_GET_G(color)] << 5) |
+            clamp[JO_COLOR_SATURN_GET_R(color)]);
+}
+
 /** @brief Apply the lighting to a VDP1 command
  *  @param cmd VDP1 command
  *  @param context Lighting context of the object
@@ -2128,10 +3003,8 @@ void                                        jo_3d_set_palette_light(const int le
 static  __jo_force_inline void              jo_3d_apply_light(jo_vdp1_command *cmd, jo_3d_light_context *context,
                                                               const jo_3d_polygon * const polygon, const jo_3d_polygon_attribute * const attribute)
 {
-    const unsigned char                     *clamp;
     jo_fixed                                d;
     int                                     level;
-    int                                     color;
     int                                     mode;
 
     if (!context->ready)
@@ -2167,12 +3040,7 @@ static  __jo_force_inline void              jo_3d_apply_light(jo_vdp1_command *c
     if (!(attribute->color & JO_COLOR_SATURN_MSB))
         return;
     // Untextured polygon: change the color itself (each component + level - 16, between 0 and 31)
-    clamp = jo_3d_light_clamp + level;
-    color = attribute->color;
-    cmd->colr = (color & JO_COLOR_SATURN_MSB) |
-                ((int)clamp[JO_COLOR_SATURN_GET_B(color)] << 10) |
-                ((int)clamp[JO_COLOR_SATURN_GET_G(color)] << 5) |
-                clamp[JO_COLOR_SATURN_GET_R(color)];
+    cmd->colr = jo_3d_lit_rgb(attribute->color, level);
 }
 
 /** @brief Check if a polygon is lit by jo_3d_apply_light() (the light changes its color or its gouraud table)
@@ -2216,6 +3084,42 @@ static  __jo_force_inline unsigned int      jo_3d_screen_code(const int x, const
             code |= y > bottom + guard ? JO_3D_CODE_BOTTOM | JO_3D_CODE_GUARD : JO_3D_CODE_BOTTOM;
     }
     return (code);
+}
+
+/** @brief Guard band of the textured polygons (see jo_3d_set_guard_band()): they are cut at the edges of the screen only
+ *  beyond the biggest guard band. Cut there, each part gets its exact piece of the texture: it costs much more CPU time than
+ *  the VDP1 spends on the pixels outside of the screen (a guard band of 64 pixels: 43 ms of a CPU for the trunk of a tree next
+ *  to the camera, 25 ms with this one, 1 ms more of the VDP1). Fewer parts (see jo_3d_set_fewer_parts()): the guard band
+ *  set, the VDP1 is the limit there
+ *  @param ctx The CPU that draws
+ */
+static  __jo_force_inline int               jo_3d_texture_guard_band(const jo_3d_cpu_context * const ctx)
+{
+    return (*(volatile bool *)JO_CACHE_THROUGH(&__jo_3d_fewer_parts) ? *ctx->guard_band : JO_3D_MAX_GUARD_BAND);
+}
+
+/** @brief Outcode of a vertex of a textured polygon: JO_3D_CODE_GUARD with the guard band of the textured polygons (see
+ *  jo_3d_texture_guard_band()); a vertex behind the near plane or very far outside keeps its code
+ */
+static  __jo_force_inline unsigned int      jo_3d_texture_code(const jo_3d_vertex * const v, const int right, const int bottom, const int guard)
+{
+    unsigned int                            code;
+
+    code = (unsigned int)v->zc & JO_3D_CODE_MASK;
+    if ((code & (JO_3D_CODE_GUARD | JO_3D_CODE_NEAR | JO_3D_CODE_VIEW)) != JO_3D_CODE_GUARD)
+        return (code);
+    return ((code & ~(unsigned int)JO_3D_CODE_GUARD) |
+            (jo_3d_screen_code(JO_3D_VERTEX_X(v), JO_3D_VERTEX_Y(v), right, bottom, guard) & JO_3D_CODE_GUARD));
+}
+
+/** @brief A copy of a vertex of a textured polygon with its outcode of the guard band of the textured polygons (see
+ *  jo_3d_texture_code())
+ */
+static  __jo_force_inline void              jo_3d_copy_texture_vertex(jo_3d_vertex * const out, const jo_3d_vertex * const in, const int right,
+                                                                      const int bottom, const int guard)
+{
+    *out = *in;
+    out->zc = (in->zc & ~(jo_fixed)JO_3D_CODE_MASK) | (jo_fixed)jo_3d_texture_code(in, right, bottom, guard);
 }
 
 /** @brief Check if a vertex is very far outside of the screen: |x| or |y| > z * 2^JO_3D_FAR_OUTSIDE_SHIFT (its projection could overflow)
@@ -2393,16 +3297,16 @@ extern void                                 __jo_3d_transform_loop(const jo_fixe
 __asm__(
 "    .macro FINISH\n"
 "    mov.l 7f, r6\n"                     /* division unit */
-"    mov.l @(20, r6), r0\n"              /* DVDNTL: the quotient (the CPU waits for the end of the division) */
+"    mov.l @(28, r14), r5\n"             /* cy */
+"    mov.l @(20, r6), r0\n"              /* DVDNTL: the quotient */
 "    dmuls.l r11, r0\n"
 "    mov.l @(24, r14), r6\n"             /* cx */
 "    sts mach, r4\n"
 "    dmuls.l r12, r0\n"
 "    add r6, r4\n"
-"    mov.l @(28, r14), r6\n"             /* cy */
-"    sts mach, r5\n"
-"    add r6, r5\n"
 "    mov.l @(32, r14), r6\n"             /* right */
+"    sts mach, r0\n"
+"    add r0, r5\n"
 "    mov #0, r0\n"
 "    cmp/hi r6, r4\n"                    /* outside horizontally (x < 0 or x > right) */
 "    bf 1f\n"
@@ -2504,12 +3408,13 @@ __asm__(
 "    mov.l @r8+, r2\n"
 "    mov.l @r8+, r3\n"
 "    .endif\n"
+     /* r4 and r5 are free until FINISH. Separate each translation load from its use. */
 "    mov.l @(0, r14), r0\n"
+"    mov.l @(4, r14), r4\n"
+"    mov.l @(8, r14), r5\n"
 "    add r0, r1\n"
-"    mov.l @(4, r14), r0\n"
-"    add r0, r2\n"
-"    mov.l @(8, r14), r0\n"
-"    add r0, r3\n"
+"    add r4, r2\n"
+"    add r5, r3\n"
 "    .endm\n"
 "    .macro TRANSFORM_LOOP name, rotate\n"
 "    .text\n"
@@ -2552,19 +3457,19 @@ __asm__(
 "    .endif\n"
      /* k = pd / z in the background: the vertex is pending */
 "    mov.l 7f, r6\n"
-"    mov.l r3, @(0, r6)\n"               /* DVSR */
 "    mov.l @(16, r14), r0\n"
+"    mov.l r3, @(0, r6)\n"               /* DVSR */
+"    mov.l @(20, r14), r4\n"
 "    mov.l r0, @(16, r6)\n"              /* DVDNTH */
-"    mov.l @(20, r14), r0\n"
-"    mov.l r0, @(20, r6)\n"              /* DVDNTL: starts the division */
+"    mov.l r4, @(20, r6)\n"              /* DVDNTL: starts the division */
 "14:\n"
 "    mov r1, r11\n"
 "    mov r2, r12\n"
 "    mov r3, r7\n"
 "    mov r9, r13\n"
 "9:\n"
-"    add #8, r9\n"
 "    mov.l @(44, r14), r0\n"
+"    add #8, r9\n"
 "    cmp/hs r0, r8\n"
 "    bf 5b\n"
      /* the last pending vertex */
@@ -2918,6 +3823,7 @@ static int                                  jo_3d_clip_plane(const jo_3d_clip_ve
     int                                     next;
     jo_fixed                                k;
 
+    JO_ZERO(outside);
     // Signed distance to the plane (positive inside): the plane chosen once, not for each vertex. Divided by 8: the
     // distances and their differences of 2 vertices far from the camera (more than 16384 units, on both sides)
     // overflowed, the point of the edge on the plane was wrong (spikes on a sky box or a huge ground). The signs and
@@ -2926,35 +3832,31 @@ static int                                  jo_3d_clip_plane(const jo_3d_clip_ve
     {
         case 0:
             for (JO_ZERO(i); i < n; ++i)
-                d[i] = (in[i].z >> 3) - (near_z >> 3);
+                outside |= (d[i] = (in[i].z >> 3) - (near_z >> 3));
             break;
         case 1:
             k = context->planes[0];
             for (JO_ZERO(i); i < n; ++i)
-                d[i] = (in[i].x >> 3) + (jo_fixed_mult(in[i].z, k) >> 3);
+                outside |= (d[i] = (in[i].x >> 3) + (jo_fixed_mult(in[i].z, k) >> 3));
             break;
         case 2:
             k = context->planes[1];
             for (JO_ZERO(i); i < n; ++i)
-                d[i] = (jo_fixed_mult(in[i].z, k) >> 3) - (in[i].x >> 3);
+                outside |= (d[i] = (jo_fixed_mult(in[i].z, k) >> 3) - (in[i].x >> 3));
             break;
         case 3:
             k = context->planes[2];
             for (JO_ZERO(i); i < n; ++i)
-                d[i] = (in[i].y >> 3) + (jo_fixed_mult(in[i].z, k) >> 3);
+                outside |= (d[i] = (in[i].y >> 3) + (jo_fixed_mult(in[i].z, k) >> 3));
             break;
         default:
             k = context->planes[3];
             for (JO_ZERO(i); i < n; ++i)
-                d[i] = (jo_fixed_mult(in[i].z, k) >> 3) - (in[i].y >> 3);
+                outside |= (d[i] = (jo_fixed_mult(in[i].z, k) >> 3) - (in[i].y >> 3));
             break;
     }
-    JO_ZERO(outside);
-    for (JO_ZERO(i); i < n; ++i)
-        if (d[i] < 0)
-            ++outside;
-    // All inside: the polygon doesn't change (most planes)
-    if (outside == 0)
+    // The sign bit is set if any vertex is outside.
+    if (outside >= 0)
         return (-1);
     JO_ZERO(count);
     for (JO_ZERO(i); i < n; ++i)
@@ -2994,6 +3896,42 @@ static int                                  jo_3d_clip_plane(const jo_3d_clip_ve
     return (count);
 }
 
+/** @brief Prepare the clipping context of an object (once, when a polygon of it is clipped or drawn in parts) */
+static void                                 jo_3d_ready_clip_context(const jo_3d_cpu_context * const ctx, const jo_vdp1_window * const w,
+                                                                     const int right, const int bottom, jo_3d_clip_context * const context)
+{
+    jo_fixed                                pd;
+
+    if (context->ready)
+        return;
+    pd = *ctx->projection_distance;
+    context->ready = true;
+    context->inverse_pd = jo_fixed_div(JO_FIXED_1, pd);
+    context->planes[0] = jo_fixed_div(JO_MULT_BY_65536(JO_3D_WINDOW_CX(w) + JO_3D_CLIP_MARGIN), pd);
+    context->planes[1] = jo_fixed_div(JO_MULT_BY_65536(right + JO_3D_CLIP_MARGIN - JO_3D_WINDOW_CX(w)), pd);
+    context->planes[2] = jo_fixed_div(JO_MULT_BY_65536(JO_3D_WINDOW_CY(w) + JO_3D_CLIP_MARGIN), pd);
+    context->planes[3] = jo_fixed_div(JO_MULT_BY_65536(bottom + JO_3D_CLIP_MARGIN - JO_3D_WINDOW_CY(w)), pd);
+}
+
+/** @brief The sort key of all the parts of a polygon for JO_3D_SORT_MIN and JO_3D_SORT_MAX (ctx->forced_key, -1: each part
+ *  its own key) */
+static void                                 jo_3d_set_forced_key(jo_3d_cpu_context * const ctx, jo_3d_vertex * const v[4],
+                                                                 const jo_3d_polygon_attribute * const a)
+{
+    switch (a->sort & JO_3D_SORT_MASK)
+    {
+        case JO_3D_SORT_MIN:
+            ctx->forced_key = JO_MAX(0, JO_MIN(JO_MIN(v[0]->zc, v[1]->zc), JO_MIN(v[2]->zc, v[3]->zc)) & ~JO_3D_CODE_MASK);
+            break;
+        case JO_3D_SORT_MAX:
+            ctx->forced_key = JO_MAX(JO_MAX(v[0]->zc, v[1]->zc), JO_MAX(v[2]->zc, v[3]->zc)) & ~JO_3D_CODE_MASK;
+            break;
+        default:
+            ctx->forced_key = -1;
+            break;
+    }
+}
+
 /** @brief Clip a polygon with the near plane and the edges of the screen
  *  @param ctx CPU context (the view space positions of its vertices)
  *  @param in Vertices of the polygon
@@ -3030,15 +3968,7 @@ static int                                  jo_3d_clip_polygon(const jo_3d_cpu_c
     static const jo_fixed                   v[4] = {0, 0, JO_FIXED_1, JO_FIXED_1};
 
     pd = *ctx->projection_distance;
-    if (!context->ready)
-    {
-        context->ready = true;
-        context->inverse_pd = jo_fixed_div(JO_FIXED_1, pd);
-        context->planes[0] = jo_fixed_div(JO_MULT_BY_65536(JO_3D_WINDOW_CX(w) + JO_3D_CLIP_MARGIN), pd);
-        context->planes[1] = jo_fixed_div(JO_MULT_BY_65536(right + JO_3D_CLIP_MARGIN - JO_3D_WINDOW_CX(w)), pd);
-        context->planes[2] = jo_fixed_div(JO_MULT_BY_65536(JO_3D_WINDOW_CY(w) + JO_3D_CLIP_MARGIN), pd);
-        context->planes[3] = jo_fixed_div(JO_MULT_BY_65536(bottom + JO_3D_CLIP_MARGIN - JO_3D_WINDOW_CY(w)), pd);
-    }
+    jo_3d_ready_clip_context(ctx, w, right, bottom, context);
     // View space positions: (screen - center) * z / projection distance for the projected vertices.
     // A triangle (the last 2 vertices are the same) has 3 vertices
     n = in[3] == in[2] ? 3 : 4;
@@ -3139,6 +4069,91 @@ static unsigned short                       jo_3d_gouraud_color(const unsigned s
         b += ((colors[i] >> 10) & JO_3D_RGB_COMPONENT_MASK) * w[i];
     }
     return ((colors[0] & JO_COLOR_SATURN_MSB) | (r >> 16) | ((g >> 16) << 5) | ((b >> 16) << 10));
+}
+
+/** @brief A point between 2 values (a coordinate of 2 points): a + (b - a) x t, a shift for the middle (the same value as the
+ *  product: both round down) */
+static  __jo_force_inline jo_fixed          jo_3d_between(const jo_fixed a, const jo_fixed b, const jo_fixed t)
+{
+    return (t == JO_DIV_BY_2(JO_FIXED_1) ? a + JO_DIV_BY_2(b - a) : a + jo_fixed_mult(b - a, t));
+}
+
+/** @brief The red and the blue of a RGB 555 color in a word, its green 16 bits higher: room over each one to add 4 colors */
+# define JO_3D_RGB_RED_BLUE                 (0x7c1f)
+# define JO_3D_RGB_GREEN                    (0x03e0)
+# define JO_3D_RGB_SPREAD(COLOR)            (((unsigned int)(COLOR) & JO_3D_RGB_RED_BLUE) | (((unsigned int)(COLOR) & JO_3D_RGB_GREEN) << 16))
+# define JO_3D_RGB_PACK(SPREAD)             ((unsigned short)(((SPREAD) & JO_3D_RGB_RED_BLUE) | (((SPREAD) >> 16) & JO_3D_RGB_GREEN)))
+/** @brief 1 in each component of a spread color (see JO_3D_RGB_SPREAD) */
+# define JO_3D_RGB_SPREAD_ONE               (0x00200401)
+
+/** @brief Gouraud color of the middle of 2 vertices of a polygon: jo_3d_gouraud_color() at the middle of an edge (the mean of
+ *  the 2 colors rounded to the nearest), the 3 components added at once
+ *  @param colors Colors of the vertices (gouraud table)
+ *  @param a First vertex
+ *  @param b Second vertex
+ */
+static  __jo_force_inline unsigned short    jo_3d_edge_middle_color(const unsigned short * const colors, const int a, const int b)
+{
+    return ((unsigned short)((colors[0] & JO_COLOR_SATURN_MSB) |
+                             JO_3D_RGB_PACK(JO_DIV_BY_2(JO_3D_RGB_SPREAD(colors[a]) + JO_3D_RGB_SPREAD(colors[b]) + JO_3D_RGB_SPREAD_ONE))));
+}
+
+/** @brief Gouraud color of the middle of a polygon: jo_3d_gouraud_color() at its middle (the mean of its 4 colors) */
+static  __jo_force_inline unsigned short    jo_3d_middle_color(const unsigned short * const colors)
+{
+    return ((unsigned short)((colors[0] & JO_COLOR_SATURN_MSB) |
+                             JO_3D_RGB_PACK(JO_DIV_BY_4(JO_3D_RGB_SPREAD(colors[0]) + JO_3D_RGB_SPREAD(colors[1]) + JO_3D_RGB_SPREAD(colors[2]) +
+                                                        JO_3D_RGB_SPREAD(colors[3]) + JO_MULT_BY_2(JO_3D_RGB_SPREAD_ONE)))));
+}
+
+/** @brief Gouraud color of a point of a polygon lit in detail by the point lights (bilinear interpolation of the colors of
+ *  the 4 points of its grid around it, see __jo_3d_light_detail_grid)
+ *  @param detail The colors of the grid
+ *  @param u Position (0 to 1) from the vertex 0 to the vertex 1
+ *  @param v Position (0 to 1) from the vertex 0 to the vertex 3
+ *  @return RGB 555 color
+ */
+static unsigned short                       jo_3d_light_detail_color(const jo_color * const detail, const jo_fixed u, const jo_fixed v)
+{
+    unsigned short                          cell[4];
+    jo_fixed                                gu;
+    jo_fixed                                gv;
+    int                                     i;
+    int                                     j;
+
+    gu = JO_CLAMP(u, 0, JO_FIXED_1) * JO_3D_LIGHT_DETAIL;
+    gv = JO_CLAMP(v, 0, JO_FIXED_1) * JO_3D_LIGHT_DETAIL;
+    i = JO_MIN(jo_fixed2int(gu), JO_3D_LIGHT_DETAIL - 1);
+    j = JO_MIN(jo_fixed2int(gv), JO_3D_LIGHT_DETAIL - 1);
+    cell[0] = detail[j * (JO_3D_LIGHT_DETAIL + 1) + i];
+    cell[1] = detail[j * (JO_3D_LIGHT_DETAIL + 1) + i + 1];
+    cell[2] = detail[(j + 1) * (JO_3D_LIGHT_DETAIL + 1) + i + 1];
+    cell[3] = detail[(j + 1) * (JO_3D_LIGHT_DETAIL + 1) + i];
+    return (jo_3d_gouraud_color(cell, gu - jo_int2fixed(i), gv - jo_int2fixed(j)));
+}
+
+/** @brief Gouraud color of a point of the polygon drawn: from its grid when it is lit in detail (see jo_3d_light_detail_level()),
+ *  else from the colors of its vertices (see jo_3d_gouraud_color()) */
+static  __jo_force_inline unsigned short    jo_3d_shade_color(const jo_3d_cpu_context * const ctx, const unsigned short * const colors,
+                                                              const jo_fixed u, const jo_fixed v)
+{
+    return (ctx->light_detail != JO_NULL ? jo_3d_light_detail_color(ctx->light_detail, u, v) : jo_3d_gouraud_color(colors, u, v));
+}
+
+/** @brief The colors of the points of a polygon lit in detail cut in n x n parts (see jo_3d_emit_subdivided_polygon()): the
+ *  points of its grid (every other point for 2 x 2 parts)
+ *  @param detail The colors of its grid
+ *  @param colors The colors of the points
+ *  @param n Parts per side (2 or 4)
+ */
+static __attribute__((noinline)) void       jo_3d_light_detail_points(const jo_color * const detail, unsigned short colors[5][5], const int n)
+{
+    int                                     i;
+    int                                     j;
+
+    for (JO_ZERO(j); j <= n; ++j)
+        for (JO_ZERO(i); i <= n; ++i)
+            colors[j][i] = detail[(j * (JO_3D_LIGHT_DETAIL + 1) + i) * (JO_3D_LIGHT_DETAIL / n)];
 }
 
 /** @brief Texture to use for a size on the screen: the VDP1 reads all the texels of a texture, even when it is drawn
@@ -3611,7 +4626,7 @@ static const jo_3d_smooth_light             *jo_3d_smooth_light_of(const jo_3d_p
  *  @param a Attribute of the polygon
  *  @param light Lighting context of the object (ready)
  *  @remarks The light of jo_3d_apply_light() stays: a matrix without a uniform scale, the palette lighting, a polygon not
- *           lit with gouraud (a shadow, a texture in high resolution), the same level at the 4 vertices, no table left
+ *           lit with gouraud (a shadow, a texture in high resolution), no table left
  */
 static __attribute__((noinline)) void       jo_3d_apply_smooth_light(jo_3d_cpu_context * const ctx, jo_vdp1_command * const cmd,
                                                                      const jo_3d_vertex * const * const v,
@@ -3645,7 +4660,14 @@ static __attribute__((noinline)) void       jo_3d_apply_smooth_light(jo_3d_cpu_c
         JO_3D_LIGHT_LEVEL(d, a, level[i]);
     }
     if (level[0] == level[1] && level[0] == level[2] && level[0] == level[3])
+    {
+        // The face normal can fall in a different band even when all vertex normals agree.
+        if (textured)
+            cmd->grda = JO_DIV_BY_8(JO_VDP1_LIGHT_TABLE_OFFSET) + level[0];
+        else
+            cmd->colr = jo_3d_lit_rgb(a->color, level[0]);
         return;
+    }
     index = jo_3d_frame_table(ctx->slave, &ctx->smooth_table_count, ctx->smooth_table_first, __jo_3d_smooth_tables_per_frame,
                               (volatile unsigned int *)JO_CACHE_THROUGH(__jo_3d_smooth_tables_used));
     if (index < 0)
@@ -4145,7 +5167,13 @@ static bool                                 jo_3d_emit_clipped_polygon(jo_3d_cpu
         return (true);
     // Gouraud shading interpolated at each vertex
     gouraud = (a->draw_mode & JO_VDP1_COLOR_CALC_GOURAUD) != 0;
-    if (gouraud)
+    if (gouraud && corner_colors == JO_NULL && ctx->light_detail != JO_NULL && v[3] != v[2])
+    {
+        // The detail grid supplies every color. No need to read the VDP1 table.
+        for (JO_ZERO(i); i < n; ++i)
+            colors[i] = jo_3d_light_detail_color(ctx->light_detail, clipped[i].u, clipped[i].v);
+    }
+    else if (gouraud)
     {
         // The colors of the corners: the gouraud table of the polygon, or the colors of a part of a subdivided polygon
         if (corner_colors != JO_NULL)
@@ -4153,7 +5181,8 @@ static bool                                 jo_3d_emit_clipped_polygon(jo_3d_cpu
                 table[i] = corner_colors[i];
         else
             jo_3d_read_gouraud_table((unsigned short)(a->gouraud_table + ctx->gouraud_offset), table);
-        // The same color for the 4 vertices (flat shading): nothing to interpolate
+        // The same color for the 4 vertices (flat shading): nothing to interpolate (not a polygon lit in detail: the light
+        // of its grid, see jo_3d_light_detail_level())
         if (table[0] == table[1] && table[0] == table[2] && table[0] == table[3])
             for (JO_ZERO(i); i < n; ++i)
                 colors[i] = table[0];
@@ -4301,12 +5330,97 @@ static  __jo_force_inline int               jo_3d_frame_command_total(const jo_3
             (ctx->slave ? 0 : (int)*(volatile unsigned int *)JO_CACHE_THROUGH(&__jo_3d_slave_command_count)));
 }
 
+/** @brief Check if a polygon is not cut for the perspective: beyond the depth of __jo_3d_subdivision_near, or the commands of
+ *  the frame over JO_3D_SUBDIVISION_BUDGET (the depth is smaller at the next frame)
+ *  @param ctx The CPU that draws
+ *  @param used Its commands so far
+ *  @param v The 4 corners projected
+ */
+static  __jo_force_inline bool              jo_3d_subdivision_spent(const jo_3d_cpu_context * const ctx, const unsigned int used,
+                                                                    jo_3d_vertex * const v[4])
+{
+    jo_fixed                                zmin;
+
+    zmin = JO_MIN(JO_MIN(JO_3D_VERTEX_Z(v[0]), JO_3D_VERTEX_Z(v[1])), JO_MIN(JO_3D_VERTEX_Z(v[2]), JO_3D_VERTEX_Z(v[3])));
+    if ((unsigned int)zmin > JO_DIV_BY_16((unsigned int)*ctx->projection_distance *
+                                          (unsigned int)*(volatile int *)JO_CACHE_THROUGH(&__jo_3d_subdivision_near)))
+        return (true);
+    if (jo_3d_frame_command_total(ctx, used) <= JO_3D_SUBDIVISION_BUDGET)
+        return (false);
+    *(volatile bool *)JO_CACHE_THROUGH(&__jo_3d_subdivision_refused) = true;
+    return (true);
+}
+
 #ifdef JO_TEST_PATH_COUNTS
 volatile unsigned int                       __jo_3d_sub_reason = 0;
 # define JO_SUB_REASON(R)                   (__jo_3d_sub_reason = (R))
 #else
 # define JO_SUB_REASON(R)
 #endif
+
+/** @brief Biggest size on the screen counted by the distortion of the perspective (pixels: no overflow of the product) */
+# define JO_3D_SLIDE_SIZE_MAX               (16000)
+
+/** @brief The distortion of the texture of a polygon spread in depth (the VDP1 maps it without perspective): about its size on
+ *  the screen x (zmax - zmin) / (zmax + zmin) / 4 pixels (in the middle of the polygon)
+ *  @param size Size on the screen (pixels)
+ *  @param zmin Nearest depth
+ *  @param zmax Farthest depth
+ */
+static  __jo_force_inline int               jo_3d_slide_error(const int size, const jo_fixed zmin, const jo_fixed zmax)
+{
+    // (the ratio is less than 1: no overflow)
+    return (JO_DIV_BY_4(jo_fixed2int(jo_fixed_mult(jo_int2fixed(JO_MIN(size, JO_3D_SLIDE_SIZE_MAX)),
+                                                   jo_fixed_div(JO_DIV_BY_2(zmax - zmin), JO_DIV_BY_2(zmax) + JO_DIV_BY_2(zmin))))));
+}
+
+/** @brief Check if jo_3d_slide_error() is over a distortion, without the division (the tests of each part of a polygon) */
+static  __jo_force_inline bool              jo_3d_slides_more(const int size, const jo_fixed zmin, const jo_fixed zmax, const int limit)
+{
+    return ((long long)JO_MIN(size, JO_3D_SLIDE_SIZE_MAX) * JO_DIV_BY_2(zmax - zmin) >=
+            (long long)JO_MULT_BY_4(limit + 1) * (JO_DIV_BY_2(zmax) + JO_DIV_BY_2(zmin)));
+}
+
+/** @brief Parts along one projected edge (1, 2 or 4). Test both tolerances with the same two SH-2 products.
+ *  The low seven bits of each depth are outcodes. Halving the masked depths is exact and keeps their sum in range.
+ */
+static __jo_force_inline int                jo_3d_edge_level(const jo_3d_vertex * const a, const jo_3d_vertex * const b,
+                                                             const int size, const int pixels, const int maximum)
+{
+    const int                               za = JO_DIV_BY_2(JO_3D_VERTEX_Z(a));
+    const int                               zb = JO_DIV_BY_2(JO_3D_VERTEX_Z(b));
+    const long long                         error = (long long)JO_MIN(size, JO_3D_SLIDE_SIZE_MAX) * JO_ABS(za - zb);
+    const long long                         limit = (long long)JO_MULT_BY_2(pixels) * (za + zb);
+
+    if (za == zb || error <= limit)
+        return (1);
+    return (maximum == 4 && error > limit * 4 ? 4 : 2);
+}
+
+/** @brief Maximum subdivision required by the four edges. Keep a single loop in the 4 KB instruction/data cache. */
+static __attribute__((noinline)) int        jo_3d_quad_level(jo_3d_vertex * const v[4], const int pixels, const int maximum)
+{
+    const jo_3d_vertex                      *a;
+    const jo_3d_vertex                      *b;
+    int                                     size;
+    int                                     level;
+    int                                     result;
+    int                                     i;
+
+    a = v[3];
+    result = 0;
+    for (JO_ZERO(i); i < 4; ++i, a = b)
+    {
+        b = v[i];
+        size = JO_MAX(JO_ABS(JO_3D_VERTEX_X(a) - JO_3D_VERTEX_X(b)), JO_ABS(JO_3D_VERTEX_Y(a) - JO_3D_VERTEX_Y(b)));
+        level = jo_3d_edge_level(a, b, size, pixels, maximum);
+        if (level == maximum)
+            return (level);
+        if (level == 2)
+            result = 2;
+    }
+    return (result);
+}
 
 /** @brief Check if a textured polygon must be drawn in parts, without the budget of the VDP1 commands (see
  *  jo_3d_subdivision_level()), not a polygon that crosses the near plane: the VDP1 maps the texture without perspective, the error
@@ -4319,14 +5433,13 @@ static  __jo_force_inline int               jo_3d_subdivision_level_unbudgeted(j
                                                                                const jo_3d_texture_tiles * const tiles)
 {
     jo_fixed                                zmin;
-    jo_fixed                                zmax;
+    int                                     level;
     int                                     limit;
     int                                     xmin;
     int                                     xmax;
     int                                     ymin;
     int                                     ymax;
     int                                     size;
-    int                                     error;
     int                                     x[4];
     int                                     y[4];
     int                                     k;
@@ -4374,7 +5487,7 @@ static  __jo_force_inline int               jo_3d_subdivision_level_unbudgeted(j
         return (0);
     size = JO_MAX(xmax - xmin, ymax - ymin);
     // (the distortion allowed: the one of the texture, else the default)
-    limit = tiles->error != 0 ? tiles->error : JO_3D_SUBDIVISION_ERROR;
+    limit = tiles->error != 0 ? tiles->error : ((any & JO_3D_CODE_MASK) != 0 ? JO_3D_SUBDIVISION_ERROR : JO_3D_SUBDIVISION_ERROR_ON_SCREEN);
     if (size < JO_MULT_BY_4(limit))
     {
         JO_SUB_REASON(2);
@@ -4387,22 +5500,159 @@ static  __jo_force_inline int               jo_3d_subdivision_level_unbudgeted(j
         JO_SUB_REASON(3);
         return (0);
     }
-    zmax = JO_MAX(JO_MAX(JO_3D_VERTEX_Z(v[0]), JO_3D_VERTEX_Z(v[1])), JO_MAX(JO_3D_VERTEX_Z(v[2]), JO_3D_VERTEX_Z(v[3])));
-    if (zmax - zmin < JO_DIV_BY_8(zmin))
+#ifdef JO_TEST_PATH_COUNTS
+    if (JO_3D_VERTEX_Z(v[0]) == zmin && JO_3D_VERTEX_Z(v[1]) == zmin &&
+        JO_3D_VERTEX_Z(v[2]) == zmin && JO_3D_VERTEX_Z(v[3]) == zmin)
     {
         JO_SUB_REASON(4);
         return (0);
     }
-    // (the ratio is less than 1: no overflow)
-    error = JO_DIV_BY_4(jo_fixed2int(jo_fixed_mult(jo_int2fixed(JO_MIN(size, 16000)), jo_fixed_div(JO_DIV_BY_2(zmax - zmin), JO_DIV_BY_2(zmax) + JO_DIV_BY_2(zmin)))));
-    if (error > JO_MULT_BY_4(limit) && JO_3D_TILE_LEVEL_COUNT(tiles) >= 2)
-        return (4);
-    JO_SUB_REASON(error > limit ? 0 : 5);
-    return (error > limit ? 2 : 0);
+#endif
+    level = jo_3d_quad_level(v, limit, JO_3D_TILE_LEVEL_COUNT(tiles) >= 2 ? 4 : 2);
+    if (level == 0)
+    {
+        JO_SUB_REASON(5);
+    }
+    return (level);
+}
+
+static  __jo_force_inline int               jo_3d_tile_line_bytes(const jo_texture_definition * const texture);
+
+/** @brief Texture of a polygon drawn in bands: far away, its smaller copy (the size on the screen as in
+ *  jo_3d_emit_polygon_call(); the bands of the whole texture drew its full size where its copy was expected)
+ *  @return Sprite to use
+ */
+static int                                  jo_3d_band_texture(jo_3d_vertex * const v[4], const unsigned int any,
+                                                               const jo_3d_polygon_attribute * const a)
+{
+    int                                     x[4];
+    int                                     y[4];
+    int                                     k;
+
+    if (!(__jo_3d_texture_flags[a->texture_id] & JO_3D_TEXTURE_HAS_MIPMAPS) || (any & (JO_3D_CODE_NEAR | JO_3D_CODE_VIEW)))
+        return (a->texture_id);
+    for (JO_ZERO(k); k < 4; ++k)
+    {
+        x[k] = JO_3D_VERTEX_X(v[k]);
+        y[k] = JO_3D_VERTEX_Y(v[k]);
+    }
+    return (jo_3d_mipmap(a->texture_id,
+                         JO_MAX(JO_MAX(JO_ABS(x[1] - x[0]), JO_ABS(y[1] - y[0])), JO_MAX(JO_ABS(x[2] - x[3]), JO_ABS(y[2] - y[3]))),
+                         JO_MAX(JO_MAX(JO_ABS(x[3] - x[0]), JO_ABS(y[3] - y[0])), JO_MAX(JO_ABS(x[2] - x[1]), JO_ABS(y[2] - y[1])))));
+}
+
+/** @brief Most bands of a texture that start each at a line whose address is a multiple of 8 bytes (the unit of the
+ *  addresses of the VDP1), up to n
+ *  @return Bands (2 or more), 0: none
+ */
+static int                                  jo_3d_band_aligned(const jo_texture_definition * const texture, int n)
+{
+    const int                               bytes = texture->height * jo_3d_tile_line_bytes(texture);
+
+    // n is a power of two. Each band must have whole lines and a multiple of 8 bytes.
+    while (n >= 2 && ((texture->height & (n - 1)) || (bytes & (8 * n - 1))))
+        n /= 2;
+    return (n >= 2 ? n : 0);
+}
+
+/** @brief The bands of a polygon of a texture without tiles (see jo_3d_set_texture_bands()): the VDP1 maps a texture without
+ *  perspective, a polygon spread in depth is drawn in bands of the lines of its texture (along its edges A-D and B-C), each
+ *  band projected from its corners in the view space: its distortion along the lines of the texture divided by the count
+ *  of the bands. A polygon that crosses the near plane or goes far outside of the screen: the most bands, each one clipped
+ *  @return Bands (2, 4, 8 or 16: the error of jo_3d_subdivision_level_unbudgeted() under the limit), 0: drawn as one polygon
+ */
+static __attribute__((noinline)) int        jo_3d_band_count(jo_3d_vertex * const v[4], const unsigned int any,
+                                                             const jo_3d_polygon_attribute * const a,
+                                                             const jo_3d_texture_tiles * const tiles)
+{
+    const jo_texture_definition             *texture;
+    jo_fixed                                zmin;
+    jo_fixed                                zmax;
+    int                                     limit;
+    int                                     size;
+    int                                     error;
+    int                                     n;
+    int                                     k;
+    int                                     turned;
+    int                                     x[4];
+    int                                     y[4];
+
+    if (!(tiles->levels & JO_3D_TILES_BANDS) || *(volatile bool *)JO_CACHE_THROUGH(&__jo_3d_fewer_parts))
+        return (0);
+    // (the bands correct the texture along its lines only: the depth must change more along the edges A-D and B-C than
+    // along the lines, else they cost commands for nothing; the other way, the bands of the turned copy)
+    zmin = JO_MAX(JO_ABS(JO_3D_VERTEX_Z(v[0]) - JO_3D_VERTEX_Z(v[1])), JO_ABS(JO_3D_VERTEX_Z(v[3]) - JO_3D_VERTEX_Z(v[2])));
+    zmax = JO_MAX(JO_ABS(JO_3D_VERTEX_Z(v[0]) - JO_3D_VERTEX_Z(v[3])), JO_ABS(JO_3D_VERTEX_Z(v[1]) - JO_3D_VERTEX_Z(v[2])));
+    turned = 0;
+    k = jo_3d_band_texture(v, any, a);
+    // (far away, the smaller copy of the texture: its bands only, the turned copy is as big as the texture)
+    if (zmin > zmax && (tiles->levels & JO_3D_TILES_TURNED) && k == a->texture_id)
+    {
+        turned = JO_3D_BANDS_TURNED;
+        error = zmin;
+        zmin = zmax;
+        zmax = error;
+        texture = &__jo_sprite_def[tiles->sprite[0]];
+    }
+    else
+        texture = &__jo_sprite_def[k];
+    // (through the near plane or far outside of the screen: the lines nearly parallel to the near plane, each band cut
+    // along its lines, see jo_3d_emit_cells(); bands across it were long quads mostly out of the screen, more pixels
+    // than the VDP1 draws in a frame)
+    if (any & (JO_3D_CODE_NEAR | JO_3D_CODE_VIEW | JO_3D_CODE_GUARD))
+    {
+        n = zmax > JO_MULT_BY_2(zmin) ? jo_3d_band_aligned(texture, JO_3D_NEAR_BANDS) : 0;
+        return (n != 0 ? n | turned : 0);
+    }
+    if (zmax <= zmin)
+        return (0);
+    for (k = 0; k < 4; ++k)
+    {
+        x[k] = JO_3D_VERTEX_X(v[k]);
+        y[k] = JO_3D_VERTEX_Y(v[k]);
+    }
+    size = JO_MAX(JO_MAX(JO_MAX(x[0], x[1]), JO_MAX(x[2], x[3])) - JO_MIN(JO_MIN(x[0], x[1]), JO_MIN(x[2], x[3])),
+                  JO_MAX(JO_MAX(y[0], y[1]), JO_MAX(y[2], y[3])) - JO_MIN(JO_MIN(y[0], y[1]), JO_MIN(y[2], y[3])));
+    limit = tiles->error != 0 ? tiles->error : JO_3D_SUBDIVISION_ERROR;
+    if (size < JO_MULT_BY_4(limit))
+        return (0);
+    zmin = JO_MIN(JO_MIN(JO_3D_VERTEX_Z(v[0]), JO_3D_VERTEX_Z(v[1])), JO_MIN(JO_3D_VERTEX_Z(v[2]), JO_3D_VERTEX_Z(v[3])));
+    if (tiles->depth != 0 && zmin > tiles->depth)
+        return (0);
+    zmax = JO_MAX(JO_MAX(JO_3D_VERTEX_Z(v[0]), JO_3D_VERTEX_Z(v[1])), JO_MAX(JO_3D_VERTEX_Z(v[2]), JO_3D_VERTEX_Z(v[3])));
+    if (zmax - zmin < JO_DIV_BY_8(zmin))
+        return (0);
+    error = jo_3d_slide_error(size, zmin, zmax);
+    if (error <= limit)
+        return (0);
+    for (n = 2; n < JO_3D_BANDS_MAX && error > limit * n; n *= 2)
+        ;
+    n = jo_3d_band_aligned(texture, n);
+    return (n != 0 ? n | turned : 0);
+}
+
+/** @brief Check if a polygon of a texture without tiles would be drawn better with them (see jo_3d_want_tiles()): through
+ *  the near plane or far outside of the screen, or spread in depth (from half of the distortion of
+ *  jo_3d_subdivision_level_unbudgeted(): the tiles are made before the polygon comes nearer)
+ *  @param tiles Settings of the texture (its error, its depth), JO_NULL: a texture never set (the defaults)
+ */
+static __attribute__((noinline)) bool       jo_3d_tiles_wanted(jo_3d_vertex * const v[4], const unsigned int any,
+                                                               const jo_3d_texture_tiles * const tiles)
+{
+    jo_fixed                                zmin;
+    int                                     limit;
+
+    if (any & (JO_3D_CODE_NEAR | JO_3D_CODE_VIEW | JO_3D_CODE_GUARD))
+        return (true);
+    zmin = JO_MIN(JO_MIN(JO_3D_VERTEX_Z(v[0]), JO_3D_VERTEX_Z(v[1])), JO_MIN(JO_3D_VERTEX_Z(v[2]), JO_3D_VERTEX_Z(v[3])));
+    if (tiles != JO_NULL && tiles->depth != 0 && zmin > tiles->depth)
+        return (false);
+    limit = tiles != JO_NULL && tiles->error != 0 ? tiles->error : JO_3D_SUBDIVISION_ERROR;
+    return (jo_3d_quad_level(v, JO_MAX(1, JO_DIV_BY_2(limit)), 2) != 0);
 }
 
 /** @brief Check if a textured polygon must be drawn in parts (see jo_3d_subdivision_level_unbudgeted())
- *  @return Parts per side (2 or 4), 0: drawn as one polygon
+ *  @return Parts per side (2 or 4), 0: drawn as one polygon, -n: in n bands (see jo_3d_band_count())
  *  @remarks The budget of the VDP1 commands: the frame is nearly full (a room with many polygons near the camera,
  *  characters), the polygons are not cut any more for the perspective (a texture slides a little), the others still fit
  *  (the commands after the last one were not drawn: polygons missing). Read only for a polygon to cut (3 reads of the
@@ -4415,23 +5665,47 @@ static  __jo_force_inline int               jo_3d_subdivision_level(const jo_3d_
     const jo_3d_texture_tiles               *tiles;
     int                                     level;
 
-    if (!(a->sort & JO_3D_USE_TEXTURE))
+    // (a piece of its texture chosen by the caller (a tile of an environment map): the tiles of the texture are not its
+    // parts; cut with them, each polygon of a chrome object became 4 or 16 commands with the wrong pieces)
+    if (!(a->sort & JO_3D_USE_TEXTURE) || ctx->texture_words != 0 || *(volatile bool *)JO_CACHE_THROUGH(&__jo_3d_whole_polygons))
     {
         JO_SUB_REASON(6);
         return (0);
     }
     tiles = __jo_3d_tiles[a->texture_id];
+    // (a texture that repeats: a grid of cells, see jo_3d_emit_grid(); not a triangle)
+    if (tiles != JO_NULL && tiles->cell != 0 && v[3] != v[2])
+        return (-JO_3D_GRID_LEVEL);
+    // (a texture never set: its tiles asked for as soon as a polygon needs them, spread in depth too)
     if (tiles == JO_NULL || tiles->levels == 0)
     {
+        if (jo_3d_tiles_wanted(v, any, tiles))
+            jo_3d_want_tiles(a->texture_id, JO_3D_TILE_WANTED);
         JO_SUB_REASON(7);
         return (0);
+    }
+    // (a texture without tiles: in bands of its lines, see jo_3d_band_count(); a negative level. Its tiles asked for when
+    // they are needed: made at the end of the frame, see jo_3d_tile_cache_update())
+    if (JO_3D_TILE_LEVEL_COUNT(tiles) == 0)
+    {
+        if (!(tiles->levels & JO_3D_TILES_NO_CACHE) && jo_3d_tiles_wanted(v, any, tiles))
+            jo_3d_want_tiles(a->texture_id, JO_3D_TILE_WANTED);
+        level = jo_3d_band_count(v, any, a, tiles);
+        return (level != 0 && jo_3d_subdivision_spent(ctx, used, v) ? 0 : -level);
+    }
+    if (tiles->levels & JO_3D_TILES_CACHED)
+    {
+        *(volatile unsigned char *)JO_CACHE_THROUGH(&((jo_3d_texture_tiles *)tiles)->used) = __jo_3d_tile_frame;
+        // (a part through the near plane gets the texture of its whole tile: the finer tiles keep it near its place)
+        if ((any & JO_3D_CODE_NEAR) && JO_3D_TILE_LEVEL_COUNT(tiles) == JO_3D_TILE_LEVELS)
+            jo_3d_want_tiles(a->texture_id, JO_3D_TILE_WANTED_FINE);
     }
     // (the parts that cross the near plane are drawn in smaller parts, see jo_3d_emit_tile(); the frame nearly full: 2 x 2
     // parts, they still get their part of the texture)
     if (any & (JO_3D_CODE_NEAR | JO_3D_CODE_VIEW))
         return (JO_3D_TILE_LEVEL_COUNT(tiles) >= 2 && jo_3d_frame_command_total(ctx, used) <= JO_3D_NEAR_SUBDIVISION_BUDGET ? 4 : 2);
     level = jo_3d_subdivision_level_unbudgeted(v, any, a, tiles);
-    return (level != 0 && jo_3d_frame_command_total(ctx, used) > JO_3D_SUBDIVISION_BUDGET ? 0 : level);
+    return (level != 0 && jo_3d_subdivision_spent(ctx, used, v) ? 0 : level);
 }
 
 /** @brief Common data of the parts of a subdivided polygon (see jo_3d_emit_subdivided_polygon()) */
@@ -4461,242 +5735,24 @@ typedef struct
     jo_3d_clip_context                      *context;
 }                                           jo_3d_subdivision;
 
-/** @brief Largest distance to the center of the screen of the vertices of a tile drawn by jo_3d_emit_near_tile() (pixels): the
- *  VDP1 spends time on the pixels outside of the screen */
-# define JO_3D_NEAR_TILE_LIMIT              (__jo_screen.width)
-/** @brief A point of the clipping plane of jo_3d_emit_near_tile() nearer than this to the screen (pixels) is seen */
-# define JO_3D_NEAR_TILE_MARGIN             (8)
-/** @brief Largest distance to the center of the screen of a corner of a tile placed by jo_3d_extrapolate_near_tile() (pixels):
- *  the guard band (the VDP1 draws the whole tile, its pixels out of the screen too. With 1024, a tile of a big wall 6 units
- *  from the camera had a corner 700 pixels under the screen: the VDP1 was still drawing it at the end of the frame, the
- *  nearest parts drawn after it were lost, holes in the wall (tests/harness/glitch.py, the room, a save state of Mednafen))
- */
-# define JO_3D_NEAR_TILE_EXTRAPOLATION_LIMIT (JO_3D_MAX_GUARD_BAND)
-/** @brief Largest distance to the center of the screen of a corner of a tile used to place the other corners by
- *  jo_3d_extrapolate_near_tile() (pixels) */
-# define JO_3D_NEAR_TILE_ANCHOR_LIMIT       (__jo_screen.width)
-/** @brief Smallest part of an edge of a tile in front of the clipping plane for jo_3d_extrapolate_near_tile() (1 / 4: the
- *  edge is drawn 4 times longer than its part on the screen at most) */
-# define JO_3D_NEAR_TILE_MIN_PART           (JO_FIXED_1 / 4)
-
-/** @brief Place on the screen the corners of a tile behind the near plane or far outside of the screen (see
- *  jo_3d_emit_near_tile()). The anchors: the corners in front of the plane near the screen (JO_3D_NEAR_TILE_ANCHOR_LIMIT,
- *  else JO_3D_NEAR_TILE_EXTRAPOLATION_LIMIT). Along each edge from an anchor, the point where the edge leaves the screen
- *  is found (P, a part t of the edge), the other corner goes to the anchor + (P - the anchor) / t. The projection of
- *  the edge is a line: the corner is on it, beyond the edge of the screen, and the texture is right up to the edge of
- *  the screen (no squeezed or turned texture). A corner between 2 anchors: the middle of the 2 places, the corner
- *  opposite to the only anchor: a parallelogram. The whole tile is drawn
- *  @param s Subdivided polygon
- *  @param in The 4 corners (view space)
- *  @param screen The 4 corners on the screen (output)
- *  @return false if a corner would be too far from the screen (the tile is drawn another way)
- */
-static bool                                 jo_3d_extrapolate_near_tile(const jo_3d_subdivision * const s, const jo_3d_clip_vertex in[4],
-                                                                        jo_3d_vertex screen[4])
-{
-    jo_fixed                                k;
-    jo_fixed                                t;
-    jo_fixed                                tc;
-    long long                               fa;
-    long long                               fb;
-    jo_fixed                                dx;
-    jo_fixed                                dy;
-    jo_fixed                                dz;
-    jo_fixed                                ex;
-    jo_fixed                                ey;
-    jo_fixed                                ez;
-    jo_fixed                                sx[4];      // (Q16: the corners placed from the exact positions, rounded at the end;
-    jo_fixed                                sy[4];      // rounded first, the error grew by 1 / t: the edges 3 to 4 pixels away)
-    jo_fixed                                fixed_limit;
-    int                                     count[4];
-    int                                     seen;
-    int                                     i;
-    int                                     j;
-    int                                     n;
-    int                                     side;
-    jo_fixed                                clip_z;
-    bool                                    anchor[4];
-    int                                     limit;
-    jo_fixed                                pd;
-
-    pd = *s->ctx->projection_distance;
-    clip_z = s->near_z;
-    // (the screen positions are Q16: below 2^15 pixels)
-    fixed_limit = jo_int2fixed(JO_3D_NEAR_TILE_EXTRAPOLATION_LIMIT);
-    // The anchors: the corners in front of the near plane near the screen, else farther
-    for (limit = JO_3D_NEAR_TILE_ANCHOR_LIMIT; ; limit = JO_3D_NEAR_TILE_EXTRAPOLATION_LIMIT)
-    {
-        JO_ZERO(seen);
-        for (JO_ZERO(i); i < 4; ++i)
-        {
-            sx[i] = 0;
-            sy[i] = 0;
-            count[i] = 0;
-            anchor[i] = false;
-            if (in[i].z > clip_z)
-            {
-                k = jo_fixed_div(pd, in[i].z);
-                // (far from the screen: x * k overflows a jo_fixed, the corner is no anchor)
-                if (JO_ABS(jo_fixed_mult_to_int(in[i].x, k)) > limit || JO_ABS(jo_fixed_mult_to_int(in[i].y, k)) > limit)
-                    continue;
-                sx[i] = jo_fixed_mult(in[i].x, k);
-                sy[i] = jo_fixed_mult(in[i].y, k);
-                anchor[i] = true;
-                ++seen;
-            }
-        }
-        if (seen > 0 || limit == JO_3D_NEAR_TILE_EXTRAPOLATION_LIMIT)
-            break;
-    }
-    // (no anchor, or no other corner: drawn another way; the other corners: one after the other, opposite corners would
-    // mean a twisted tile)
-    if (seen == 0 || seen == 4 || (seen == 2 && anchor[0] == anchor[2]))
-        return (false);
-    // The other corners: where they are on the screen when they are in front of the near plane (far outside of the
-    // screen, but known: a corner placed along its edges instead was too near, the tile hung in the middle of the
-    // screen), else next to an anchor along their edge
-    for (JO_ZERO(i); i < 4; ++i)
-    {
-        if (anchor[i])
-            continue;
-        // (a little behind the near plane, near the screen: where it is on the screen too. Placed along its edges from 2
-        // anchors (the middle of 2 places, each one right along one edge only), its edges were not the ones of the tiles
-        // next to it, which place it from one anchor: a pinhole between them where the ground is cut by the near plane,
-        // tests/harness/glitch.py; it is the same corner for all of them this way)
-        if (in[i].z <= clip_z && in[i].z > JO_DIV_BY_2(clip_z))
-        {
-            k = jo_fixed_div(pd, in[i].z);
-            if (JO_ABS(jo_fixed_mult_to_int(in[i].x, k)) <= JO_3D_NEAR_TILE_ANCHOR_LIMIT &&
-                JO_ABS(jo_fixed_mult_to_int(in[i].y, k)) <= JO_3D_NEAR_TILE_ANCHOR_LIMIT)
-            {
-                sx[i] = jo_fixed_mult(in[i].x, k);
-                sy[i] = jo_fixed_mult(in[i].y, k);
-                count[i] = 1;
-                continue;
-            }
-        }
-        if (in[i].z > clip_z)
-        {
-            k = jo_fixed_div(pd, in[i].z);
-            if (JO_ABS(jo_fixed_mult_to_int(in[i].x, k)) > JO_3D_NEAR_TILE_EXTRAPOLATION_LIMIT ||
-                JO_ABS(jo_fixed_mult_to_int(in[i].y, k)) > JO_3D_NEAR_TILE_EXTRAPOLATION_LIMIT)
-                return (false);
-            sx[i] = jo_fixed_mult(in[i].x, k);
-            sy[i] = jo_fixed_mult(in[i].y, k);
-            count[i] = 1;
-            continue;
-        }
-        for (side = 1; side <= 3; side += 2)
-        {
-            n = (i + side) & 3;
-            if (!anchor[n])
-                continue;
-            dx = in[i].x - in[n].x;
-            dy = in[i].y - in[n].y;
-            dz = in[i].z - in[n].z;
-            // The point where the edge leaves the screen: the first of the 5 planes of the screen (left, right, top,
-            // bottom, near) crossed from inside to outside. A plane: f(t) <= 0 inside, f linear along the edge
-            // (the anchor must be inside: on the screen)
-            t = JO_FIXED_1;
-            for (JO_ZERO(j); j < 5; ++j)
-            {
-                switch (j)
-                {
-                    case 0:
-                        fa = (long long)in[n].x * pd - (long long)JO_MULT_BY_65536(__jo_screen.width_2 + JO_3D_NEAR_TILE_MARGIN) * in[n].z;
-                        fb = (long long)in[i].x * pd - (long long)JO_MULT_BY_65536(__jo_screen.width_2 + JO_3D_NEAR_TILE_MARGIN) * in[i].z;
-                        break;
-                    case 1:
-                        fa = -(long long)in[n].x * pd - (long long)JO_MULT_BY_65536(__jo_screen.width_2 + JO_3D_NEAR_TILE_MARGIN) * in[n].z;
-                        fb = -(long long)in[i].x * pd - (long long)JO_MULT_BY_65536(__jo_screen.width_2 + JO_3D_NEAR_TILE_MARGIN) * in[i].z;
-                        break;
-                    case 2:
-                        fa = (long long)in[n].y * pd - (long long)JO_MULT_BY_65536(__jo_screen.height_2 + JO_3D_NEAR_TILE_MARGIN) * in[n].z;
-                        fb = (long long)in[i].y * pd - (long long)JO_MULT_BY_65536(__jo_screen.height_2 + JO_3D_NEAR_TILE_MARGIN) * in[i].z;
-                        break;
-                    case 3:
-                        fa = -(long long)in[n].y * pd - (long long)JO_MULT_BY_65536(__jo_screen.height_2 + JO_3D_NEAR_TILE_MARGIN) * in[n].z;
-                        fb = -(long long)in[i].y * pd - (long long)JO_MULT_BY_65536(__jo_screen.height_2 + JO_3D_NEAR_TILE_MARGIN) * in[i].z;
-                        break;
-                    default:
-                        fa = clip_z - in[n].z;
-                        fb = clip_z - in[i].z;
-                        break;
-                }
-                if (fa > 0)
-                    return (false);
-                if (fb > 0)
-                {
-                    // (the crossing: fa + tc * (fb - fa) = 0, 0 <= tc <= 1. The divider of the CPU (the 64 bits division
-                    // of the compiler is slow): both terms made smaller than 2^31 first, the ratio stays the same)
-                    fa = -fa;
-                    fb += fa;
-                    while (fb > 0x7FFFFFFF)
-                    {
-                        // (both positive: logical shifts, the same values, not ___ashiftrt_r4_8 of libgcc)
-                        fa = (long long)((unsigned long long)fa >> 8);
-                        fb = (long long)((unsigned long long)fb >> 8);
-                    }
-                    tc = jo_fixed_div((jo_fixed)fa, (jo_fixed)fb);
-                    t = JO_MIN(t, tc);
-                }
-            }
-            if (t < JO_3D_NEAR_TILE_MIN_PART)
-                return (false);
-            ex = in[n].x + jo_fixed_mult(dx, t);
-            ey = in[n].y + jo_fixed_mult(dy, t);
-            ez = in[n].z + jo_fixed_mult(dz, t);
-            k = jo_fixed_div(pd, ez);
-            // (the point P is near the screen (the margin): P - the anchor is below 2^11 pixels, / t (>= 1 / 4) below 2^13)
-            sx[i] += sx[n] + jo_fixed_div(jo_fixed_mult(ex, k) - sx[n], t);
-            sy[i] += sy[n] + jo_fixed_div(jo_fixed_mult(ey, k) - sy[n], t);
-            ++count[i];
-        }
-        if (count[i] == 2)
-        {
-            sx[i] = JO_DIV_BY_2(sx[i]);
-            sy[i] = JO_DIV_BY_2(sy[i]);
-        }
-    }
-    // The corner opposite to the only corner seen
-    if (seen == 1)
-        for (JO_ZERO(i); i < 4; ++i)
-            if (!anchor[i] && count[i] == 0)
-            {
-                sx[i] = sx[(i + 1) & 3] + sx[(i + 3) & 3] - sx[(i + 2) & 3];
-                sy[i] = sy[(i + 1) & 3] + sy[(i + 3) & 3] - sy[(i + 2) & 3];
-            }
-    for (JO_ZERO(i); i < 4; ++i)
-    {
-        if (JO_ABS(sx[i]) > fixed_limit || JO_ABS(sy[i]) > fixed_limit)
-            return (false);
-        // (an anchor: rounded down as the projected points (see jo_3d_project_points()), the vertex of the parts next to it;
-        // the others to the nearest pixel)
-        if (anchor[i])
-            jo_3d_set_vertex(&screen[i], JO_3D_WINDOW_CX(s->w) + jo_fixed2int(sx[i]), JO_3D_WINDOW_CY(s->w) + jo_fixed2int(sy[i]),
-                             JO_MAX(in[i].z, s->near_z), 0);
-        else
-            jo_3d_set_vertex(&screen[i], JO_3D_WINDOW_CX(s->w) + jo_fixed2int(sx[i] + JO_FIXED_1_DIV_2),
-                             JO_3D_WINDOW_CY(s->w) + jo_fixed2int(sy[i] + JO_FIXED_1_DIV_2), JO_MAX(in[i].z, s->near_z), 0);
-    }
-    return (true);
-}
+/** @brief Largest distance to the center of the screen of the corners of a cell drawn as it is (pixels, see jo_3d_emit_cell()):
+ *  the VDP1 spends its time on the pixels out of the screen too (a tile of a big wall next to the camera with a corner 700
+ *  pixels under the screen: the VDP1 was still drawing it at the end of the frame, the nearest parts drawn after it lost) */
+# define JO_3D_CELL_LIMIT                   (__jo_screen.width)
 
 
-/** @brief Bytes of a line of a texture: 2 per pixel (RGB), 1 per pixel (256 colors), 2 pixels per byte (16 colors) */
+/** @brief Bytes of a line of a texture: 2 per pixel (RGB), 1 per pixel (256 colors), 2 pixels per byte (16 colors); a
+ *  sprite of the engine or of the cache of the tiles */
 static  __jo_force_inline int               jo_3d_tile_line_bytes(const jo_texture_definition * const texture)
 {
-    const int                               mode = __jo_sprite_pic[texture - __jo_sprite_def].color_mode;
+    const jo_texture_definition * const     cache = &__jo_3d_tile_cache_level[0][0];
+    int                                     mode;
 
-    if (mode == JO_VDP1_TEXTURE_SIZE_SHIFT_16_COLORS)
-        return (JO_DIV_BY_2(texture->width));
-    return (mode == JO_VDP1_TEXTURE_SIZE_SHIFT_256_COLORS ? texture->width : JO_MULT_BY_2(texture->width));
-}
-
-/** @brief Tiles per side of a level (no shift by a variable amount: the SH-2 has no barrel shifter) */
-static  __jo_force_inline int               jo_3d_tiles_per_side(const int level)
-{
-    return (level == 0 ? 2 : (level == 1 ? 4 : (level == 2 ? 8 : 16)));
+    if (texture >= cache && texture < cache + JO_3D_TILE_CACHE_ENTRIES * JO_3D_TILE_LEVELS)
+        mode = __jo_3d_tile_cache[(texture - cache) / JO_3D_TILE_LEVELS].cmode;
+    else
+        mode = __jo_sprite_pic[texture - __jo_sprite_def].color_mode;
+    return (jo_3d_texel_bytes(texture->width, mode));
 }
 
 /** @brief The sprite of the tiles of a level: its tiles one under the other; the finer levels (see
@@ -4713,7 +5769,12 @@ static const jo_texture_definition          *jo_3d_tile_level(const jo_3d_textur
 {
     const jo_texture_definition             *texture;
 
-    texture = &__jo_sprite_def[tiles->sprite[JO_MIN(level, JO_3D_TILE_LEVELS)]];
+    if (!(tiles->levels & JO_3D_TILES_CACHED))
+        texture = &__jo_sprite_def[tiles->sprite[JO_MIN(level, JO_3D_TILE_LEVELS)]];
+    else if (level < JO_3D_TILE_LEVELS)
+        texture = &__jo_3d_tile_cache_level[tiles->cache][level];
+    else
+        texture = &__jo_3d_tile_cache_level[(int)__jo_3d_tile_cache[tiles->cache].fine][0];
     *first = 0;
     // (the sprite: n x n tiles of th lines; the finer one 64 tiles of th8 lines and 256 of th8 / 2: 192 x th8)
     if (level == 0)
@@ -4721,26 +5782,18 @@ static const jo_texture_definition          *jo_3d_tile_level(const jo_3d_textur
     else if (level == 1)
         *th = texture->height >> 4;
     else if (level == 2)
-        *th = texture->height / 192;
+        *th = texture->height / JO_3D_FINE_SPRITE_LINES_PER_8;
     else
     {
-        *th = texture->height / 384;
+        *th = texture->height / JO_MULT_BY_2(JO_3D_FINE_SPRITE_LINES_PER_8);
         *first = 128;
     }
     return (texture);
 }
-/** @brief A part of a subdivided polygon 1 pixel bigger on the screen on the edges of the polygon only: each of these edges
- *  moves 1 pixel away from the middle of the part (along X or Y: the main direction of its normal). The edges between 2
- *  parts are not moved (the same vertices: the parts don't overlap); an edge of the polygon has new vertices that are not
- *  exactly on the edge of the polygon next to it (a line of background was seen between them)
- *  @param in Corners (A, B, C, D)
- *  @param out Corners moved (the depth and the outcode kept)
- *  @param borders Edges moved: bit k for the edge from the corner k to the corner k + 1
- */
 /** @brief One edge of jo_3d_grow_borders(): from the corner k to the corner n (constants once inlined: no shift by a variable
  *  amount, the SH-2 has no barrel shifter) */
-static  __jo_force_inline void              jo_3d_grow_edge(const int x[4], const int y[4], int dx[4], int dy[4], const int cx, const int cy,
-                                                            const int k, const int n)
+static  __jo_force_inline void              jo_3d_grow_edge(const int x[4], const int y[4], int dx[4], int dy[4], int nx[4], int ny[4],
+                                                            const int cx, const int cy, const int k, const int n)
 {
     int                                     ex;
     int                                     ey;
@@ -4754,6 +5807,8 @@ static  __jo_force_inline void              jo_3d_grow_edge(const int x[4], cons
         ex = -ex;
         ey = -ey;
     }
+    nx[k] = ex;
+    ny[k] = ey;
     if (ex == 0 && ey == 0)
         return;
     if (JO_ABS(ex) >= JO_ABS(ey))
@@ -4762,12 +5817,83 @@ static  __jo_force_inline void              jo_3d_grow_edge(const int x[4], cons
         dy[k] = dy[n] = ey > 0 ? 1 : -1;
 }
 
-static void                                 jo_3d_grow_borders(jo_3d_vertex * const in[4], jo_3d_vertex out[4], const unsigned int borders)
+/** @brief Longest move of a corner of a cell by jo_3d_grow_corner() (pixels, along X and Y) */
+# ifndef JO_3D_GROW_CORNER_MAX
+#  define JO_3D_GROW_CORNER_MAX             (8)
+# endif
+
+/** @brief A quotient rounded away from 0 (see jo_3d_grow_corner()) */
+static int                                  jo_3d_grow_quotient(const int dividend, const int divisor)
+{
+    int                                     q;
+
+    q = jo_int_div(JO_ABS(dividend) + JO_ABS(divisor) - 1, JO_ABS(divisor));
+    return ((dividend < 0) != (divisor < 0) ? -q : q);
+}
+
+/** @brief One corner of a cell 1 pixel bigger on its 4 edges (see jo_3d_grow_borders()): the corner k between the edge p (that
+ *  ends at it) and its own edge (to the corner n), moved by each of them 1 pixel along X or Y. At the sharp corner of a lean
+ *  cell, these 2 moves took an edge back to where it was, or inside of the cell (the background was seen along it, between
+ *  the cell and the polygon next to it): the corner goes where the 2 edges moved cross, JO_3D_GROW_CORNER_MAX pixels away at
+ *  most
+ *  @param nx Normals of the edges toward the outside (X)
+ *  @param ny Normals of the edges toward the outside (Y)
+ *  @param dx Move of the corner (X): the one of jo_3d_grow_borders(), changed here
+ *  @param dy Move of the corner (Y)
+ */
+static  __jo_force_inline void              jo_3d_grow_corner(const int x[4], const int y[4], const int nx[4], const int ny[4], const int p,
+                                                              const int k, const int n, int * const dx, int * const dy)
+{
+    int                                     e1x;
+    int                                     e1y;
+    int                                     e2x;
+    int                                     e2y;
+    int                                     px;
+    int                                     py;
+    int                                     kx;
+    int                                     ky;
+    int                                     cross;
+    int                                     along;
+
+    if ((nx[p] * *dx + ny[p] * *dy > 0 && nx[k] * *dx + ny[k] * *dy > 0) || (nx[p] | ny[p]) == 0 || (nx[k] | ny[k]) == 0)
+        return;
+    e1x = x[k] - x[p];
+    e1y = y[k] - y[p];
+    e2x = x[n] - x[k];
+    e2y = y[n] - y[k];
+    cross = e1x * e2y - e1y * e2x;
+    if (cross == 0)
+        return;
+    // (the moves of the 2 edges: 1 pixel along the main direction of their normals)
+    px = JO_ABS(nx[p]) >= JO_ABS(ny[p]) ? (nx[p] > 0 ? 1 : -1) : 0;
+    py = px != 0 ? 0 : (ny[p] > 0 ? 1 : -1);
+    kx = JO_ABS(nx[k]) >= JO_ABS(ny[k]) ? (nx[k] > 0 ? 1 : -1) : 0;
+    ky = kx != 0 ? 0 : (ny[k] > 0 ? 1 : -1);
+    along = (kx - px) * e2y - (ky - py) * e2x;
+    px += jo_3d_grow_quotient(along * e1x, cross);
+    py += jo_3d_grow_quotient(along * e1y, cross);
+    // (a very sharp corner: not as far as the crossing, a long spike over the polygons next to the cell)
+    while (JO_ABS(px) > JO_3D_GROW_CORNER_MAX || JO_ABS(py) > JO_3D_GROW_CORNER_MAX)
+    {
+        px /= 2;
+        py /= 2;
+    }
+    *dx = px;
+    *dy = py;
+}
+
+/** @brief The body of jo_3d_grow_borders() and of jo_3d_grow_cell()
+ *  @param cell A cell (its 4 edges moved): its sharp corners by jo_3d_grow_corner()
+ */
+static  __jo_force_inline void              jo_3d_grow_quad(jo_3d_vertex * const in[4], jo_3d_vertex out[4], const unsigned int borders,
+                                                            const bool cell)
 {
     int                                     x[4];
     int                                     y[4];
     int                                     dx[4];
     int                                     dy[4];
+    int                                     nx[4];
+    int                                     ny[4];
     int                                     cx;
     int                                     cy;
 
@@ -4785,15 +5911,24 @@ static void                                 jo_3d_grow_borders(jo_3d_vertex * co
     cy = y[0] + y[1] + y[2] + y[3];
     dx[0] = dx[1] = dx[2] = dx[3] = 0;
     dy[0] = dy[1] = dy[2] = dy[3] = 0;
+    nx[0] = nx[1] = nx[2] = nx[3] = 0;
+    ny[0] = ny[1] = ny[2] = ny[3] = 0;
     // (in the order of the edges: a corner moved by 2 edges keeps the move of the last one)
     if (borders & 1u)
-        jo_3d_grow_edge(x, y, dx, dy, cx, cy, 0, 1);
+        jo_3d_grow_edge(x, y, dx, dy, nx, ny, cx, cy, 0, 1);
     if (borders & 2u)
-        jo_3d_grow_edge(x, y, dx, dy, cx, cy, 1, 2);
+        jo_3d_grow_edge(x, y, dx, dy, nx, ny, cx, cy, 1, 2);
     if (borders & 4u)
-        jo_3d_grow_edge(x, y, dx, dy, cx, cy, 2, 3);
+        jo_3d_grow_edge(x, y, dx, dy, nx, ny, cx, cy, 2, 3);
     if (borders & 8u)
-        jo_3d_grow_edge(x, y, dx, dy, cx, cy, 3, 0);
+        jo_3d_grow_edge(x, y, dx, dy, nx, ny, cx, cy, 3, 0);
+    if (cell)
+    {
+        jo_3d_grow_corner(x, y, nx, ny, 3, 0, 1, &dx[0], &dy[0]);
+        jo_3d_grow_corner(x, y, nx, ny, 0, 1, 2, &dx[1], &dy[1]);
+        jo_3d_grow_corner(x, y, nx, ny, 1, 2, 3, &dx[2], &dy[2]);
+        jo_3d_grow_corner(x, y, nx, ny, 2, 3, 0, &dx[3], &dy[3]);
+    }
     out[0].xy = (int)(((unsigned int)((x[0] + dx[0]) & 0xffff) << 16) | (unsigned int)((y[0] + dy[0]) & 0xffff));
     out[0].zc = in[0]->zc;
     out[1].xy = (int)(((unsigned int)((x[1] + dx[1]) & 0xffff) << 16) | (unsigned int)((y[1] + dy[1]) & 0xffff));
@@ -4802,6 +5937,28 @@ static void                                 jo_3d_grow_borders(jo_3d_vertex * co
     out[2].zc = in[2]->zc;
     out[3].xy = (int)(((unsigned int)((x[3] + dx[3]) & 0xffff) << 16) | (unsigned int)((y[3] + dy[3]) & 0xffff));
     out[3].zc = in[3]->zc;
+}
+
+/** @brief A part of a subdivided polygon 1 pixel bigger on the screen on the edges of the polygon only: each of these edges
+ *  moves 1 pixel away from the middle of the part (along X or Y: the main direction of its normal). The edges between 2
+ *  parts are not moved (the same vertices: the parts don't overlap); an edge of the polygon has new vertices that are not
+ *  exactly on the edge of the polygon next to it (a line of background was seen between them)
+ *  @param in Corners (A, B, C, D)
+ *  @param out Corners moved (the depth and the outcode kept)
+ *  @param borders Edges moved: bit k for the edge from the corner k to the corner k + 1
+ */
+static void                                 jo_3d_grow_borders(jo_3d_vertex * const in[4], jo_3d_vertex out[4], const unsigned int borders)
+{
+    jo_3d_grow_quad(in, out, borders, false);
+}
+
+/** @brief A cell 1 pixel bigger on its 4 edges (see jo_3d_grow_borders() and jo_3d_grow_corner())
+ *  @param in Corners (A, B, C, D)
+ *  @param out Corners moved (the depth and the outcode kept)
+ */
+static void                                 jo_3d_grow_cell(jo_3d_vertex * const in[4], jo_3d_vertex out[4])
+{
+    jo_3d_grow_quad(in, out, 0xF, true);
 }
 
 /** @brief The ends of the lines of a part of a subdivided polygon (its edges A-D and B-C: the VDP1 draws the lines from
@@ -5099,7 +6256,7 @@ static  __jo_force_inline unsigned int      jo_3d_cropped_texture_words(const jo
 
     line_bytes = jo_3d_tile_line_bytes(texture);
     first = lines[0];
-    // (a line starts at a multiple of 8 bytes, see jo_3d_emit_near_tile())
+    // (a line starts at a multiple of 8 bytes, the unit of the addresses of the VDP1)
     if (JO_MOD_POW2((row + first) * line_bytes, 8) != 0)
         --first;
     return (((unsigned int)(texture->adr + JO_DIV_BY_8((row + first) * line_bytes)) << 16) |
@@ -5123,7 +6280,7 @@ static void                                 jo_3d_cropped_colors(const unsigned 
  *  the screen (see JO_3D_CROP_EXTENT): the piece out of the screen is not drawn. The VDP1 draws the lines of a part from
  *  its edge A-D to its edge B-C with the lines of the tile spread evenly on the screen (no perspective): the piece gets
  *  its lines of the tile, cut on the screen at the same fractions, the pixels drawn are the same (the VDP1 can start a
- *  texture at any line, see jo_3d_emit_near_tile())
+ *  texture at any line)
  *  @param s Subdivided polygon
  *  @param corners The 4 corners projected (A: top left, B: top right, C: bottom right, D: bottom left)
  *  @param colors Gouraud colors of the 4 corners, JO_NULL: none
@@ -5158,7 +6315,7 @@ static bool                                 jo_3d_crop_part(const jo_3d_subdivis
     if (!jo_3d_part_visible_range(s, corners, range))
     {
         // (out of the screen: nothing to draw. The words of the tile set by the caller forgotten, as after a piece drawn:
-        // the tile of a part that crosses the near plane (see jo_3d_emit_near_tile()) stayed, the next textured polygons of
+        // the tile of a part that crosses the near plane stayed, the next textured polygons of
         // the CPU were drawn with it, the next objects by the slow C loop)
         s->ctx->texture_words = 0;
         *result = true;
@@ -5192,537 +6349,751 @@ static bool                                 jo_3d_crop_part(const jo_3d_subdivis
     return (true);
 }
 
-/** @brief Check if projected points are all out of the screen beyond the same edge (nothing to draw)
- *  @param screen The points
- *  @param count Point count
- *  @param right Right edge of the screen (see jo_3d_screen_code())
- *  @param bottom Bottom edge
+
+/** @brief A cell of a part of a subdivided polygon (see jo_3d_emit_cells()): its columns and its lines in the tile, as they
+ *  are drawn from the corner A of the part (before the flips) */
+typedef struct
+{
+    short                                   c0;
+    short                                   c1;
+    short                                   r0;
+    short                                   r1;
+}                                           jo_3d_cell;
+
+/** @brief A place in the VRAM for a piece of a tile narrower than the tile, in the set of the frame (see JO_3D_CELL_SET_BYTES)
+ *  @param ctx CPU
+ *  @param bytes Bytes (a multiple of 8, the unit of the addresses of the VDP1)
+ *  @return Its offset in the VRAM (bytes), 0: none (no sets yet: asked for, or the set of the frame is full)
  */
-static bool                                 jo_3d_all_outside(const jo_3d_vertex * const screen, const int count, const int right, const int bottom)
+static unsigned int                         jo_3d_cell_block(jo_3d_cpu_context * const ctx, const unsigned int bytes)
 {
-    unsigned int                            all;
-    int                                     i;
+    volatile unsigned int                   *used;
+    unsigned int                            scratch;
+    int                                     cpu;
 
-    all = JO_3D_CODE_SCREEN;
-    for (JO_ZERO(i); i < count && all != 0; ++i)
-        all &= jo_3d_screen_code(JO_3D_VERTEX_X(&screen[i]), JO_3D_VERTEX_Y(&screen[i]), right, bottom, 0);
-    return (all != 0);
-}
-
-/** @brief Check if projected points are all on the screen */
-static bool                                 jo_3d_all_inside(const jo_3d_vertex * const screen, const int count, const int right, const int bottom)
-{
-    int                                     i;
-
-    for (JO_ZERO(i); i < count; ++i)
-        if (jo_3d_screen_code(JO_3D_VERTEX_X(&screen[i]), JO_3D_VERTEX_Y(&screen[i]), right, bottom, 0) & JO_3D_CODE_SCREEN)
-            return (false);
-    return (true);
-}
-
-/** @brief Pixels a point of the part of a tile seen may be outside of the quad drawn for it (see jo_3d_quad_covers()) */
-# define JO_3D_NEAR_TILE_COVER_TOLERANCE    (2)
-
-/** @brief The part of an edge cut by a side of the screen: d x a / den (see jo_3d_clip_to_screen())
- *  @param d Difference of the coordinates of the 2 ends
- *  @param a Distance of the first end to the side
- *  @param den Distance of the first end minus the one of the second end (not 0, |a| <= |den|)
- *  @return d x a / den, rounded toward 0 (the quotient is between 0 and d)
- *  @remarks The 64 / 32 bits division of the hardware unit (39 cycles) when den fits in 32 bits, the same quotient as the
- *  64 bits division of libgcc (___divdi3, hundreds of cycles) it replaces. The tiles through the near plane: 2 per edge
- *  cut by a side
- */
-static  __jo_force_inline int               jo_3d_clip_lerp(const int d, const long long a, const long long den)
-{
-    long long                               numerator;
-
-    numerator = (long long)d * a;
-    if (den != (long long)(int)den)
-        return ((int)(numerator / den));
-    JO_SH2_DVSR = (int)den;
-    JO_SH2_DVDNTH = (int)(numerator >> 32);
-    JO_SH2_DVDNTL = (int)numerator;
-    return (JO_SH2_DVDNTL);
-}
-
-/** @brief Clip a polygon of the screen by the edges of the screen (Sutherland-Hodgman: left, right, top, bottom)
- *  @param x Vertices (screen positions, 12 entries, modified)
- *  @param y Vertices
- *  @param n Vertex count
- *  @param right Right of the screen
- *  @param bottom Bottom of the screen
- *  @param cx Work space (12 entries)
- *  @param cy Work space
- *  @param out_x Output: the vertices of the clipped polygon (x or cx)
- *  @param out_y Output: (y or cy)
- *  @return The vertex count of the clipped polygon (less than 3: nothing on the screen)
- */
-static int                                  jo_3d_clip_to_screen(int x[12], int y[12], int n, const int right, const int bottom,
-                                                                 int cx[12], int cy[12], int **out_x, int **out_y)
-{
-    int                                     *sx;
-    int                                     *sy;
-    int                                     *dx;
-    int                                     *dy;
-    int                                     *tmp;
-    int                                     m;
-    int                                     i;
-    int                                     j;
-    int                                     plane;
-    long long                               da;
-    long long                               db;
-
-    sx = x;
-    sy = y;
-    dx = cx;
-    dy = cy;
-    for (JO_ZERO(plane); plane < 4 && n >= 3; ++plane)
+    // (taken by the master CPU at the end of a frame: read through the cache-through address by the slave CPU)
+    scratch = *(volatile unsigned int *)JO_CACHE_THROUGH(&__jo_3d_cell_scratch);
+    if (scratch == 0)
     {
-        JO_ZERO(m);
-        for (JO_ZERO(i); i < n && m < 11; ++i)
-        {
-            j = i + 1 < n ? i + 1 : 0;
-            switch (plane)
-            {
-                case 0:
-                    da = sx[i];
-                    db = sx[j];
-                    break;
-                case 1:
-                    da = right - sx[i];
-                    db = right - sx[j];
-                    break;
-                case 2:
-                    da = sy[i];
-                    db = sy[j];
-                    break;
-                default:
-                    da = bottom - sy[i];
-                    db = bottom - sy[j];
-                    break;
-            }
-            if (da >= 0)
-            {
-                dx[m] = sx[i];
-                dy[m++] = sy[i];
-            }
-            if ((da >= 0) != (db >= 0))
-            {
-                dx[m] = sx[i] + jo_3d_clip_lerp(sx[j] - sx[i], da, da - db);
-                dy[m++] = sy[i] + jo_3d_clip_lerp(sy[j] - sy[i], da, da - db);
-            }
-        }
-        n = m;
-        tmp = sx;
-        sx = dx;
-        dx = tmp;
-        tmp = sy;
-        sy = dy;
-        dy = tmp;
+        *(volatile bool *)JO_CACHE_THROUGH(&__jo_3d_cell_scratch_wanted) = true;
+        return (0);
     }
-    *out_x = sx;
-    *out_y = sy;
-    return (n);
+    // (the bytes of the other CPU read through the cache: it may take more meanwhile, the CPUs don't meet before the end)
+    used = (volatile unsigned int *)JO_CACHE_THROUGH(__jo_3d_cell_blocks_used);
+    cpu = ctx->slave ? 1 : 0;
+    if (ctx->cell_block_count + bytes + used[1 - cpu] > JO_3D_CELL_SET_BYTES)
+        return (0);
+    ctx->cell_block_count += bytes;
+    used[cpu] = ctx->cell_block_count;
+    return (scratch + (cpu ? ctx->cell_block_first - ctx->cell_block_count : ctx->cell_block_first + ctx->cell_block_count - bytes));
 }
 
-/** @brief Check that a quad drawn for a tile through the near plane covers the part of the tile that is seen: a polygon
- *  of the screen clipped by the edges of the screen, each of its vertices inside of the quad
- *  @param x Vertices of the polygon (screen positions, 12 entries: the clipping uses them; modified)
- *  @param y Vertices of the polygon
- *  @param n Vertex count (3 to 5)
- *  @param right Right of the screen
- *  @param bottom Bottom of the screen
- *  @param quad The quad (screen positions)
- *  @return true if the part seen is inside of the quad (a convex quad, either winding)
- *  @remarks Only for the tiles through the near plane (a few per frame)
+/** @brief Copy columns of lines of a tile into a block: each texel repeated so that a line has 8 texels at least (the width
+ *  of a texture of the VDP1 is a multiple of 8: the VDP1 spreads the line over the cell, the same place on the screen)
+ *  @param dst Block (VRAM)
+ *  @param src First line in the sprite of the tiles (VRAM)
+ *  @param line_bytes Bytes of a line of the sprite
+ *  @param bits Bits of a texel (4, 8 or 16)
+ *  @param u0 First column
+ *  @param w Columns (a multiple of 8, or 1, 2 or 4)
+ *  @param h Lines
  */
-static bool                                 jo_3d_quad_covers(int x[12], int y[12], int n, const int right, const int bottom,
-                                                              const jo_3d_vertex * const quad[4])
+static void                                 jo_3d_cell_copy(volatile unsigned short *dst, const volatile unsigned char *src,
+                                                            const int line_bytes, const int bits, const int u0, const int w, const int h)
 {
-    int                                     cx[12];
-    int                                     cy[12];
-    int                                     *sx;
-    int                                     *sy;
-    int                                     i;
-    int                                     j;
-    int                                     ex;
-    int                                     ey;
-    long long                               c;
-    long long                               area;
-
-    n = jo_3d_clip_to_screen(x, y, n, right, bottom, cx, cy, &sx, &sy);
-    // Nothing seen
-    if (n < 3)
-        return (true);
-    // Inside of the 4 edges of the quad (its winding: clockwise or mirrored)
-    area = (long long)(JO_3D_VERTEX_X(quad[2]) - JO_3D_VERTEX_X(quad[0])) * (JO_3D_VERTEX_Y(quad[3]) - JO_3D_VERTEX_Y(quad[1])) -
-           (long long)(JO_3D_VERTEX_X(quad[3]) - JO_3D_VERTEX_X(quad[1])) * (JO_3D_VERTEX_Y(quad[2]) - JO_3D_VERTEX_Y(quad[0]));
-    if (area == 0)
-        return (false);
-    for (JO_ZERO(j); j < 4; ++j)
-    {
-        ex = JO_3D_VERTEX_X(quad[(j + 1) & 3]) - JO_3D_VERTEX_X(quad[j]);
-        ey = JO_3D_VERTEX_Y(quad[(j + 1) & 3]) - JO_3D_VERTEX_Y(quad[j]);
-        for (JO_ZERO(i); i < n; ++i)
-        {
-            c = (long long)ex * (sy[i] - JO_3D_VERTEX_Y(quad[j])) - (long long)ey * (sx[i] - JO_3D_VERTEX_X(quad[j]));
-            if (area < 0)
-                c = -c;
-            if (c < -(long long)JO_3D_NEAR_TILE_COVER_TOLERANCE * JO_MAX(JO_ABS(ex), JO_ABS(ey)))
-                return (false);
-        }
-    }
-    return (true);
-}
-
-/** @brief Check that the quad placed by jo_3d_extrapolate_near_tile() covers the part of the tile that is seen: the tile
- *  clipped by the near plane and by the edges of the screen. The corners behind the plane are placed from one or two
- *  anchors along the edges, which is right only along these edges: a corner opposite to the only anchor (a parallelogram)
- *  or between two anchors is approximate. A part of a wall 6 units from the camera was left uncovered (the background seen
- *  through the wall) and its tile drawn beside it (tests/harness/glitch.py, the room)
- *  @param s Subdivided polygon
- *  @param in The 4 corners (view space)
- *  @param screen The quad placed (screen positions)
- *  @return true if every vertex of the part seen is inside the quad
- */
-static bool                                 jo_3d_near_tile_covers(const jo_3d_subdivision * const s, const jo_3d_clip_vertex in[4],
-                                                                   const jo_3d_vertex screen[4])
-{
-    const jo_3d_vertex                      *quad[4];
-    int                                     x[12];
-    int                                     y[12];
-    int                                     n;
-    int                                     i;
-    jo_fixed                                k;
-    jo_fixed                                t;
-    jo_fixed                                px;
-    jo_fixed                                py;
-    const jo_3d_clip_vertex                 *a;
-    const jo_3d_clip_vertex                 *b;
-
-    // The tile clipped by the near plane, projected
-    JO_ZERO(n);
-    for (JO_ZERO(i); i < 4; ++i)
-    {
-        a = &in[i];
-        b = &in[(i + 1) & 3];
-        if (a->z >= s->near_z)
-        {
-            k = jo_fixed_div(*s->ctx->projection_distance, a->z);
-            x[n] = JO_3D_WINDOW_CX(s->w) + jo_fixed_mult_to_int(a->x, k);
-            y[n++] = JO_3D_WINDOW_CY(s->w) + jo_fixed_mult_to_int(a->y, k);
-        }
-        if ((a->z >= s->near_z) != (b->z >= s->near_z))
-        {
-            t = jo_fixed_div(s->near_z - a->z, b->z - a->z);
-            px = a->x + jo_fixed_mult(b->x - a->x, t);
-            py = a->y + jo_fixed_mult(b->y - a->y, t);
-            k = jo_fixed_div(*s->ctx->projection_distance, s->near_z);
-            x[n] = JO_3D_WINDOW_CX(s->w) + jo_fixed_mult_to_int(px, k);
-            y[n++] = JO_3D_WINDOW_CY(s->w) + jo_fixed_mult_to_int(py, k);
-        }
-    }
-    for (JO_ZERO(i); i < 4; ++i)
-        quad[i] = &screen[i];
-    return (jo_3d_quad_covers(x, y, n, s->right, s->bottom, quad));
-}
-
-/** @brief Draw a tile that crosses the near plane as one quad, clipped by a plane parallel to the near plane only. A clipped
- *  polygon drawn in parts maps the whole tile on each part: the texture would turn near the camera. Each corner of the tile
- *  goes to the vertex of the clipped polygon nearest to it (in the tile), the lines of the tile that are cut are not drawn
- *  (the VDP1 can start a texture at any line). The clipping plane is moved away from the camera until the tile stays near
- *  the screen (JO_3D_NEAR_TILE_LIMIT), the VDP1 doesn't spend time far outside of the screen. When a point of the moved
- *  plane is on the screen, the part removed would be seen: the tile is clipped by the edges of the screen instead
- *  @param s Subdivided polygon
- *  @param view View space positions of the 4 corners
- *  @param colors Gouraud colors of the 4 corners, JO_NULL: none
- *  @param texture Sprite of the tiles of the level (one under the other)
- *  @param tile Index of the tile in the sprite
- *  @param th Height of a tile
- *  @return 1: drawn, 0: the command table is full, -1: too big on the screen (the tile must be clipped by the edges of the screen)
- */
-static int                                  jo_3d_emit_near_tile(const jo_3d_subdivision * const s, const jo_fixed view[4][3],
-                                                                 const unsigned short * const colors, const jo_texture_definition * const texture,
-                                                                 const int tile, const int th)
-{
-    static const jo_fixed                   corner_u[4] = {0, JO_FIXED_1, JO_FIXED_1, 0};
-    static const jo_fixed                   corner_v[4] = {0, 0, JO_FIXED_1, JO_FIXED_1};
-    jo_3d_clip_vertex                       in[4];
-    jo_3d_clip_vertex                       out[5];
-    jo_3d_vertex                            screen[5];
-    jo_fixed                                cropped_v[5];
-    jo_fixed                                k;
-    jo_fixed                                t;
-    jo_fixed                                vmin;
-    jo_fixed                                vmax;
-    const jo_3d_clip_vertex                 *a;
-    const jo_3d_clip_vertex                 *b;
-    unsigned short                          part[4];
-    int                                     idx[4];
-    int                                     n;
-    int                                     i;
-    int                                     j;
+    const volatile unsigned short           *line;
+    unsigned int                            word;
+    unsigned int                            texel;
+    unsigned int                            read;
+    int                                     filled;
+    int                                     repeat;
+    int                                     index;
+    int                                     last;
+    int                                     col;
     int                                     x;
     int                                     y;
-    int                                     d;
-    int                                     best;
-    int                                     first;
-    int                                     last;
-    int                                     pass;
-    jo_fixed                                clip_z;
-    jo_fixed                                needed_z;
-    long long                               needed;
-    bool                                    flip;
-    bool                                    result;
-    int                                     near_x[12];
-    int                                     near_y[12];
-    int                                     near_n;
+    int                                     r;
 
-    for (JO_ZERO(i); i < 4; ++i)
+    repeat = w >= 8 ? 1 : (w == 4 ? 2 : (w == 2 ? 4 : 8));
+    // (whole words: each read of the VRAM waits for the VDP1)
+    if (repeat == 1 && JO_MOD_POW2(u0 * bits, 16) == 0)
     {
-        in[i].x = view[i][0];
-        in[i].y = view[i][1];
-        in[i].z = view[i][2];
-        in[i].u = corner_u[i];
-        in[i].v = corner_v[i];
-    }
-    // The whole tile, its corners behind the plane placed along its edges (when the quad covers what is seen of the tile)
-    if (jo_3d_extrapolate_near_tile(s, in, screen) && jo_3d_near_tile_covers(s, in, screen))
-    {
-        // (out of the screen: the corners placed along the edges of a part of the road under the camera were all under
-        // the bottom of the screen, the VDP1 spent its time on the pixels out of the screen)
-        if (jo_3d_all_outside(screen, 4, s->right, s->bottom))
-            return (1);
-        // (big and partly out of the screen: the ends of its lines pulled in (see jo_3d_pull_in_part()), cut where it
-        // leaves the screen, see JO_3D_CROP_EXTENT)
+        col = JO_DIV_BY_16(u0 * bits);
+        r = JO_DIV_BY_16(w * bits);
+        for (JO_ZERO(y); y < h; ++y, src += line_bytes)
         {
-            jo_3d_vertex                    *corners[4];
-
-            for (JO_ZERO(i); i < 4; ++i)
-                corners[i] = &screen[i];
-            if (jo_3d_part_is_big(corners) && !jo_3d_all_inside(screen, 4, s->right, s->bottom))
-            {
-                jo_3d_pull_in_part(corners, s->right, s->bottom);
-                if (jo_3d_crop_part(s, corners, colors, texture, tile * th, th, 0, &result))
-                    return (result ? 1 : 0);
-            }
+            line = (const volatile unsigned short *)src + col;
+            for (JO_ZERO(x); x < r; ++x)
+                *dst++ = line[x];
         }
-        s->ctx->texture_words = ((unsigned int)(texture->adr + JO_DIV_BY_8(tile * th * jo_3d_tile_line_bytes(texture))) << 16) |
-                                ((unsigned int)JO_DIV_BY_8(texture->width) << 8) | (unsigned int)th;
-        result = jo_3d_emit_polygon_call(s->ctx, &screen[0], &screen[1], &screen[2], &screen[3], colors, s->p, s->a, s->commands, s->keys,
-                                    s->reserved, s->used, s->light);
-        s->ctx->texture_words = 0;
-        return (result ? 1 : 0);
+        return;
     }
-    clip_z = s->near_z;
-    JO_ZERO(near_n);
-    for (JO_ZERO(pass); ; ++pass)
+    // (each word of the line read once for its texels)
+    JO_ZERO(read);
+    for (JO_ZERO(y); y < h; ++y, src += line_bytes)
     {
-        // The clipping plane
-        JO_ZERO(n);
-        for (JO_ZERO(i); i < 4; ++i)
+        line = (const volatile unsigned short *)src;
+        JO_ZERO(word);
+        JO_ZERO(filled);
+        last = -1;
+        for (JO_ZERO(x); x < w; ++x)
         {
-            a = &in[i];
-            b = &in[(i + 1) & 3];
-            if (a->z >= clip_z)
-                out[n++] = *a;
-            if ((a->z >= clip_z) != (b->z >= clip_z))
+            col = u0 + x;
+            index = bits == 16 ? col : (bits == 8 ? JO_DIV_BY_2(col) : JO_DIV_BY_4(col));
+            if (index != last)
             {
-                t = jo_fixed_div(clip_z - a->z, b->z - a->z);
-                out[n].x = a->x + jo_fixed_mult(b->x - a->x, t);
-                out[n].y = a->y + jo_fixed_mult(b->y - a->y, t);
-                out[n].z = clip_z;
-                out[n].u = a->u + jo_fixed_mult(b->u - a->u, t);
-                out[n].v = a->v + jo_fixed_mult(b->v - a->v, t);
-                ++n;
+                read = line[index];
+                last = index;
             }
-        }
-        if (n < 3)
-            return (1);
-        // The depth where the points of the plane stay near the screen
-        JO_ZERO(needed_z);
-        // (the division of the next point is computed by the divider of the CPU while a point is projected: its result
-        // is read before a return, the divider is free after this loop)
-        jo_fixed_div_start(*s->ctx->projection_distance, out[0].z);
-        for (JO_ZERO(i); i < n; ++i)
-        {
-            k = jo_fixed_div_result();
-            if (i + 1 < n)
-                jo_fixed_div_start(*s->ctx->projection_distance, out[i + 1].z);
-            x = jo_fixed_mult_to_int(out[i].x, k);
-            y = jo_fixed_mult_to_int(out[i].y, k);
-            // (the plane moved away: a point of the plane on the screen means that the part of the tile removed is seen,
-            // the edges of the screen clip it instead)
-            if (pass > 0 && out[i].z == clip_z && JO_ABS(x) <= __jo_screen.width_2 + JO_3D_NEAR_TILE_MARGIN &&
-                JO_ABS(y) <= __jo_screen.height_2 + JO_3D_NEAR_TILE_MARGIN)
+            if (bits == 16)
             {
-                if (i + 1 < n)
-                    (void)jo_fixed_div_result();
-                return (-1);
+                texel = read;
+                for (JO_ZERO(r); r < repeat; ++r)
+                    *dst++ = (unsigned short)texel;
+                continue;
             }
-            if (JO_ABS(x) > JO_3D_NEAR_TILE_LIMIT || JO_ABS(y) > JO_3D_NEAR_TILE_LIMIT)
+            if (bits == 8)
             {
-                // A vertex of the tile (not of the plane): far outside of the screen, the edges of the screen clip it
-                if (out[i].z != clip_z || pass >= 3)
+                texel = (col & 1) ? (read & 0xFF) : (read >> 8);
+                for (JO_ZERO(r); r < repeat; ++r)
                 {
-                    if (i + 1 < n)
-                        (void)jo_fixed_div_result();
-                    return (-1);
+                    word = (word << 8) | texel;
+                    if (++filled == 2)
+                    {
+                        *dst++ = (unsigned short)word;
+                        JO_ZERO(word);
+                        JO_ZERO(filled);
+                    }
                 }
-                // (64 bits: the product overflowed above 205 world units to the side with the default view, the tile was
-                // drawn with a vertex far outside of the screen)
-                needed = ((long long)JO_MAX(JO_ABS(out[i].x), JO_ABS(out[i].y)) * *s->ctx->projection_distance) >> 16;
-                if (needed > 0x7FFF0000)
-                    needed = 0x7FFF0000;
-                // (the division unit, not ___sdivsi3 of libgcc: the same quotient, both positive)
-                needed_z = JO_MAX(needed_z, jo_int_div((jo_fixed)needed, JO_3D_NEAR_TILE_LIMIT) + JO_FIXED_1);
+                continue;
             }
-            jo_3d_set_vertex(&screen[i], JO_3D_WINDOW_CX(s->w) + x, JO_3D_WINDOW_CY(s->w) + y, out[i].z, 0);
-            // (the tile clipped by the near plane itself: what must be covered when the plane is moved, see below)
-            if (pass == 0)
+            texel = read;
+            switch (col & 3)
             {
-                near_x[i] = JO_3D_WINDOW_CX(s->w) + x;
-                near_y[i] = JO_3D_WINDOW_CY(s->w) + y;
+                case 0:
+                    texel >>= 12;
+                    break;
+                case 1:
+                    texel >>= 8;
+                    break;
+                case 2:
+                    texel >>= 4;
+                    break;
+                default:
+                    break;
+            }
+            texel &= 0xF;
+            for (JO_ZERO(r); r < repeat; ++r)
+            {
+                word = (word << 4) | texel;
+                if (++filled == 4)
+                {
+                    *dst++ = (unsigned short)word;
+                    JO_ZERO(word);
+                    JO_ZERO(filled);
+                }
             }
         }
-        if (pass == 0)
-            near_n = n;
-        if (needed_z == 0)
-            break;
-        clip_z = needed_z;
     }
-    // (the plane moved away: the part of the tile removed (between the near plane and the plane) may be seen even when no
-    // point of the plane is on the screen: the floor 10 units under the camera, its edge across the bottom of the screen,
-    // a wedge of background; a wall next to the camera, the screen inside of the part removed, the background seen through
-    // the wall (tests/harness/glitch.py). Nothing drawn: the part clipped by the near plane must not be on the screen)
-    if (jo_3d_all_outside(screen, n, s->right, s->bottom))
-    {
-        if (pass > 0)
-        {
-            int                             cx[12];
-            int                             cy[12];
-            int                             *px;
-            int                             *py;
+}
 
-            if (jo_3d_clip_to_screen(near_x, near_y, near_n, s->right, s->bottom, cx, cy, &px, &py) >= 3)
-                return (-1);
-        }
+/** @brief The texture words of a cell (see jo_3d_cpu_context.texture_words): its lines of the tile (the VDP1 starts a texture
+ *  at any line whose address is a multiple of 8 bytes), its columns copied into a block when it is narrower than the tile
+ *  @param s Subdivided polygon
+ *  @param texture Sprite of the tiles of the level
+ *  @param row First line of the tile in the sprite
+ *  @param th Lines of the tile
+ *  @param bits Bits of a texel
+ *  @param c Cell
+ *  @param approximate The cell can't be cut: a piece bigger than a block gets the approximate words
+ *  @param words Output: the texture words
+ *  @return 1: done, 0: the piece is bigger than a block (the cell must be cut), -1: no block left or the piece too big
+ *  (approximate words: its lines, all the columns of the tile)
+ */
+static int                                  jo_3d_cell_texture_words(const jo_3d_subdivision * const s, const jo_texture_definition * const texture,
+                                                                     const int row, const int th, const int bits, const jo_3d_cell * const c,
+                                                                     const bool approximate, unsigned int * const words)
+{
+    unsigned int                            block;
+    int                                     line_bytes;
+    int                                     u0;
+    int                                     u1;
+    int                                     v0;
+    int                                     v1;
+    int                                     width;
+    int                                     bytes;
+
+    line_bytes = jo_3d_tile_line_bytes(texture);
+    u0 = s->flip_x ? texture->width - c->c1 : c->c0;
+    u1 = s->flip_x ? texture->width - c->c0 : c->c1;
+    v0 = s->flip_y ? th - c->r1 : c->r0;
+    v1 = s->flip_y ? th - c->r0 : c->r1;
+    if ((u0 == 0 && u1 == texture->width && JO_MOD_POW2((row + v0) * line_bytes, 8) == 0))
+    {
+        *words = ((unsigned int)(texture->adr + JO_DIV_BY_8((row + v0) * line_bytes)) << 16) |
+                 ((unsigned int)JO_DIV_BY_8(texture->width) << 8) | (unsigned int)(v1 - v0);
         return (1);
     }
-    // The lines of the tile that are seen (in the texture: the vertical flip)
-    flip = (s->a->direction & 0x20) != 0;
-    vmin = out[0].v;
-    vmax = out[0].v;
-    for (i = 1; i < n; ++i)
+    width = JO_MAX(u1 - u0, 8);
+    bytes = JO_MULT_BY_8(JO_DIV_BY_8(JO_DIV_BY_8(width * (v1 - v0) * bits) + 7));
+    if (bytes > JO_3D_CELL_PIECE_BYTES && !approximate)
+        return (0);
+    if (bytes > JO_3D_CELL_PIECE_BYTES || (block = jo_3d_cell_block(s->ctx, (unsigned int)bytes)) == 0)
     {
-        vmin = JO_MIN(vmin, out[i].v);
-        vmax = JO_MAX(vmax, out[i].v);
-    }
-    if (flip)
-    {
-        t = vmin;
-        vmin = JO_FIXED_1 - vmax;
-        vmax = JO_FIXED_1 - t;
-    }
-    first = JO_MAX(0, (int)(((long long)vmin * th) >> 16));
-    last = JO_MIN(th, (int)((((long long)vmax * th) + 0xFFFF) >> 16));
-    if (last <= first)
-    {
-        if (first >= th)
-            first = th - 1;
-        last = first + 1;
-    }
-    // (a line of 4 bytes, 16 colors 8 pixels wide: from an even line, the addresses of the VDP1 are multiples of 8 bytes; the
-    // tile starts at a multiple of 8 bytes, see jo_3d_set_texture_subdivision_4bits())
-    if (JO_MOD_POW2((tile * th + first) * jo_3d_tile_line_bytes(texture), 8) != 0)
-        --first;
-    // (the width is a multiple of 8 pixels: a line starts at a multiple of 4 bytes, 16 colors, or 16 bytes, RGB)
-    s->ctx->texture_words = ((unsigned int)(texture->adr + JO_DIV_BY_8((tile * th + first) * jo_3d_tile_line_bytes(texture))) << 16) |
-                            ((unsigned int)JO_DIV_BY_8(texture->width) << 8) | (unsigned int)(last - first);
-    for (JO_ZERO(i); i < n; ++i)
-    {
-        t = flip ? JO_FIXED_1 - out[i].v : out[i].v;
-        // (t * th < 2^31: the texture is smaller than 32768 lines. The divider of the CPU: (x << 16) / (d << 16) = x / d)
-        t = jo_fixed_div(t * th - JO_MULT_BY_65536(first), JO_MULT_BY_65536(last - first));
-        cropped_v[i] = flip ? JO_FIXED_1 - t : t;
-    }
-    // Each corner of the tile: the nearest vertex
-    for (JO_ZERO(j); j < 4; ++j)
-    {
-        idx[j] = 0;
-        best = 0x7FFFFFFF;
-        for (JO_ZERO(i); i < n; ++i)
-        {
-            d = JO_ABS(out[i].u - corner_u[j]) + JO_ABS(cropped_v[i] - corner_v[j]);
-            if (d < best)
-            {
-                best = d;
-                idx[j] = i;
-            }
-        }
-        if (colors != JO_NULL)
-            part[j] = jo_3d_gouraud_color(colors, out[idx[j]].u, out[idx[j]].v);
-    }
-    // (the 4 vertices chosen must go around the clipped polygon in its order, each once: a twisted quad (two corners on
-    // the same vertex, or the order crossed) covered what is around the tile with its texture. A part cut at a corner
-    // by the near plane has 5 vertices, the one left out is a point of the plane: the piece lost is not seen)
-    for (JO_ZERO(j), d = 0; j < 4; ++j)
-    {
-        // (n vertices at most apart: no modulo, it is 4 divisions of the library of the compiler)
-        i = idx[(j + 1) & 3] - idx[j];
-        if (i < 0)
-            i += n;
-        if (i == 0)
-            return (-1);
-        d += i;
-    }
-    if (d != n)
+        while (JO_MOD_POW2((row + v0) * line_bytes, 8) != 0)
+            --v0;
+        *words = ((unsigned int)(texture->adr + JO_DIV_BY_8((row + v0) * line_bytes)) << 16) |
+                 ((unsigned int)JO_DIV_BY_8(texture->width) << 8) | (unsigned int)(v1 - v0);
         return (-1);
-    // (the quad must cover what is seen of the tile clipped by the near plane: a part cut at a corner by the near plane has
-    // 5 vertices, the one left out was on the screen (the floor 10 units under the camera: a wedge of background between the
-    // floor and the bottom of the screen); the plane moved away removes a part that may be seen, see above.
-    // tests/harness/glitch.py)
-    if (n > 4 || pass > 0)
-    {
-        int                                 px[12];
-        int                                 py[12];
-        const jo_3d_vertex                  *quad[4];
-
-        if (pass > 0)
-            for (JO_ZERO(i); i < near_n; ++i)
-            {
-                px[i] = near_x[i];
-                py[i] = near_y[i];
-            }
-        else
-            for (JO_ZERO(i); i < n; ++i)
-            {
-                px[i] = JO_3D_VERTEX_X(&screen[i]);
-                py[i] = JO_3D_VERTEX_Y(&screen[i]);
-            }
-        for (JO_ZERO(j); j < 4; ++j)
-            quad[j] = &screen[idx[j]];
-        if (!jo_3d_quad_covers(px, py, pass > 0 ? near_n : n, s->right, s->bottom, quad))
-            return (-1);
     }
-    // (big and partly out of the screen: cut where it leaves the screen, see JO_3D_CROP_EXTENT)
-    {
-        jo_3d_vertex                        quad[4];
-        jo_3d_vertex                        *corners[4];
+    jo_3d_cell_copy((volatile unsigned short *)(JO_VDP1_VRAM + block),
+                    (const volatile unsigned char *)(JO_VDP1_VRAM + JO_MULT_BY_8(texture->adr) + (row + v0) * line_bytes), line_bytes, bits,
+                    u0, u1 - u0, v1 - v0);
+    *words = ((unsigned int)JO_DIV_BY_8(block) << 16) | ((unsigned int)JO_DIV_BY_8(width) << 8) | (unsigned int)(v1 - v0);
+    return (1);
+}
 
-        for (JO_ZERO(j); j < 4; ++j)
-        {
-            quad[j] = screen[idx[j]];
-            corners[j] = &quad[j];
-        }
-        if (jo_3d_part_is_big(corners) && !jo_3d_all_inside(quad, 4, s->right, s->bottom) &&
-            jo_3d_crop_part(s, corners, colors != JO_NULL ? part : JO_NULL, texture, tile * th + first, last - first, 0, &result))
-            return (result ? 1 : 0);
-    }
-    result = jo_3d_emit_polygon_call(s->ctx, &screen[idx[0]], &screen[idx[1]], &screen[idx[2]], &screen[idx[3]], colors != JO_NULL ? part : JO_NULL,
-                                s->p, s->a, s->commands, s->keys, s->reserved, s->used, s->light);
+/** @brief Draw a cell that can't be cut any more with the clipping (see jo_3d_emit_clipped_polygon()): a texel of the tile
+ *  (one color, the same on its pieces), or the last cells of a part (their texture approximate)
+ *  @return false if the command table is full
+ */
+static bool                                 jo_3d_emit_cell_clipped(const jo_3d_subdivision * const s, jo_3d_vertex * const v[4],
+                                                                    const jo_fixed corner[4][3], const unsigned int any,
+                                                                    const unsigned short * const colors, const unsigned int words)
+{
+    bool                                    result;
+
+    s->ctx->texture_words = words;
+    result = jo_3d_emit_clipped_polygon(s->ctx, v, corner, any, s->near_z, s->w, s->right, s->bottom, s->p, s->a, colors,
+                                        s->commands, s->keys, s->reserved, s->used, s->light, s->context);
     s->ctx->texture_words = 0;
-    return (result ? 1 : 0);
+    return (result);
+}
+
+/** @brief The common data of the cells of a part (see jo_3d_emit_cells()) */
+typedef struct
+{
+    const jo_3d_subdivision                 *s;
+    const jo_texture_definition             *texture;   // Sprite of the tiles of the level
+    int                                     row;        // First line of the tile in the sprite
+    int                                     th;         // Lines of the tile
+    int                                     bits;       // Bits of a texel
+    bool                                    grow;       // The edges of the part 1 pixel bigger (see jo_3d_grow_borders())
+    int                                     error;      // Distortion of the texture allowed (pixels, see jo_3d_cell_slides())
+    int                                     drawn;      // Cells drawn
+}                                           jo_3d_cells;
+
+/** @brief Check if the texture of a cell on the screen slides with the perspective more than allowed (the VDP1 maps it without
+ *  perspective: about its size x (zmax - zmin) / (zmax + zmin) / 4 pixels, see jo_3d_subdivision_level_unbudgeted())
+ *  @param cc The part
+ *  @param corners The 4 corners projected
+ *  @param cut_u Output: the depths change along its columns (A-B, D-C)
+ *  @param cut_v Output: the depths change along its lines (A-D, B-C)
+ *  @return true if it must be cut
+ */
+static bool                                 jo_3d_cell_slides(const jo_3d_cells * const cc, jo_3d_vertex * const corners[4], bool * const cut_u,
+                                                              bool * const cut_v)
+{
+    jo_fixed                                z[4];
+    jo_fixed                                zmin;
+    jo_fixed                                zmax;
+    jo_fixed                                du;
+    jo_fixed                                dv;
+    int                                     size;
+    int                                     k;
+
+    size = JO_MAX(JO_MAX(JO_3D_VERTEX_X(corners[0]), JO_3D_VERTEX_X(corners[1])), JO_MAX(JO_3D_VERTEX_X(corners[2]), JO_3D_VERTEX_X(corners[3]))) -
+           JO_MIN(JO_MIN(JO_3D_VERTEX_X(corners[0]), JO_3D_VERTEX_X(corners[1])), JO_MIN(JO_3D_VERTEX_X(corners[2]), JO_3D_VERTEX_X(corners[3])));
+    size = JO_MAX(size, JO_MAX(JO_MAX(JO_3D_VERTEX_Y(corners[0]), JO_3D_VERTEX_Y(corners[1])), JO_MAX(JO_3D_VERTEX_Y(corners[2]), JO_3D_VERTEX_Y(corners[3]))) -
+                        JO_MIN(JO_MIN(JO_3D_VERTEX_Y(corners[0]), JO_3D_VERTEX_Y(corners[1])), JO_MIN(JO_3D_VERTEX_Y(corners[2]), JO_3D_VERTEX_Y(corners[3]))));
+    if (size < JO_MULT_BY_4(cc->error))
+        return (false);
+    for (JO_ZERO(k); k < 4; ++k)
+        z[k] = JO_3D_VERTEX_Z(corners[k]);
+    zmin = JO_MIN(JO_MIN(z[0], z[1]), JO_MIN(z[2], z[3]));
+    zmax = JO_MAX(JO_MAX(z[0], z[1]), JO_MAX(z[2], z[3]));
+    if (!jo_3d_slides_more(size, zmin, zmax, cc->error))
+        return (false);
+    du = JO_MAX(JO_ABS(z[1] - z[0]), JO_ABS(z[2] - z[3]));
+    dv = JO_MAX(JO_ABS(z[3] - z[0]), JO_ABS(z[2] - z[1]));
+    *cut_u = JO_MULT_BY_2(du) >= dv;
+    *cut_v = JO_MULT_BY_2(dv) >= du;
+    return (true);
+}
+
+/** @brief Check if the texture slides more than allowed along an edge of a cell (see jo_3d_cell_slides())
+ *  @param cc The part
+ *  @param a First corner of the edge (projected)
+ *  @param b Second corner
+ */
+static bool                                 jo_3d_cell_edge_slides(const jo_3d_cells * const cc, const jo_3d_vertex * const a,
+                                                                   const jo_3d_vertex * const b)
+{
+    jo_fixed                                za;
+    jo_fixed                                zb;
+    int                                     size;
+
+    size = JO_MAX(JO_ABS(JO_3D_VERTEX_X(a) - JO_3D_VERTEX_X(b)), JO_ABS(JO_3D_VERTEX_Y(a) - JO_3D_VERTEX_Y(b)));
+    if (size < JO_MULT_BY_4(cc->error))
+        return (false);
+    za = JO_3D_VERTEX_Z(a);
+    zb = JO_3D_VERTEX_Z(b);
+    return (jo_3d_slides_more(size, JO_MIN(za, zb), JO_MAX(za, zb), cc->error));
+}
+
+/** @brief The view space positions lose these bits in the products of jo_3d_across_reach() (by a distance in pixels: 32 bits) */
+# define JO_3D_ACROSS_SHIFT                 (10)
+/** @brief Pixels kept between the points of jo_3d_emit_cell_across() and the guard band */
+# define JO_3D_ACROSS_MARGIN                (4)
+
+/** @brief One side of jo_3d_across_reach(): the plane through the eye whose points are at `pixels` from the center of the
+ *  screen along an axis (side: 1 or -1)
+ *  @return How far inside the point is (negative: outside)
+ */
+static  __jo_force_inline int               jo_3d_across_side(const jo_fixed along, const jo_fixed z, const int pd, const int pixels, const int side)
+{
+    return (pixels * (z >> JO_3D_ACROSS_SHIFT) - side * pd * (along >> JO_3D_ACROSS_SHIFT));
+}
+
+/** @brief How far a point can go from a corner of a cell toward another one that is behind the near plane or far outside
+ *  of the screen, before it leaves the place where a point can be drawn (see jo_3d_emit_cell_across())
+ *  @param from View space position of the corner
+ *  @param to View space position of the other corner
+ *  @param near_z The near plane of these points
+ *  @param pd Projection distance (pixels)
+ *  @param width Most pixels from the center of the screen along X
+ *  @param height Most pixels from the center of the screen along Y
+ *  @param plane Output: the plane it leaves by (0: the near plane, 1 and 2: the sides along X, 3 and 4: along Y)
+ *  @return The part of the way (JO_FIXED_1: the whole way), -1: the corner itself is out
+ */
+static jo_fixed                             jo_3d_across_reach(const jo_fixed from[3], const jo_fixed to[3], const jo_fixed near_z, const int pd,
+                                                               const int width, const int height, int * const plane)
+{
+    jo_fixed                                t;
+    jo_fixed                                side_t;
+    int                                     inside;
+    int                                     outside;
+    int                                     axis;
+    int                                     side;
+
+    if (from[2] <= near_z)
+        return (-1);
+    JO_ZERO(*plane);
+    t = to[2] < near_z ? jo_fixed_div(from[2] - near_z, from[2] - to[2]) : JO_FIXED_1;
+    for (JO_ZERO(axis); axis < 2; ++axis)
+        for (JO_ZERO(side); side < 2; ++side)
+        {
+            inside = jo_3d_across_side(from[axis], from[2], pd, axis == 0 ? width : height, side == 0 ? -1 : 1);
+            outside = jo_3d_across_side(to[axis], to[2], pd, axis == 0 ? width : height, side == 0 ? -1 : 1);
+            if (inside < 0)
+                return (-1);
+            if (outside < 0 && (side_t = jo_fixed_div(inside, inside - outside)) < t)
+            {
+                t = side_t;
+                *plane = 1 + JO_MULT_BY_2(axis) + side;
+            }
+        }
+    return (t);
+}
+
+/** @brief Draw a cell of one column (or one line) of texels crossed over its width by the near plane, or that goes far
+ *  outside of the screen that way: one quad from its 2 corners that can be drawn to where its 2 short edges leave the place
+ *  where a point can be drawn (by the same plane: the near plane, or a side far from the screen), with its column of texels along it (stretched across: one texel). Cut in lines, each of
+ *  its texels was crossed the same way and clipped on its own (about 6000 cycles each, 32 times for a wall along the view)
+ *  @param cc The part
+ *  @param view View space positions of its 4 corners
+ *  @param corners Its 4 corners projected
+ *  @param colors Gouraud colors of its 4 corners, JO_NULL: none
+ *  @param c Its columns and its lines
+ *  @param bad Its corners that can't be drawn: 2 of them, on the same long edge
+ *  @param columns true: one column (the edges A-B and D-C are crossed), false: one line (A-D and B-C)
+ *  @return 1: drawn, 0: the command table is full, -1: not drawn this way
+ */
+static int                                  jo_3d_emit_cell_across(jo_3d_cells * const cc, const jo_fixed view[4][3], jo_3d_vertex * const corners[4],
+                                                                   const unsigned short * const colors, const jo_3d_cell * const c,
+                                                                   const bool bad[4], const bool columns)
+{
+    static const unsigned char              role_u[4] = {0, 1, 1, 0};
+    static const unsigned char              role_v[4] = {0, 0, 1, 1};
+    const jo_3d_subdivision                 *s;
+    jo_fixed                                points[2][3];
+    jo_3d_vertex                            projected[2];
+    jo_3d_vertex                            grown[4];
+    jo_3d_vertex                            *quad[4];
+    unsigned short                          quad_colors[4];
+    jo_fixed                                t;
+    unsigned int                            words;
+    int                                     guard;
+    int                                     width;
+    int                                     height;
+    int                                     pd;
+    int                                     count;
+    int                                     other;
+    int                                     plane[2];
+    int                                     i;
+    int                                     k;
+
+    s = cc->s;
+    guard = jo_3d_texture_guard_band(s->ctx) - JO_3D_ACROSS_MARGIN;
+    width = JO_MIN(JO_3D_CELL_LIMIT, JO_MIN(JO_3D_WINDOW_CX(s->w), s->right - JO_3D_WINDOW_CX(s->w)) + guard);
+    height = JO_MIN(JO_3D_CELL_LIMIT, JO_MIN(JO_3D_WINDOW_CY(s->w), s->bottom - JO_3D_WINDOW_CY(s->w)) + guard);
+    pd = jo_fixed2int(*s->ctx->projection_distance);
+    JO_ZERO(count);
+    for (JO_ZERO(i); i < 4; ++i)
+    {
+        quad[i] = corners[i];
+        if (colors != JO_NULL)
+            quad_colors[i] = colors[i];
+        if (!bad[i])
+            continue;
+        // (the corner at the other end of its short edge)
+        other = columns ? (i ^ 1) : (3 - i);
+        t = jo_3d_across_reach(view[other], view[i], s->near_z, pd, width, height, &plane[count & 1]);
+        // (its 2 short edges leave by the same plane: nothing of the cell is seen beyond it)
+        if (t <= 0 || t >= JO_FIXED_1 || count >= 2 || (count == 1 && plane[1] != plane[0]))
+            return (-1);
+        for (JO_ZERO(k); k < 3; ++k)
+            points[count][k] = view[other][k] + jo_fixed_mult(view[i][k] - view[other][k], t);
+        // (on the near plane, as the clipping puts its points: the product can leave it just behind)
+        points[count][2] = JO_MAX(points[count][2], s->near_z);
+        if (colors != JO_NULL)
+            quad_colors[i] = jo_3d_gouraud_color(colors, role_u[other] ? JO_FIXED_1 - (role_u[i] ? 0 : t) : (role_u[i] ? t : 0),
+                                                 role_v[other] ? JO_FIXED_1 - (role_v[i] ? 0 : t) : (role_v[i] ? t : 0));
+        quad[i] = &projected[count++];
+    }
+    if (count != 2)
+        return (-1);
+    jo_3d_project_points(projected, (const jo_fixed (*)[3])points, 2, s->near_z - 1, s->w, s->right, s->bottom,
+                         jo_3d_texture_guard_band(s->ctx), *s->ctx->projection_distance);
+    if ((projected[0].zc | projected[1].zc) & (JO_3D_CODE_NEAR | JO_3D_CODE_VIEW | JO_3D_CODE_GUARD))
+        return (-1);
+    if (jo_3d_cell_texture_words(s, cc->texture, cc->row, cc->th, cc->bits, c, true, &words) <= 0)
+        return (-1);
+    ++cc->drawn;
+    if (cc->grow)
+    {
+        jo_3d_grow_cell(quad, grown);
+        for (JO_ZERO(i); i < 4; ++i)
+            quad[i] = &grown[i];
+    }
+    s->ctx->texture_words = words;
+    i = jo_3d_emit_polygon_call(s->ctx, quad[0], quad[1], quad[2], quad[3], colors != JO_NULL ? quad_colors : JO_NULL, s->p, s->a,
+                                s->commands, s->keys, s->reserved, s->used, s->light);
+    s->ctx->texture_words = 0;
+    return (i != 0 ? 1 : 0);
+}
+
+/** @brief Most cells drawn for a part (the next ones drawn with the clipping, see jo_3d_emit_cell_clipped()) */
+# define JO_3D_CELL_MAX                     (64)
+/** @brief Most cuts of a part (2 or 4 cells each, see jo_3d_emit_cell()) */
+# define JO_3D_CELL_DEPTH                   (8)
+
+/** @brief Draw a cell of a part (see jo_3d_emit_cells()): not drawn behind the near plane or outside of a side of the
+ *  screen; drawn as it is with its piece of the tile when its corners are on the screen or near it; else cut into 2 or 4
+ *  cells between its corners on the screen and the others (the points of the cuts: the middles of the edges and of the cell
+ *  in the view space)
+ *  @param cc The part
+ *  @param view View space positions of the 4 corners of the cell
+ *  @param corners The 4 corners projected (with their codes)
+ *  @param colors Gouraud colors of the 4 corners, JO_NULL: none
+ *  @param c Columns and lines of the cell
+ *  @param depth Cuts done
+ *  @return false if the command table is full
+ */
+static bool                                 jo_3d_emit_cell(jo_3d_cells * const cc, const jo_fixed view[4][3], jo_3d_vertex * const corners[4],
+                                                            const unsigned short * const colors, const jo_3d_cell * const c, const int depth)
+{
+    const jo_3d_subdivision                 *s;
+    jo_fixed                                points[5][3];
+    jo_fixed                                child_view[4][3];
+    jo_3d_vertex                            projected[5];
+    jo_3d_vertex                            *grid[9];
+    jo_3d_vertex                            *child_corners[4];
+    jo_3d_vertex                            grown[4];
+    jo_fixed                                (*grid_view[9])[3];
+    unsigned short                          grid_colors[9];
+    unsigned short                          child_colors[4];
+    jo_3d_cell                              child;
+    jo_fixed                                tu;
+    jo_fixed                                tv;
+    unsigned int                            all;
+    unsigned int                            any;
+    unsigned int                            words;
+    bool                                    bad[4];
+    bool                                    cut_u;
+    bool                                    cut_v;
+    bool                                    half_u;
+    bool                                    half_v;
+    int                                     slot[5];
+    int                                     count;
+    int                                     words_state;
+    int                                     limit;
+    int                                     mid_u;
+    int                                     mid_v;
+    int                                     i;
+    int                                     j;
+    int                                     k;
+
+    s = cc->s;
+    all = (unsigned int)(corners[0]->zc & corners[1]->zc & corners[2]->zc & corners[3]->zc) & JO_3D_CODE_MASK;
+    if (all & (JO_3D_CODE_SCREEN | JO_3D_CODE_NEAR))
+        return (true);
+    any = (unsigned int)(corners[0]->zc | corners[1]->zc | corners[2]->zc | corners[3]->zc) & JO_3D_CODE_MASK;
+    // The corners that are not on the screen or near it: behind the near plane, far outside (the VDP1 spends its time on
+    // the pixels out of the screen too)
+    limit = JO_3D_CELL_LIMIT;
+    for (JO_ZERO(i); i < 4; ++i)
+        bad[i] = (JO_3D_VERTEX_CODE(corners[i]) & (JO_3D_CODE_NEAR | JO_3D_CODE_GUARD | JO_3D_CODE_VIEW)) != 0 ||
+                 JO_ABS(JO_3D_VERTEX_X(corners[i]) - JO_3D_WINDOW_CX(s->w)) > limit ||
+                 JO_ABS(JO_3D_VERTEX_Y(corners[i]) - JO_3D_WINDOW_CY(s->w)) > limit;
+    cut_u = false;
+    cut_v = false;
+    words_state = 1;
+    if (bad[0] || bad[1] || bad[2] || bad[3])
+    {
+        // (cut between the corners on the screen and the others: along the columns where they differ from A to B or
+        // from D to C, along the lines from A to D or from B to C; all of them out: both ways)
+        cut_u = bad[0] != bad[1] || bad[3] != bad[2] || (bad[0] && bad[1] && bad[2] && bad[3]);
+        cut_v = bad[0] != bad[3] || bad[1] != bad[2] || (bad[0] && bad[1] && bad[2] && bad[3]);
+        // (one column crossed over its width (from A-B to D-C), or one line: one quad, see jo_3d_emit_cell_across())
+        if (c->c1 - c->c0 <= 1 && cut_u && !cut_v && !jo_3d_cell_edge_slides(cc, corners[bad[0] ? 1 : 0], corners[bad[0] ? 2 : 3]) &&
+            (k = jo_3d_emit_cell_across(cc, view, corners, colors, c, bad, true)) >= 0)
+            return (k != 0);
+        if (c->r1 - c->r0 <= 1 && cut_v && !cut_u && !jo_3d_cell_edge_slides(cc, corners[bad[0] ? 3 : 0], corners[bad[0] ? 2 : 1]) &&
+            (k = jo_3d_emit_cell_across(cc, view, corners, colors, c, bad, false)) >= 0)
+            return (k != 0);
+        if (c->c1 - c->c0 <= 1)
+        {
+            cut_v = cut_v || cut_u;
+            cut_u = false;
+        }
+        if (c->r1 - c->r0 <= 1)
+        {
+            cut_u = cut_u || (cut_v && c->c1 - c->c0 > 1);
+            cut_v = false;
+        }
+    }
+    else if (jo_3d_cell_slides(cc, corners, &cut_u, &cut_v))
+    {
+        // (its texture slides with the perspective: cut along the edges whose depths change most)
+        cut_u = cut_u && c->c1 - c->c0 > 1;
+        cut_v = cut_v && c->r1 - c->r0 > 1;
+    }
+    if (!bad[0] && !bad[1] && !bad[2] && !bad[3] && !cut_u && !cut_v)
+    {
+        words_state = jo_3d_cell_texture_words(s, cc->texture, cc->row, cc->th, cc->bits, c, false, &words);
+        // (its piece bigger than a block: cut, its lines first)
+        if (words_state == 0)
+        {
+            cut_v = c->r1 - c->r0 > 1;
+            cut_u = !cut_v;
+        }
+    }
+    if ((cut_u || cut_v) && depth < JO_3D_CELL_DEPTH && cc->drawn < JO_3D_CELL_MAX)
+    {
+        // The cuts: columns wider than 8 at a multiple of 8, else in halves (the width of a texture of the VDP1 is a
+        // multiple of 8 texels: a narrower piece has its texels repeated); lines in halves
+        k = c->c1 - c->c0;
+        mid_u = c->c0 + (k > 8 ? JO_MAX(8, JO_MULT_BY_8(JO_DIV_BY_8(JO_DIV_BY_2(k) + 4))) : JO_DIV_BY_2(k));
+        if (mid_u >= c->c1)
+            mid_u = c->c0 + 8;
+        mid_v = c->r0 + JO_DIV_BY_2(c->r1 - c->r0);
+        tu = JO_MULT_BY_2(mid_u - c->c0) == k ? JO_DIV_BY_2(JO_FIXED_1) : jo_fixed_div(jo_int2fixed(mid_u - c->c0), jo_int2fixed(k));
+        tv = JO_MULT_BY_2(mid_v - c->r0) == c->r1 - c->r0 ? JO_DIV_BY_2(JO_FIXED_1) :
+             jo_fixed_div(jo_int2fixed(mid_v - c->r0), jo_int2fixed(c->r1 - c->r0));
+        // The new points: the middle of A-B (0), of B-C (1), of D-C (2), of A-D (3), of the cell (4). Only those of the cut
+        // (2 of them for a cut one way: most cuts) are computed and projected
+        JO_ZERO(count);
+        JO_ZERO(slot[0]);
+        JO_ZERO(slot[1]);
+        JO_ZERO(slot[2]);
+        JO_ZERO(slot[3]);
+        JO_ZERO(slot[4]);
+        if (cut_u)
+        {
+            for (JO_ZERO(k); k < 3; ++k)
+            {
+                points[count][k] = jo_3d_between(view[0][k], view[1][k], tu);
+                points[count + 1][k] = jo_3d_between(view[3][k], view[2][k], tu);
+            }
+            slot[0] = count;
+            slot[2] = count + 1;
+            count += 2;
+        }
+        if (cut_v)
+        {
+            for (JO_ZERO(k); k < 3; ++k)
+            {
+                points[count][k] = jo_3d_between(view[0][k], view[3][k], tv);
+                points[count + 1][k] = jo_3d_between(view[1][k], view[2][k], tv);
+            }
+            slot[3] = count;
+            slot[1] = count + 1;
+            count += 2;
+        }
+        if (cut_u && cut_v)
+        {
+            for (JO_ZERO(k); k < 3; ++k)
+                points[count][k] = jo_3d_between(points[slot[3]][k], points[slot[1]][k], tu);
+            slot[4] = count++;
+        }
+        jo_3d_project_points(projected, (const jo_fixed (*)[3])points, count, s->near_z, s->w, s->right, s->bottom,
+                             jo_3d_texture_guard_band(s->ctx), *s->ctx->projection_distance);
+        // The 3 x 3 points (row x 3 + column) and their colors
+        grid[0] = corners[0];
+        grid[2] = corners[1];
+        grid[8] = corners[2];
+        grid[6] = corners[3];
+        grid[1] = &projected[slot[0]];
+        grid[5] = &projected[slot[1]];
+        grid[7] = &projected[slot[2]];
+        grid[3] = &projected[slot[3]];
+        grid[4] = &projected[slot[4]];
+        grid_view[0] = (jo_fixed (*)[3])view[0];
+        grid_view[2] = (jo_fixed (*)[3])view[1];
+        grid_view[8] = (jo_fixed (*)[3])view[2];
+        grid_view[6] = (jo_fixed (*)[3])view[3];
+        grid_view[1] = &points[slot[0]];
+        grid_view[5] = &points[slot[1]];
+        grid_view[7] = &points[slot[2]];
+        grid_view[3] = &points[slot[3]];
+        grid_view[4] = &points[slot[4]];
+        if (colors != JO_NULL)
+        {
+            grid_colors[0] = colors[0];
+            grid_colors[2] = colors[1];
+            grid_colors[8] = colors[2];
+            grid_colors[6] = colors[3];
+            // (a cut in the middle: the mean of 2 or 4 colors, the same color as jo_3d_gouraud_color() without its products)
+            half_u = tu == JO_DIV_BY_2(JO_FIXED_1);
+            half_v = tv == JO_DIV_BY_2(JO_FIXED_1);
+            if (cut_u)
+            {
+                grid_colors[1] = half_u ? jo_3d_edge_middle_color(colors, 0, 1) : jo_3d_gouraud_color(colors, tu, 0);
+                grid_colors[7] = half_u ? jo_3d_edge_middle_color(colors, 3, 2) : jo_3d_gouraud_color(colors, tu, JO_FIXED_1);
+            }
+            if (cut_v)
+            {
+                grid_colors[3] = half_v ? jo_3d_edge_middle_color(colors, 0, 3) : jo_3d_gouraud_color(colors, 0, tv);
+                grid_colors[5] = half_v ? jo_3d_edge_middle_color(colors, 1, 2) : jo_3d_gouraud_color(colors, JO_FIXED_1, tv);
+            }
+            if (cut_u && cut_v)
+                grid_colors[4] = half_u && half_v ? jo_3d_middle_color(colors) : jo_3d_gouraud_color(colors, tu, tv);
+        }
+        // The cells: rows j, columns i of the cut (the corners of a cell: its 3 x 3 points)
+        for (JO_ZERO(j); j < (cut_v ? 2 : 1); ++j)
+            for (JO_ZERO(i); i < (cut_u ? 2 : 1); ++i)
+            {
+                // (the indexes of its corners A B C D in the 3 x 3 points: one column/row step of 1 or 2)
+                int                         a;
+                int                         du;
+                int                         dv;
+
+                du = cut_u ? 1 : 2;
+                dv = cut_v ? 3 : 6;
+                a = j * 3 + i;
+                child_corners[0] = grid[a];
+                child_corners[1] = grid[a + du];
+                child_corners[2] = grid[a + du + dv];
+                child_corners[3] = grid[a + dv];
+                for (JO_ZERO(k); k < 3; ++k)
+                {
+                    child_view[0][k] = (*grid_view[a])[k];
+                    child_view[1][k] = (*grid_view[a + du])[k];
+                    child_view[2][k] = (*grid_view[a + du + dv])[k];
+                    child_view[3][k] = (*grid_view[a + dv])[k];
+                }
+                if (colors != JO_NULL)
+                {
+                    child_colors[0] = grid_colors[a];
+                    child_colors[1] = grid_colors[a + du];
+                    child_colors[2] = grid_colors[a + du + dv];
+                    child_colors[3] = grid_colors[a + dv];
+                }
+                child.c0 = (short)(i == 0 ? c->c0 : mid_u);
+                child.c1 = (short)(i == 0 && cut_u ? mid_u : c->c1);
+                child.r0 = (short)(j == 0 ? c->r0 : mid_v);
+                child.r1 = (short)(j == 0 && cut_v ? mid_v : c->r1);
+                if (!jo_3d_emit_cell(cc, (const jo_fixed (*)[3])child_view, child_corners, colors != JO_NULL ? child_colors : JO_NULL,
+                                     &child, depth + 1))
+                    return (false);
+            }
+        return (true);
+    }
+    // (a cell on the screen whose words are known, else its words now: the cuts are done)
+    if (bad[0] || bad[1] || bad[2] || bad[3] || words_state == 0 || cut_u || cut_v)
+        words_state = jo_3d_cell_texture_words(s, cc->texture, cc->row, cc->th, cc->bits, c, true, &words);
+    ++cc->drawn;
+    // A cell that can't be cut (a texel: one color), the last cells of a part, no block left: clipped
+    if (bad[0] || bad[1] || bad[2] || bad[3] || words_state < 0)
+    {
+        // (clipped by the near plane only, and by the sides of the screen beyond the far corners: a corner near the screen
+        // stays where it is, the VDP1 cuts the pixels out of the screen; clipped at the edge of the screen, it was rounded
+        // inside and the pixel of the edge was not drawn)
+        for (JO_ZERO(i); i < 4; ++i)
+        {
+            grown[i] = *corners[i];
+            if (!bad[i])
+                grown[i].zc &= ~(jo_fixed)JO_3D_CODE_SCREEN;
+            child_corners[i] = &grown[i];
+        }
+        return (jo_3d_emit_cell_clipped(s, child_corners, view, any, colors, words));
+    }
+    // (1 pixel more on its edges: the cells next to it are cut in other places (T-junctions) or clipped, the VDP1 draws their
+    // edges another way; not a half transparent polygon, the overlap would be seen)
+    for (JO_ZERO(i); i < 4; ++i)
+        child_corners[i] = corners[i];
+    if (cc->grow)
+    {
+        jo_3d_grow_cell(child_corners, grown);
+        for (JO_ZERO(i); i < 4; ++i)
+            child_corners[i] = &grown[i];
+    }
+    s->ctx->texture_words = words;
+    i = jo_3d_emit_polygon_call(s->ctx, child_corners[0], child_corners[1], child_corners[2], child_corners[3], colors, s->p,
+                                s->a, s->commands, s->keys, s->reserved, s->used, s->light);
+    s->ctx->texture_words = 0;
+    return (i != 0);
+}
+
+/** @brief Draw a part of a subdivided polygon that crosses the near plane or goes far outside of the screen in cells, each
+ *  one with exactly its piece of the tile (see jo_3d_emit_cell()). A part clipped and drawn with the whole tile on each of
+ *  its pieces had its texture turned and fanned out near the camera
+ *  @param s Subdivided polygon
+ *  @param view View space positions of the 4 corners of the part (A: top left, B: top right, C: bottom right, D: bottom left)
+ *  @param corners The 4 corners projected
+ *  @param colors Gouraud colors of the 4 corners, JO_NULL: none
+ *  @param texture Sprite of the tiles of the level (one under the other)
+ *  @param row First line of the tile in the sprite
+ *  @param th Lines of the tile
+ *  @param grow The edges of the part 1 pixel bigger (not a half transparent polygon)
+ *  @return 1: drawn, 0: the command table is full, -1: not drawn in cells (a width that is not a multiple of 8)
+ */
+static int                                  jo_3d_emit_cells(const jo_3d_subdivision * const s, const jo_fixed view[4][3],
+                                                             jo_3d_vertex * const corners[4], const unsigned short * const colors,
+                                                             const jo_texture_definition * const texture, const int row, const int th,
+                                                             const bool grow)
+{
+    jo_3d_cells                             cc;
+    jo_3d_cell                              c;
+    int                                     line_bytes;
+
+    if (JO_MOD_POW2(texture->width, 8) != 0 || th <= 0)
+        return (-1);
+    line_bytes = jo_3d_tile_line_bytes(texture);
+    cc.s = s;
+    cc.texture = texture;
+    cc.row = row;
+    cc.th = th;
+    cc.bits = line_bytes == JO_MULT_BY_2(texture->width) ? 16 : (line_bytes == texture->width ? 8 : 4);
+    cc.grow = grow;
+    cc.error = s->tiles->error != 0 ? s->tiles->error : JO_3D_SUBDIVISION_ERROR;
+    JO_ZERO(cc.drawn);
+    c.c0 = 0;
+    c.c1 = (short)texture->width;
+    c.r0 = 0;
+    c.r1 = (short)th;
+    return (jo_3d_emit_cell(&cc, view, corners, colors, &c, 0) ? 1 : 0);
 }
 
 /** @brief Draw a part of a subdivided polygon with its tile of the texture. A part that crosses the near plane is drawn in
@@ -5871,24 +7242,98 @@ static __attribute__((noinline)) bool       jo_3d_emit_part(const jo_3d_subdivis
     return (true);
 }
 
+/** @brief Check if a big part partly out of the screen would have the ends of its lines pulled in with its texture (see
+ *  jo_3d_pull_in_part()): cut into the smaller parts of the next level instead (the part out of the screen is not drawn,
+ *  the others are pulled in less), not when the frame is nearly full (see JO_3D_NEAR_SUBDIVISION_BUDGET)
+ */
+static bool                                 jo_3d_pulled_part(const jo_3d_subdivision * const s, jo_3d_vertex * const corners[4],
+                                                              const unsigned int any)
+{
+    // (the budget last: 3 reads without the cache)
+    return ((any & JO_3D_CODE_SCREEN) && jo_3d_part_is_big(corners) && jo_3d_part_is_pulled_in(corners, s->right, s->bottom) &&
+            jo_3d_frame_command_total(s->ctx, *s->used) <= JO_3D_NEAR_SUBDIVISION_BUDGET);
+}
+
+/** @brief A part of a subdivided polygon not tested yet (see jo_3d_fine_part(), jo_3d_emit_tile_part()) */
+# define JO_3D_PART_UNTESTED                (-1)
+/** @brief A part drawn as one (see jo_3d_fine_part()) */
+# define JO_3D_PART_WHOLE                   (0)
+/** @brief A big part whose lines would be pulled in with its texture (see jo_3d_pull_in_part()): cut again with the finer
+ *  tiles, else drawn as it is (see jo_3d_fine_part()) */
+# define JO_3D_PART_PULLED                  (1)
+/** @brief A part distorted by the perspective: cut again with the finer tiles, else drawn in cells (see jo_3d_fine_part()) */
+# define JO_3D_PART_SLIDES                  (2)
+
+/** @brief How a part of a subdivided polygon is drawn: cut again (the finer tiles, see jo_3d_emit_tile()), in cells or as it
+ *  is (without them, see jo_3d_emit_tile_part()) when it is big and its lines would be pulled in with its texture
+ *  (JO_3D_PART_PULLED, see jo_3d_pull_in_part()) or distorted by the perspective as a polygon cut in parts
+ *  (JO_3D_PART_SLIDES, see jo_3d_subdivision_level_unbudgeted()); as one part when the frame is nearly full (see
+ *  JO_3D_NEAR_SUBDIVISION_BUDGET for a part pulled in, JO_3D_SUBDIVISION_BUDGET else)
+ *  @param cells Without the finer tiles: its corners all near the screen (a cell with a corner far outside is drawn with an
+ *  approximate texture, see jo_3d_emit_cell()), the perspective tested for a part pulled in too
+ *  @return JO_3D_PART_WHOLE, JO_3D_PART_PULLED or JO_3D_PART_SLIDES
+ */
+static int                                  jo_3d_fine_part(const jo_3d_subdivision * const s, jo_3d_vertex * const corners[4],
+                                                            const unsigned int any, const bool cells)
+{
+    int                                     xmin;
+    int                                     xmax;
+    int                                     ymin;
+    int                                     ymax;
+    int                                     size;
+    int                                     limit;
+    int                                     k;
+    bool                                    pulled;
+
+    xmin = JO_3D_VERTEX_X(corners[0]);
+    xmax = xmin;
+    ymin = JO_3D_VERTEX_Y(corners[0]);
+    ymax = ymin;
+    for (k = 1; k < 4; ++k)
+    {
+        xmin = JO_MIN(xmin, JO_3D_VERTEX_X(corners[k]));
+        xmax = JO_MAX(xmax, JO_3D_VERTEX_X(corners[k]));
+        ymin = JO_MIN(ymin, JO_3D_VERTEX_Y(corners[k]));
+        ymax = JO_MAX(ymax, JO_3D_VERTEX_Y(corners[k]));
+    }
+    if (cells && (xmin < JO_3D_WINDOW_CX(s->w) - JO_3D_CELL_LIMIT || xmax > JO_3D_WINDOW_CX(s->w) + JO_3D_CELL_LIMIT ||
+                  ymin < JO_3D_WINDOW_CY(s->w) - JO_3D_CELL_LIMIT || ymax > JO_3D_WINDOW_CY(s->w) + JO_3D_CELL_LIMIT))
+        return (JO_3D_PART_WHOLE);
+    size = JO_MAX(xmax - xmin, ymax - ymin);
+    pulled = (any & JO_3D_CODE_SCREEN) && size >= JO_3D_CROP_EXTENT && jo_3d_part_is_pulled_in(corners, s->right, s->bottom);
+    if (pulled && !cells)
+        return (jo_3d_frame_command_total(s->ctx, *s->used) <= JO_3D_NEAR_SUBDIVISION_BUDGET ? JO_3D_PART_PULLED : JO_3D_PART_WHOLE);
+    limit = s->tiles->error != 0 ? s->tiles->error : JO_3D_SUBDIVISION_ERROR;
+    // (the distortion along its edges, half of it (in the middle of the part, see jo_3d_slide_error()): a wide part far away
+    // on the edge of a polygon whose points follow the polygon next to it (see jo_3d_edge_params()) has none across)
+    if (size >= JO_MULT_BY_4(limit) && jo_3d_quad_level(corners, JO_MULT_BY_2(limit), 2) != 0 &&
+        !jo_3d_subdivision_spent(s->ctx, *s->used, corners))
+        return (JO_3D_PART_SLIDES);
+    return (pulled && jo_3d_frame_command_total(s->ctx, *s->used) <= JO_3D_NEAR_SUBDIVISION_BUDGET ? JO_3D_PART_PULLED : JO_3D_PART_WHOLE);
+}
+
+
 /** @brief The last level of jo_3d_emit_tile(): one part, with its tile of the texture (inlined in jo_3d_emit_subdivided_polygon()
  *  for the parts that don't cross the near plane: no call of the recursive jo_3d_emit_tile(), its big stack frame; the
  *  command itself by jo_3d_emit_polygon_call())
  *  @param any The outcodes of the corners (or)
+ *  @param part How it is drawn at the last level (see jo_3d_fine_part()), JO_3D_PART_UNTESTED: tested here
  */
 static  __jo_force_inline bool              jo_3d_emit_tile_part(const jo_3d_subdivision * const s, const jo_fixed view[4][3],
                                                                  jo_3d_vertex * const corners[4], const unsigned short * const colors,
                                                                  const int level, const int ti, const int tj, const unsigned int parent_edges,
-                                                                 const unsigned int any)
+                                                                 const unsigned int any, int part)
 {
     const jo_texture_definition             *texture;
     jo_3d_vertex                            grown[4];
     jo_3d_vertex                            pulled[4];
-    jo_3d_vertex                            *pc[4];
+    jo_3d_vertex                            *local[4];
+    jo_3d_vertex * const                    *pc = corners;
     unsigned int                            borders;
     bool                                    result;
     int                                     n;
     int                                     th;
+    int                                     tile;
     int                                     tx;
     int                                     ty;
     int                                     k;
@@ -5898,39 +7343,45 @@ static  __jo_force_inline bool              jo_3d_emit_tile_part(const jo_3d_sub
     n = jo_3d_tiles_per_side(level);
     tx = s->flip_x ? n - 1 - ti : ti;
     ty = s->flip_y ? n - 1 - tj : tj;
-    // The last level crosses the near plane or goes far outside of the screen: one quad (see jo_3d_emit_near_tile())
-    if ((any & (JO_3D_CODE_NEAR | JO_3D_CODE_GUARD)) && !s->triangle)
+    // The last level crosses the near plane or goes far outside of the screen, or the perspective slides its texture: in
+    // cells, each one with its piece of the tile (see jo_3d_emit_cells()). (a texture with its tiles asked for has no finer
+    // tiles)
+    if (part == JO_3D_PART_UNTESTED)
+        part = !(any & (JO_3D_CODE_NEAR | JO_3D_CODE_GUARD)) && level + 1 >= JO_3D_TILE_LEVEL_COUNT(s->tiles) && !s->triangle ?
+               jo_3d_fine_part(s, corners, any, true) : JO_3D_PART_WHOLE;
+    if (((any & (JO_3D_CODE_NEAR | JO_3D_CODE_GUARD)) || part == JO_3D_PART_SLIDES) && !s->triangle)
     {
         // (the tiles of the level are one under the other in a sprite)
         texture = jo_3d_tile_level(s->tiles, level, &th, &k);
-        k = jo_3d_emit_near_tile(s, view, colors, texture, k + ty * n + tx, th);
+        tile = k + ty * n + tx;
+        k = jo_3d_emit_cells(s, view, corners, colors, texture, tile * th, th, !jo_3d_reads_frame_buffer(s->a->draw_mode));
         if (k >= 0)
             return (k != 0);
     }
     s->ctx->texture_words = s->tile_words[level] + (unsigned int)(ty * n + tx) * s->tile_step[level];
     if (!(any & (JO_3D_CODE_NEAR | JO_3D_CODE_GUARD)))
     {
-        // (1 pixel more on each side: the edges of the parts are rounded on the screen, the polygon next to the cut
-        // polygon (a straight edge) left lines of 1 pixel between them, the background was seen)
-        // (not the half transparent polygons: the overlap would be seen)
-        // (on the edges of the polygon and the edges of a smaller part on the edges of its parent (T-junctions with the parts
-        // next to it) only, see jo_3d_grow_borders(); not the half transparent polygons: the overlap would be seen)
-        borders = (tj == 0 ? 1u : 0u) | (ti == n - 1 ? 2u : 0u) | (tj == n - 1 ? 4u : 0u) | (ti == 0 ? 8u : 0u) | parent_edges;
+        // (1 pixel more on the edges of a smaller part on the edges of its parent only (T-junctions with the parts next to it:
+        // the background was seen between them), see jo_3d_grow_borders(); not the half transparent polygons: the overlap
+        // would be seen. Not the edges of the polygon: their points are where the polygon next to it puts its own (see
+        // jo_3d_edge_params()); 1 pixel bigger, a wall cut for its light was 1 pixel higher over the ceiling, and lower where
+        // the parts of the ceiling were drawn after it: its edge moved in steps while its lamp pulsed)
+        borders = parent_edges;
         if (jo_3d_reads_frame_buffer(s->a->draw_mode))
             JO_ZERO(borders);
         // A big part partly out of the screen: cut along the lines of its tile where it leaves the screen (see
-        // JO_3D_CROP_EXTENT)
-        for (k = 0; k < 4; ++k)
-            pc[k] = corners[k];
-        if ((any & JO_3D_CODE_SCREEN) && !s->triangle && jo_3d_part_is_big(corners))
+        // JO_3D_CROP_EXTENT). Not the last level with its lines pulled in (JO_3D_PART_PULLED): drawn as it is, its texture
+        // squeezed else, its corners near the screen (the pixels out of it walked by the VDP1)
+        if (part != JO_3D_PART_PULLED && (any & JO_3D_CODE_SCREEN) && !s->triangle && jo_3d_part_is_big(corners))
         {
             // (the ends of its lines far out of the screen pulled in: its own copies of the corners, the parts next to
             // it keep theirs, see jo_3d_pull_in_part())
             for (k = 0; k < 4; ++k)
             {
                 pulled[k] = *corners[k];
-                pc[k] = &pulled[k];
+                local[k] = &pulled[k];
             }
+            pc = local;
             jo_3d_pull_in_part(pc, s->right, s->bottom);
             texture = jo_3d_tile_level(s->tiles, level, &th, &k);
             if (jo_3d_crop_part(s, pc, colors, texture, (k + ty * n + tx) * th, th, borders, &result))
@@ -5955,45 +7406,6 @@ static  __jo_force_inline bool              jo_3d_emit_tile_part(const jo_3d_sub
     return (result);
 }
 
-/** @brief Check if a part of the last level of the usual tiles is cut into the finer tiles (see jo_3d_emit_tile()): big and its
- *  lines pulled in with its texture (see jo_3d_pull_in_part(): the texture squeezed by up to a tile, 8 texels of a 4 x 4
- *  tile, a wall 25 units in front of the camera, tests/harness/glitch.py), or distorted by the perspective as a polygon cut
- *  in parts (see jo_3d_subdivision_level_unbudgeted(): a part of 8 x 8 texels of a magnified texture is still big); not
- *  when the frame is nearly full (see JO_3D_NEAR_SUBDIVISION_BUDGET for a part pulled in, JO_3D_SUBDIVISION_BUDGET else)
- */
-static bool                                 jo_3d_fine_part(const jo_3d_subdivision * const s, jo_3d_vertex * const corners[4],
-                                                            const unsigned int any)
-{
-    int                                     x[4];
-    int                                     y[4];
-    int                                     size;
-    int                                     limit;
-    jo_fixed                                zmin;
-    jo_fixed                                zmax;
-    int                                     k;
-
-    // (the budget last: 3 reads without the cache)
-    if ((any & JO_3D_CODE_SCREEN) && jo_3d_part_is_big(corners) && jo_3d_part_is_pulled_in(corners, s->right, s->bottom))
-        return (jo_3d_frame_command_total(s->ctx, *s->used) <= JO_3D_NEAR_SUBDIVISION_BUDGET);
-    for (JO_ZERO(k); k < 4; ++k)
-    {
-        x[k] = JO_3D_VERTEX_X(corners[k]);
-        y[k] = JO_3D_VERTEX_Y(corners[k]);
-    }
-    size = JO_MAX(JO_MAX(JO_MAX(x[0], x[1]), JO_MAX(x[2], x[3])) - JO_MIN(JO_MIN(x[0], x[1]), JO_MIN(x[2], x[3])),
-                  JO_MAX(JO_MAX(y[0], y[1]), JO_MAX(y[2], y[3])) - JO_MIN(JO_MIN(y[0], y[1]), JO_MIN(y[2], y[3])));
-    limit = s->tiles->error != 0 ? s->tiles->error : JO_3D_SUBDIVISION_ERROR;
-    if (size < JO_MULT_BY_4(limit))
-        return (false);
-    zmin = JO_MIN(JO_MIN(JO_3D_VERTEX_Z(corners[0]), JO_3D_VERTEX_Z(corners[1])), JO_MIN(JO_3D_VERTEX_Z(corners[2]), JO_3D_VERTEX_Z(corners[3])));
-    zmax = JO_MAX(JO_MAX(JO_3D_VERTEX_Z(corners[0]), JO_3D_VERTEX_Z(corners[1])), JO_MAX(JO_3D_VERTEX_Z(corners[2]), JO_3D_VERTEX_Z(corners[3])));
-    // (the ratio is less than 1: no overflow)
-    if (JO_DIV_BY_4(jo_fixed2int(jo_fixed_mult(jo_int2fixed(JO_MIN(size, 16000)),
-                                               jo_fixed_div(JO_DIV_BY_2(zmax - zmin), JO_DIV_BY_2(zmax) + JO_DIV_BY_2(zmin))))) <= limit)
-        return (false);
-    return (jo_3d_frame_command_total(s->ctx, *s->used) <= JO_3D_SUBDIVISION_BUDGET);
-}
-
 static bool                                 jo_3d_emit_tile(const jo_3d_subdivision * const s, const jo_fixed view[4][3],
                                                             jo_3d_vertex * const corners[4], const unsigned short * const colors,
                                                             const int level, const int ti, const int tj, const unsigned int parent_edges)
@@ -6015,12 +7427,11 @@ static bool                                 jo_3d_emit_tile(const jo_3d_subdivis
         return (true);
     any = (unsigned int)(corners[0]->zc | corners[1]->zc | corners[2]->zc | corners[3]->zc) & JO_3D_CODE_MASK;
     // (a part that crosses the near plane or goes far outside of the screen: smaller parts, the last level is drawn
-    // as one quad whose texture is approximate, see jo_3d_emit_near_tile(): the error stays small. The finer tiles (see
-    // jo_3d_set_texture_subdivision_fine()): also a big part whose lines would be pulled in with its texture or distorted
-    // by the perspective, see jo_3d_fine_part())
+    // in cells, each one with its piece of the tile, see jo_3d_emit_cells(). A big part whose lines would be pulled in with
+    // its texture, or distorted by the perspective: smaller parts too at every level, see jo_3d_fine_part())
     if (level + 1 < JO_3D_TILE_LEVEL_COUNT(s->tiles) &&
         ((any & (JO_3D_CODE_NEAR | JO_3D_CODE_GUARD)) ||
-         (level + 1 >= JO_3D_TILE_LEVELS && jo_3d_fine_part(s, corners, any))))
+         jo_3d_fine_part(s, corners, any, false) != JO_3D_PART_WHOLE))
     {
         // The 3 x 3 points of the 4 smaller parts (the middles of the edges and of the part)
         for (JO_ZERO(k); k < 3; ++k)
@@ -6035,8 +7446,29 @@ static bool                                 jo_3d_emit_tile(const jo_3d_subdivis
             points[1][2][k] = JO_DIV_BY_2(view[1][k]) + JO_DIV_BY_2(view[2][k]);
             points[1][1][k] = JO_DIV_BY_2(points[0][1][k]) + JO_DIV_BY_2(points[2][1][k]);
         }
-        jo_3d_project_points(&projected[0][0], (const jo_fixed (*)[3])points, 9, s->near_z, s->w, s->right, s->bottom,
-                             *s->ctx->guard_band, *s->ctx->projection_distance);
+        // Reuse points projected from the same view coordinates. The first grid
+        // keeps the original polygon corners, which can round differently here.
+        {
+            const int guard = jo_3d_texture_guard_band(s->ctx);
+            const jo_fixed pd = *s->ctx->projection_distance;
+            const int last = level == 0 ? 1 : 3;
+            const bool left = !parent_edges && ti == 0;
+            const bool right = !parent_edges && ti == last;
+            const bool top = tj == 0;
+            const bool bottom = tj == last;
+            const int first = top && left ? 0 : 1;
+            const int start = bottom && left ? 0 : 1;
+
+            projected[0][0] = *corners[0];
+            projected[0][2] = *corners[1];
+            projected[2][2] = *corners[2];
+            projected[2][0] = *corners[3];
+            jo_3d_project_points(&projected[0][first], &points[0][first], 2 - first + (top && right),
+                                 s->near_z, s->w, s->right, s->bottom, guard, pd);
+            jo_3d_project_points(projected[1], points[1], 3, s->near_z, s->w, s->right, s->bottom, guard, pd);
+            jo_3d_project_points(&projected[2][start], &points[2][start], 2 - start + (bottom && right),
+                                 s->near_z, s->w, s->right, s->bottom, guard, pd);
+        }
         if (colors != JO_NULL)
             for (JO_ZERO(j); j < 3; ++j)
                 for (JO_ZERO(i); i < 3; ++i)
@@ -6075,7 +7507,7 @@ static bool                                 jo_3d_emit_tile(const jo_3d_subdivis
             }
         return (true);
     }
-    return (jo_3d_emit_tile_part(s, view, corners, colors, level, ti, tj, parent_edges, any));
+    return (jo_3d_emit_tile_part(s, view, corners, colors, level, ti, tj, parent_edges, any, JO_3D_PART_UNTESTED));
 }
 
 /** @brief Gouraud colors of a row of the points of a subdivided polygon (see jo_3d_emit_subdivided_polygon())
@@ -6175,6 +7607,201 @@ static  __jo_force_inline void              jo_3d_subdivision_row_coordinate(jo_
     }
 }
 
+/** @brief Check if a polygon is seen from its back (its view space positions): the normal (the cross product of the diagonals)
+ *  away from the camera (front faces are clockwise on the screen; reversed in a mirror)
+ */
+static bool                                 jo_3d_view_back_face(const jo_3d_cpu_context * const ctx, const jo_fixed (* const view)[3])
+{
+    long long                               facing;
+    jo_fixed                                d1[3];
+    jo_fixed                                d2[3];
+    int                                     k;
+
+    for (JO_ZERO(k); k < 3; ++k)
+    {
+        // (shifted before the difference: 2 corners far on both sides of the camera overflowed)
+        d1[k] = (view[2][k] >> 4) - (view[0][k] >> 4);
+        d2[k] = (view[3][k] >> 4) - (view[1][k] >> 4);
+    }
+    // (a big polygon: its diagonals smaller, the product overflowed 64 bits above about 1300 world units for the size and
+    // the distance. A small polygon keeps all the bits: a back face of a few units was seen as a front face)
+    for (JO_ZERO(k); k < 3 && (JO_ABS(d1[0]) | JO_ABS(d1[1]) | JO_ABS(d1[2]) | JO_ABS(d2[0]) | JO_ABS(d2[1]) | JO_ABS(d2[2])) >= (1 << 18); ++k)
+    {
+        d1[0] >>= 4; d1[1] >>= 4; d1[2] >>= 4;
+        d2[0] >>= 4; d2[1] >>= 4; d2[2] >>= 4;
+    }
+    // (jo_shift_right8(): the same shift, not 3 calls of libgcc, ___ashiftrt_r4_8)
+    facing = (long long)((long long)d1[1] * d2[2] - (long long)d1[2] * d2[1]) * jo_shift_right8(view[0][0]) +
+             (long long)((long long)d1[2] * d2[0] - (long long)d1[0] * d2[2]) * jo_shift_right8(view[0][1]) +
+             (long long)((long long)d1[0] * d2[1] - (long long)d1[1] * d2[0]) * jo_shift_right8(view[0][2]);
+    return (ctx->mirror ? facing > 0 : facing < 0);
+}
+
+/** @brief The most parts per side of a polygon drawn in parts (see jo_3d_emit_subdivided_polygon()) */
+# define JO_3D_SUBDIVISION_PARTS            (4)
+/** @brief The edges of a polygon drawn in parts (see jo_3d_edge_params()): A B, D C, A D, B C */
+# define JO_3D_EDGE_AB                      (0)
+# define JO_3D_EDGE_DC                      (1)
+# define JO_3D_EDGE_AD                      (2)
+# define JO_3D_EDGE_BC                      (3)
+# define JO_3D_EDGES                        (4)
+
+/** @brief The parts an edge of a polygon needs for the perspective of its texture, from the edge alone: the rule of
+ *  jo_3d_subdivision_level_unbudgeted() on its 2 vertices. The polygon next to it, drawn as one or in parts, gets the same
+ *  count on the same edge: a polygon is drawn as one when the distortion along each of its edges is under the limit
+ *  @param a First vertex
+ *  @param b Second vertex
+ *  @param tiles The tiles of the texture
+ *  @param n The parts of the polygon per side
+ *  @return 1 (the texture without perspective along the edge, as on a polygon drawn as one), 2 or 4, at most n; n for an edge
+ *  that crosses the near plane or goes out of the screen
+ */
+static int                                  jo_3d_edge_parts(const jo_3d_vertex * const a, const jo_3d_vertex * const b,
+                                                             const jo_3d_texture_tiles * const tiles, const int n)
+{
+    int                                     limit;
+    int                                     size;
+
+    // (an edge out of the screen at one end: its parts are cut by the screen (see jo_3d_emit_tile_part()), as they are: a part
+    // far away on an edge without perspective was bigger, cut in many cells)
+    if (((a->zc | b->zc) & (JO_3D_CODE_NEAR | JO_3D_CODE_VIEW | JO_3D_CODE_GUARD | JO_3D_CODE_SCREEN)) || tiles == JO_NULL ||
+        tiles->levels == 0)
+        return (n);
+    if ((tiles->levels & JO_3D_TILES_NEAR_ONLY) || *(volatile bool *)JO_CACHE_THROUGH(&__jo_3d_fewer_parts))
+        return (1);
+    size = JO_MAX(JO_ABS(JO_3D_VERTEX_X(a) - JO_3D_VERTEX_X(b)), JO_ABS(JO_3D_VERTEX_Y(a) - JO_3D_VERTEX_Y(b)));
+    // (its 2 ends on the screen: the distortion of the polygons seen whole, the same for the 2 polygons of the edge)
+    limit = tiles->error != 0 ? tiles->error : JO_3D_SUBDIVISION_ERROR_ON_SCREEN;
+    if (size < JO_MULT_BY_4(limit) || (tiles->depth != 0 && JO_MIN(JO_3D_VERTEX_Z(a), JO_3D_VERTEX_Z(b)) > tiles->depth))
+        return (1);
+    return (jo_3d_edge_level(a, b, size, limit, n == 4 && JO_3D_TILE_LEVEL_COUNT(tiles) >= 2 ? 4 : 2));
+}
+
+/** @brief The positions of the points of an edge of a polygon drawn in n x n parts (0 to 1 from its first vertex to its
+ *  last one, in the view space): with the perspective at the m parts of the edge (see jo_3d_edge_parts()), between them
+ *  where the VDP1 puts the texture without perspective (in a straight line on the screen). The polygon next to it puts
+ *  its texture at the same places along the edge: the lines of its texture go on (the tiles of a wall drawn in parts next
+ *  to the wall above it drawn as one were not aligned)
+ *  @param out The n + 1 positions
+ *  @param z0 Depth of the first vertex (view space)
+ *  @param z1 Depth of the last vertex
+ *  @param n Parts per side (2 or 4)
+ *  @param m Parts of the edge (1, 2 or 4, at most n)
+ */
+static void                                 jo_3d_edge_params(jo_fixed * const out, const jo_fixed z0, const jo_fixed z1, const int n,
+                                                              const int m)
+{
+    jo_fixed                                mid;
+    jo_fixed                                near_part;
+
+    // Only halves and quarters occur. Keep the truncation of each fixed product
+    // before adding the two terms of the denominator, even for odd depths.
+    out[0] = 0;
+    out[n] = JO_FIXED_1;
+    if (m >= n || (z0 == z1 && (z0 & 3) == 0 && z0 > 0))
+    {
+        out[1] = JO_FIXED_1 / 2;
+        if (n == 4)
+        {
+            out[1] = JO_FIXED_1 / 4;
+            out[2] = JO_FIXED_1 / 2;
+            out[3] = 3 * JO_FIXED_1 / 4;
+        }
+        return;
+    }
+    if (m == 2)
+    {
+        mid = z0 + JO_DIV_BY_2(z1 - z0);
+        out[1] = JO_DIV_BY_2(jo_fixed_div(JO_DIV_BY_2(z0), JO_DIV_BY_2(mid) + JO_DIV_BY_2(z0)));
+        out[2] = JO_FIXED_1 / 2;
+        out[3] = JO_FIXED_1 / 2 + JO_DIV_BY_2(jo_fixed_div(JO_DIV_BY_2(mid), JO_DIV_BY_2(z1) + JO_DIV_BY_2(mid)));
+        return;
+    }
+    mid = jo_fixed_div(JO_DIV_BY_2(z0), JO_DIV_BY_2(z1) + JO_DIV_BY_2(z0));
+    if (n == 2)
+    {
+        out[1] = mid;
+        return;
+    }
+    out[1] = jo_fixed_div(JO_DIV_BY_4(z0), jo_fixed_mult(3 * JO_FIXED_1 / 4, z1) + JO_DIV_BY_4(z0));
+    out[2] = mid;
+    near_part = jo_fixed_mult(3 * JO_FIXED_1 / 4, z0);
+    out[3] = jo_fixed_div(near_part, JO_DIV_BY_4(z1) + near_part);
+}
+
+/** @brief The positions of the points of the 4 edges of a polygon drawn in n x n parts (see jo_3d_edge_params()) */
+static __attribute__((noinline)) void       jo_3d_edge_points(jo_3d_vertex * const v[4], const jo_fixed (* const view)[3],
+                                                              const jo_3d_polygon_attribute * const a, const int n,
+                                                              jo_fixed (* const edges)[JO_3D_SUBDIVISION_PARTS + 1])
+{
+    static const unsigned char              ends[JO_3D_EDGES][2] = {{0, 1}, {3, 2}, {0, 3}, {1, 2}};
+    const jo_3d_texture_tiles               *tiles;
+    int                                     e;
+
+    tiles = __jo_3d_tiles[a->texture_id];
+    for (JO_ZERO(e); e < JO_3D_EDGES; ++e)
+        jo_3d_edge_params(edges[e], view[ends[e][0]][2], view[ends[e][1]][2], n,
+                          jo_3d_edge_parts(v[ends[e][0]], v[ends[e][1]], tiles, n));
+}
+
+/** @brief The points of the first or the last row of a polygon drawn in parts at the positions of its edge (see
+ *  jo_3d_edge_params()) */
+static __attribute__((noinline)) void       jo_3d_edge_row(jo_fixed (* const row)[3], const jo_fixed * const start, const jo_fixed * const end,
+                                                           const jo_fixed * const params, const int n)
+{
+    jo_fixed                                step;
+    int                                     i;
+    int                                     k;
+
+    step = n == JO_3D_SUBDIVISION_PARTS ? JO_FIXED_1 / JO_3D_SUBDIVISION_PARTS : JO_FIXED_1 / 2;
+    for (i = 1; i < n; ++i)
+        if (params[i] != step * i)
+            for (JO_ZERO(k); k < 3; ++k)
+                row[i][k] = start[k] + jo_fixed_mult(end[k] - start[k], params[i]);
+}
+
+/** @brief The points of a row of a polygon cut for its light only (see jo_3d_light_detail_level()): on the screen, where the
+ *  VDP1 puts them when it draws the polygon as one (between its edges A D and B C at j / n, then along the row; the
+ *  texture of the parts is the texture of the whole polygon, no perspective. No projection, no division)
+ *  @param row The n + 1 points of the row (output)
+ *  @param v The vertices of the polygon (all on the screen)
+ *  @param j Row
+ *  @param n Parts per side (2 or 4)
+ */
+static __attribute__((noinline)) void       jo_3d_light_parts_row(jo_3d_vertex * const row, jo_3d_vertex * const v[4], const int j, const int n)
+{
+    jo_fixed                                t;
+    jo_fixed                                z0;
+    jo_fixed                                z1;
+    int                                     x0;
+    int                                     x1;
+    int                                     y0;
+    int                                     y1;
+    int                                     i;
+
+    t = (n == JO_3D_SUBDIVISION_PARTS ? JO_FIXED_1 / JO_3D_SUBDIVISION_PARTS : JO_FIXED_1 / 2) * j;
+    x0 = JO_3D_VERTEX_X(v[0]) + jo_fixed2int(jo_fixed_mult(jo_int2fixed(JO_3D_VERTEX_X(v[3]) - JO_3D_VERTEX_X(v[0])), t) + JO_FIXED_1_DIV_2);
+    y0 = JO_3D_VERTEX_Y(v[0]) + jo_fixed2int(jo_fixed_mult(jo_int2fixed(JO_3D_VERTEX_Y(v[3]) - JO_3D_VERTEX_Y(v[0])), t) + JO_FIXED_1_DIV_2);
+    x1 = JO_3D_VERTEX_X(v[1]) + jo_fixed2int(jo_fixed_mult(jo_int2fixed(JO_3D_VERTEX_X(v[2]) - JO_3D_VERTEX_X(v[1])), t) + JO_FIXED_1_DIV_2);
+    y1 = JO_3D_VERTEX_Y(v[1]) + jo_fixed2int(jo_fixed_mult(jo_int2fixed(JO_3D_VERTEX_Y(v[2]) - JO_3D_VERTEX_Y(v[1])), t) + JO_FIXED_1_DIV_2);
+    z0 = JO_3D_VERTEX_Z(v[0]) + jo_fixed_mult(JO_3D_VERTEX_Z(v[3]) - JO_3D_VERTEX_Z(v[0]), t);
+    z1 = JO_3D_VERTEX_Z(v[1]) + jo_fixed_mult(JO_3D_VERTEX_Z(v[2]) - JO_3D_VERTEX_Z(v[1]), t);
+    for (JO_ZERO(i); i <= n; ++i)
+    {
+        t = (n == JO_3D_SUBDIVISION_PARTS ? JO_FIXED_1 / JO_3D_SUBDIVISION_PARTS : JO_FIXED_1 / 2) * i;
+        row[i].xy = JO_3D_PACK_XY(x0 + jo_fixed2int(jo_fixed_mult(jo_int2fixed(x1 - x0), t) + JO_FIXED_1_DIV_2),
+                                  y0 + jo_fixed2int(jo_fixed_mult(jo_int2fixed(y1 - y0), t) + JO_FIXED_1_DIV_2));
+        // (in the polygon, all on the screen: no outcode)
+        row[i].zc = (z0 + jo_fixed_mult(z1 - z0, t)) & ~(jo_fixed)JO_3D_CODE_MASK;
+    }
+    // (the corners as they are: the same as the polygons next to it)
+    if (j == 0 || j == n)
+    {
+        row[0] = *v[j == 0 ? 0 : 3];
+        row[n] = *v[j == 0 ? 1 : 2];
+    }
+}
+
 /** @brief Draw a textured polygon near the camera in n x n parts, each part with its tile of the texture: the distortion
  *  of the texture (the VDP1 maps it without perspective) and of the clipping by the near plane stays small, the parts
  *  are sorted with their own depth
@@ -6195,6 +7822,7 @@ static bool                                 jo_3d_emit_subdivided_polygon(jo_3d_
     jo_3d_vertex                            grid[5][5];
     jo_fixed                                grid_view[5][5][3];
     jo_fixed                                corner_view[4][3];
+    jo_fixed                                edges[JO_3D_EDGES][JO_3D_SUBDIVISION_PARTS + 1];
     jo_3d_subdivision                       s;
     unsigned short                          colors[5][5];
     unsigned short                          table[4];
@@ -6204,9 +7832,6 @@ static bool                                 jo_3d_emit_subdivided_polygon(jo_3d_
     jo_fixed                                t;
     jo_fixed                                top[3];
     jo_fixed                                bottom_edge[3];
-    long long                               facing;
-    jo_fixed                                d1[3];
-    jo_fixed                                d2[3];
     jo_3d_vertex                            *corners[4];
     const jo_3d_vertex                      *corner_first;
     const jo_3d_vertex                      *corner_last;
@@ -6220,6 +7845,8 @@ static bool                                 jo_3d_emit_subdivided_polygon(jo_3d_
     unsigned int                            any;
     const jo_texture_definition             *texture;
     unsigned char                           parts[4 * 4];
+    int                                     part;
+    int                                     guard;
     int                                     visible;
     int                                     m;
     int                                     th;
@@ -6228,15 +7855,7 @@ static bool                                 jo_3d_emit_subdivided_polygon(jo_3d_
     int                                     k;
 
     // View space positions of the 4 vertices
-    if (!context->ready)
-    {
-        context->ready = true;
-        context->inverse_pd = jo_fixed_div(JO_FIXED_1, *ctx->projection_distance);
-        context->planes[0] = jo_fixed_div(JO_MULT_BY_65536(JO_3D_WINDOW_CX(w) + JO_3D_CLIP_MARGIN), *ctx->projection_distance);
-        context->planes[1] = jo_fixed_div(JO_MULT_BY_65536(right + JO_3D_CLIP_MARGIN - JO_3D_WINDOW_CX(w)), *ctx->projection_distance);
-        context->planes[2] = jo_fixed_div(JO_MULT_BY_65536(JO_3D_WINDOW_CY(w) + JO_3D_CLIP_MARGIN), *ctx->projection_distance);
-        context->planes[3] = jo_fixed_div(JO_MULT_BY_65536(bottom + JO_3D_CLIP_MARGIN - JO_3D_WINDOW_CY(w)), *ctx->projection_distance);
-    }
+    jo_3d_ready_clip_context(ctx, w, right, bottom, context);
     for (JO_ZERO(k); k < 4; ++k)
         jo_3d_vertex_view(ctx, v[k], w, context->inverse_pd, view[k]);
     // Outside of the view: the 4 vertices beyond the same side of the pyramid of the view (behind the camera too: the
@@ -6264,24 +7883,7 @@ static bool                                 jo_3d_emit_subdivided_polygon(jo_3d_
             return (true);
     }
     // Facing: the normal (cross product of the diagonals) toward the camera (front faces are clockwise on the screen)
-    for (JO_ZERO(k); k < 3; ++k)
-    {
-        // (shifted before the difference: 2 corners far on both sides of the camera overflowed)
-        d1[k] = (view[2][k] >> 4) - (view[0][k] >> 4);
-        d2[k] = (view[3][k] >> 4) - (view[1][k] >> 4);
-    }
-    // (a big polygon: its diagonals smaller, the product overflowed 64 bits above about 1300 world units for the size and
-    // the distance. A small polygon keeps all the bits: a back face of a few units was seen as a front face)
-    for (JO_ZERO(k); k < 3 && (JO_ABS(d1[0]) | JO_ABS(d1[1]) | JO_ABS(d1[2]) | JO_ABS(d2[0]) | JO_ABS(d2[1]) | JO_ABS(d2[2])) >= (1 << 18); ++k)
-    {
-        d1[0] >>= 4; d1[1] >>= 4; d1[2] >>= 4;
-        d2[0] >>= 4; d2[1] >>= 4; d2[2] >>= 4;
-    }
-    // (jo_shift_right8(): the same shift, not 3 calls of libgcc, ___ashiftrt_r4_8)
-    facing = (long long)((long long)d1[1] * d2[2] - (long long)d1[2] * d2[1]) * jo_shift_right8(view[0][0]) +
-             (long long)((long long)d1[2] * d2[0] - (long long)d1[0] * d2[2]) * jo_shift_right8(view[0][1]) +
-             (long long)((long long)d1[0] * d2[1] - (long long)d1[1] * d2[0]) * jo_shift_right8(view[0][2]);
-    mirrored = ctx->mirror ? facing > 0 : facing < 0;
+    mirrored = jo_3d_view_back_face(ctx, (const jo_fixed (*)[3])view);
     if (mirrored && a->plane == JO_3D_SINGLE_PLANE)
         return (true);
     // Gouraud colors of the corners
@@ -6294,17 +7896,31 @@ static bool                                 jo_3d_emit_subdivided_polygon(jo_3d_
     flat = !gouraud || (table[0] == table[1] && table[0] == table[2] && table[0] == table[3]);
     // Points of the grid: bilinear interpolation of the 4 vertices (A: top left, B: top right, C: bottom right, D: bottom left)
     step = n == 4 ? JO_FIXED_1 / 4 : JO_FIXED_1 / 2;
+    guard = jo_3d_texture_guard_band(ctx);
+    // (the points on its edges: where the polygons next to it put their texture, see jo_3d_edge_params())
+    if (!ctx->light_parts)
+        jo_3d_edge_points(v, (const jo_fixed (*)[3])view, a, n, edges);
     for (JO_ZERO(j); j <= n; ++j)
     {
         t = step * j;
+        // (cut for its light only: on the screen, see jo_3d_light_parts_row())
+        if (ctx->light_parts)
+        {
+            jo_3d_light_parts_row(grid[j], v, j, n);
+            if (gouraud)
+                jo_3d_subdivision_row_colors(colors[j], table, flat, t, step, n, j);
+            continue;
+        }
         for (JO_ZERO(k); k < 3; ++k)
         {
-            top[k] = view[0][k] + jo_fixed_mult(view[3][k] - view[0][k], t);
-            bottom_edge[k] = view[1][k] + jo_fixed_mult(view[2][k] - view[1][k], t);
+            top[k] = view[0][k] + jo_fixed_mult(view[3][k] - view[0][k], edges[JO_3D_EDGE_AD][j]);
+            bottom_edge[k] = view[1][k] + jo_fixed_mult(view[2][k] - view[1][k], edges[JO_3D_EDGE_BC][j]);
         }
         // (between the edges at i x step: see jo_3d_subdivision_row_coordinate())
         for (JO_ZERO(k); k < 3; ++k)
             jo_3d_subdivision_row_coordinate(grid_view[j], k, top[k], bottom_edge[k] - top[k], n);
+        if (j == 0 || j == n)
+            jo_3d_edge_row(grid_view[j], top, bottom_edge, edges[j == 0 ? JO_3D_EDGE_AB : JO_3D_EDGE_DC], n);
         if (gouraud)
             jo_3d_subdivision_row_colors(colors[j], table, flat, t, step, n, j);
         // The corners of the polygon (projected): their positions on the screen as they are, the same as for the polygons next
@@ -6318,31 +7934,27 @@ static bool                                 jo_3d_emit_subdivided_polygon(jo_3d_
             corner_last = v[j == 0 ? 1 : 2];
             if (!(corner_first->zc & (JO_3D_CODE_NEAR | JO_3D_CODE_VIEW)))
             {
-                grid[j][0] = *corner_first;
+                jo_3d_copy_texture_vertex(&grid[j][0], corner_first, right, bottom, guard);
                 first = 1;
             }
             if (!(corner_last->zc & (JO_3D_CODE_NEAR | JO_3D_CODE_VIEW)))
             {
-                grid[j][n] = *corner_last;
+                jo_3d_copy_texture_vertex(&grid[j][n], corner_last, right, bottom, guard);
                 last = n - 1;
             }
         }
         jo_3d_project_points(&grid[j][first], (const jo_fixed (*)[3])&grid_view[j][first], last - first + 1, near_z, w, right, bottom,
-                             *ctx->guard_band, *ctx->projection_distance);
+                             guard, *ctx->projection_distance);
     }
+    // (lit in detail by the point lights: the light of its grid at the points, see jo_3d_light_detail_level())
+    if (gouraud && ctx->light_detail != JO_NULL)
+        jo_3d_light_detail_points(ctx->light_detail, colors, n);
     // Sort key: the key of the whole polygon for JO_3D_SORT_MIN and JO_3D_SORT_MAX (for instance the ground under a wall)
-    switch (a->sort & JO_3D_SORT_MASK)
-    {
-        case JO_3D_SORT_MIN:
-            ctx->forced_key = JO_MAX(0, JO_MIN(JO_MIN(v[0]->zc, v[1]->zc), JO_MIN(v[2]->zc, v[3]->zc)) & ~JO_3D_CODE_MASK);
-            break;
-        case JO_3D_SORT_MAX:
-            ctx->forced_key = JO_MAX(JO_MAX(v[0]->zc, v[1]->zc), JO_MAX(v[2]->zc, v[3]->zc)) & ~JO_3D_CODE_MASK;
-            break;
-        default:
-            ctx->forced_key = -1;
-            break;
-    }
+    jo_3d_set_forced_key(ctx, v, a);
+    // (cut for its light only: the key of the polygon drawn as one, see jo_3d_emit_polygon())
+    if (ctx->light_whole && ctx->forced_key < 0)
+        ctx->forced_key = JO_MAX(0, (JO_DIV_BY_4(v[0]->zc) + JO_DIV_BY_4(v[1]->zc) + JO_DIV_BY_4(v[2]->zc) + JO_DIV_BY_4(v[3]->zc)) &
+                                 ~JO_3D_CODE_MASK);
     s.ctx = ctx;
     s.near_z = near_z;
     s.w = w;
@@ -6423,20 +8035,32 @@ static bool                                 jo_3d_emit_subdivided_polygon(jo_3d_
             part_colors[2] = colors[j + 1][i + 1];
             part_colors[3] = colors[j + 1][i];
         }
-        // (most parts: drawn here, no call of the recursive jo_3d_emit_tile(); the finer tiles: the parts cut again too,
-        // see jo_3d_fine_part())
-        if (!(any & (JO_3D_CODE_NEAR | JO_3D_CODE_GUARD)) && (!fine || n != 4 || !jo_3d_fine_part(&s, corners, any)))
+        // (most parts: drawn here, no call of the recursive jo_3d_emit_tile(); a part of 2 x 2 whose lines would be pulled
+        // in or that the perspective distorts: cut again, see jo_3d_pulled_part() and jo_3d_fine_part() (the error of the
+        // whole polygon was under the limit of 4 x 4 parts, its parts next to the camera over the limit); the finer tiles:
+        // the 4 x 4 parts cut again too; without them, the 4 x 4 parts are the last level: drawn here as one, as they are
+        // or in cells, see jo_3d_emit_tile_part(), with the positions of their corners in the view)
+        part = JO_3D_PART_UNTESTED;
+        // (cut for its light only: the texture of the whole polygon, its parts as they are)
+        if (ctx->light_parts)
+            part = JO_3D_PART_WHOLE;
+        else if (!(any & (JO_3D_CODE_NEAR | JO_3D_CODE_GUARD)))
+            part = n == 4 ? jo_3d_fine_part(&s, corners, any, !fine) :
+                   (jo_3d_pulled_part(&s, corners, any) || jo_3d_fine_part(&s, corners, any, !fine) != JO_3D_PART_WHOLE ?
+                    JO_3D_PART_UNTESTED : JO_3D_PART_WHOLE);
+        if (part != JO_3D_PART_WHOLE)
+            for (JO_ZERO(k); k < 3; ++k)
+            {
+                corner_view[0][k] = grid_view[j][i][k];
+                corner_view[1][k] = grid_view[j][i + 1][k];
+                corner_view[2][k] = grid_view[j + 1][i + 1][k];
+                corner_view[3][k] = grid_view[j + 1][i][k];
+            }
+        if (part == JO_3D_PART_WHOLE || (n == 4 && !fine && part != JO_3D_PART_UNTESTED))
         {
             result = jo_3d_emit_tile_part(&s, (const jo_fixed (*)[3])corner_view, corners, gouraud ? part_colors : JO_NULL, n == 4 ? 1 : 0,
-                                          i, j, 0, any);
+                                          i, j, 0, any, part);
             continue;
-        }
-        for (JO_ZERO(k); k < 3; ++k)
-        {
-            corner_view[0][k] = grid_view[j][i][k];
-            corner_view[1][k] = grid_view[j][i + 1][k];
-            corner_view[2][k] = grid_view[j + 1][i + 1][k];
-            corner_view[3][k] = grid_view[j + 1][i][k];
         }
         result = jo_3d_emit_tile(&s, (const jo_fixed (*)[3])corner_view, corners, gouraud ? part_colors : JO_NULL, n == 4 ? 1 : 0, i, j, 0);
     }
@@ -6452,6 +8076,1321 @@ static bool                                 jo_3d_emit_subdivided_polygon(jo_3d_
     *(volatile int *)JO_CACHE_THROUGH(&__jo_test_subdivision_commands[ctx->slave ? 1 : 0]) += (int)*used - k - 1;
 #endif
     return (result);
+}
+
+/** @brief After the parts of a polygon: the polygon sorted after it (JO_3D_SORT_PREVIOUS) is drawn after all of them (see
+ *  jo_3d_emit_subdivided_polygon()), the key of the next polygon its own */
+static void                                 jo_3d_end_parts(jo_3d_cpu_context * const ctx, jo_3d_vertex * const v[4])
+{
+    ctx->texture_words = 0;
+    if (ctx->forced_key < 0)
+        ctx->previous_polygon_z = JO_MAX(*ctx->near_z, JO_MIN(JO_MIN(v[0]->zc, v[1]->zc), JO_MIN(v[2]->zc, v[3]->zc)) & ~JO_3D_CODE_MASK);
+    ctx->forced_key = -1;
+}
+
+/** @brief The common data of the parts of a polygon drawn in bands or as a grid (the parts near the camera and the big parts
+ *  partly out of the screen are drawn as the tiles: see jo_3d_emit_cells() and jo_3d_crop_part())
+ */
+static void                                 jo_3d_init_parts(jo_3d_subdivision * const s, jo_3d_cpu_context * const ctx, const jo_fixed near_z,
+                                                             const jo_vdp1_window * const w, const int right, const int bottom,
+                                                             const jo_3d_polygon * const p, const jo_3d_polygon_attribute * const a,
+                                                             jo_vdp1_command * const commands, unsigned short * const keys,
+                                                             const unsigned int reserved, unsigned int * const used,
+                                                             jo_3d_light_context * const light, jo_3d_clip_context * const context)
+{
+    s->ctx = ctx;
+    s->near_z = near_z;
+    s->w = w;
+    s->right = right;
+    s->bottom = bottom;
+    s->p = p;
+    s->a = a;
+    s->tiles = JO_NULL;
+    s->mirrored = false;
+    s->triangle = false;
+    s->flip_x = (a->direction & 0x10) != 0;
+    s->flip_y = (a->direction & 0x20) != 0;
+    s->fast = false;
+    s->commands = commands;
+    s->keys = keys;
+    s->reserved = reserved;
+    s->used = used;
+    s->light = light;
+    s->context = context;
+}
+
+/** @brief Check if a part is seen at a grazing angle: its farthest corner more than twice as far as its nearest (its texels
+ *  stretched along it, see jo_3d_pull_in_part())
+ */
+static  __jo_force_inline bool              jo_3d_is_grazing(jo_3d_vertex * const corners[4])
+{
+    jo_fixed                                zmin;
+    jo_fixed                                zmax;
+
+    zmin = JO_MIN(JO_MIN(JO_3D_VERTEX_Z(corners[0]), JO_3D_VERTEX_Z(corners[1])), JO_MIN(JO_3D_VERTEX_Z(corners[2]), JO_3D_VERTEX_Z(corners[3])));
+    zmax = JO_MAX(JO_MAX(JO_3D_VERTEX_Z(corners[0]), JO_3D_VERTEX_Z(corners[1])), JO_MAX(JO_3D_VERTEX_Z(corners[2]), JO_3D_VERTEX_Z(corners[3])));
+    return (JO_DIV_BY_2(zmax) > zmin);
+}
+
+/** @brief Draw a part of a polygon drawn in bands or as a grid: between 2 rows of points (top: its corners A and B, bottom:
+ *  D and C), its lines of a texture (the tile tile of th lines of the sprite texture). Through the near plane or far outside
+ *  of the screen: in cells (jo_3d_emit_cells()); big and partly out of the screen: cut
+ *  along its lines where it leaves the screen (jo_3d_crop_part())
+ *  @param top_view View space positions of the top row (2 points from the part)
+ *  @param words Texture words of the command (0: the texture of the polygon, its smaller copies far away)
+ *  @param borders Its edges on the edges of the polygon, grown by 1 pixel (see jo_3d_grow_borders()), 0: none
+ *  @return false if the command table is full
+ */
+static bool                                 jo_3d_emit_part_of(jo_3d_subdivision * const s, jo_3d_vertex * const top, jo_3d_vertex * const bottom,
+                                                               const jo_fixed (* const top_view)[3], const jo_fixed (* const bottom_view)[3],
+                                                               const unsigned short * const colors, const jo_texture_definition * const texture,
+                                                               const int tile, const int th, const unsigned int words, const unsigned int borders)
+{
+    jo_fixed                                view[4][3];
+    jo_3d_vertex                            grown[4];
+    jo_3d_vertex                            *corners[4];
+    unsigned int                            any;
+    bool                                    result;
+    int                                     k;
+
+    corners[0] = &top[0];
+    corners[1] = &top[1];
+    corners[2] = &bottom[1];
+    corners[3] = &bottom[0];
+    // (out of a side of the screen or behind the near plane: nothing to draw)
+    if ((corners[0]->zc & corners[1]->zc & corners[2]->zc & corners[3]->zc) & (JO_3D_CODE_SCREEN | JO_3D_CODE_NEAR))
+        return (true);
+    any = (unsigned int)(corners[0]->zc | corners[1]->zc | corners[2]->zc | corners[3]->zc) & JO_3D_CODE_MASK;
+    if (any & (JO_3D_CODE_NEAR | JO_3D_CODE_VIEW | JO_3D_CODE_GUARD))
+    {
+        for (JO_ZERO(k); k < 3; ++k)
+        {
+            view[0][k] = top_view[0][k];
+            view[1][k] = top_view[1][k];
+            view[2][k] = bottom_view[1][k];
+            view[3][k] = bottom_view[0][k];
+        }
+        k = jo_3d_emit_cells(s, (const jo_fixed (*)[3])view, corners, colors, texture, tile * th, th,
+                             !jo_3d_reads_frame_buffer(s->a->draw_mode));
+        if (k >= 0)
+            return (k != 0);
+        s->ctx->texture_words = words;
+        result = jo_3d_emit_clipped_polygon(s->ctx, corners, (const jo_fixed (*)[3])view, any, s->near_z, s->w, s->right, s->bottom, s->p,
+                                            s->a, colors, s->commands, s->keys, s->reserved, s->used, s->light, s->context);
+        s->ctx->texture_words = 0;
+        return (result);
+    }
+    if ((any & JO_3D_CODE_SCREEN) && jo_3d_part_is_big(corners))
+    {
+        // (its own copies of the corners pulled in, the parts next to it keep theirs, see jo_3d_pull_in_part(); only at a
+        // grazing angle, its depths spread: the texture pulled in a cell of a grid seen from the front slid)
+        for (JO_ZERO(k); k < 4; ++k)
+        {
+            grown[k] = *corners[k];
+            corners[k] = &grown[k];
+        }
+        if (jo_3d_is_grazing(corners))
+            jo_3d_pull_in_part(corners, s->right, s->bottom);
+        if (jo_3d_crop_part(s, corners, colors, texture, tile * th, th, borders, &result))
+            return (result);
+        corners[0] = &top[0];
+        corners[1] = &top[1];
+        corners[2] = &bottom[1];
+        corners[3] = &bottom[0];
+    }
+    s->ctx->texture_words = words;
+    if (borders != 0)
+    {
+        jo_3d_grow_borders(corners, grown, borders);
+        result = jo_3d_emit_polygon_call(s->ctx, &grown[0], &grown[1], &grown[2], &grown[3], colors, s->p, s->a, s->commands, s->keys,
+                                         s->reserved, s->used, s->light);
+    }
+    else
+        result = jo_3d_emit_polygon_call(s->ctx, corners[0], corners[1], corners[2], corners[3], colors, s->p, s->a, s->commands, s->keys,
+                                         s->reserved, s->used, s->light);
+    s->ctx->texture_words = 0;
+    return (result);
+}
+
+/** @brief Most distance of a point of a grid from the center of the screen (pixels, see __jo_3d_grid_project_loop()): the
+ *  coordinates of the VDP1 stay in its range */
+# define JO_3D_CLAMPED_CELL_LIMIT           (2000)
+
+/** @brief Cells along a side of a polygon drawn as a grid: its longest edge on that side (view space) divided by the size of
+ *  a cell, rounded (1 to JO_3D_GRID_MAX)
+ */
+static int                                  jo_3d_grid_cells(const jo_fixed a[3], const jo_fixed b[3], const jo_fixed c[3], const jo_fixed d[3],
+                                                             const int cell)
+{
+    jo_vector_fixed                         e;
+    jo_fixed                                length;
+    jo_fixed                                other;
+
+    e.x = b[0] - a[0];
+    e.y = b[1] - a[1];
+    e.z = b[2] - a[2];
+    length = jo_vector_fixed_length(&e);
+    e.x = d[0] - c[0];
+    e.y = d[1] - c[1];
+    e.z = d[2] - c[2];
+    other = jo_vector_fixed_length(&e);
+    length = JO_MAX(length, other);
+    return (JO_MAX(1, JO_MIN(JO_3D_GRID_MAX, jo_fixed2int(length + JO_MULT_BY_65536(JO_DIV_BY_2(cell))) / cell)));
+}
+
+/** @brief Check if the cells of a grid must go through jo_3d_emit_part() (the fog of their corners, see jo_3d_emit_grid()) */
+static  __jo_force_inline bool              jo_3d_lean_cells_off(const jo_3d_cpu_context * const ctx)
+{
+#ifdef JO_COMPILE_WITH_3D_FOG_SUPPORT
+    if (ctx->fog->enabled)
+        return (true);
+#else
+    JO_UNUSED_ARG(ctx);
+#endif
+    return (false);
+}
+
+/** @brief Most points of a row of a strip of a grid cut in parts (see jo_3d_emit_grid(): 2 parts a cell, JO_3D_GRID_MAX cells) */
+# define JO_3D_GRID_ROW_MAX                 (2 * JO_3D_GRID_MAX + 1)
+
+/** @brief Parameters of __jo_3d_grid_project_loop() (the offsets are used by the assembly) */
+typedef struct
+{
+    jo_fixed                                pd_high;    // 0: projection distance << 16, as a 64 bits dividend
+    jo_fixed                                pd_low;     // 4
+    jo_fixed                                clamp_z;    // 8: a point nearer than this is projected at this depth
+    jo_fixed                                near_z;     // 12
+    int                                     cx;         // 16
+    int                                     cy;         // 20
+    int                                     right;      // 24
+    int                                     bottom;     // 28
+    int                                     far_right;  // 32: cx + JO_3D_CLAMPED_CELL_LIMIT
+    int                                     far_left;   // 36: cx - JO_3D_CLAMPED_CELL_LIMIT
+    int                                     far_bottom; // 40: cy + JO_3D_CLAMPED_CELL_LIMIT
+    int                                     far_top;    // 44: cy - JO_3D_CLAMPED_CELL_LIMIT
+    int                                     view_step;  // 48: bytes from a point to the next (input)
+    int                                     out_step;   // 52: (output)
+}                                           jo_3d_grid_projection;
+
+/** @brief What the lean cells of a polygon drawn as a grid read (see jo_3d_grid_lean_cells(): near each other, a few
+ *  registers) */
+typedef struct
+{
+    unsigned int                            words[4];       // Texture words of the cells of a run: the cell i has words[i & 3]
+    unsigned int                            ctrl;           // The words of their commands (see jo_3d_emit_polygon())
+    unsigned int                            mode_inside;    // The second one: all its corners on the screen
+    unsigned int                            mode_clipped;   // Some out of it (behind the near plane, the VDP1 pre-clips it)
+    unsigned int                            grda;
+    jo_fixed                                near_key;       // The smallest key, the key of all of them (see key_mask)
+    jo_fixed                                key_mask;       // 0: the key of the polygon for all its cells (near_key)
+    int                                     depth_bias;
+    jo_3d_command_word                      *command;       // The next command written
+    unsigned short                          *key;           // Its key
+    unsigned short                          *keys_end;
+    jo_fixed                                last_key;
+    jo_3d_cpu_context                       *ctx;
+}                                           jo_3d_grid_lean;
+
+/** @brief Common data of the cells of a polygon drawn as a grid (see jo_3d_emit_grid()) */
+typedef struct
+{
+    jo_3d_subdivision                       s;          // The cells drawn by the general functions (see jo_3d_emit_part_of())
+    const jo_texture_definition             *texture;
+    const jo_3d_texture_tiles               *tiles;
+    unsigned int                            tile_base[2];   // Texture words of the first tile of the 2 x 2 and 4 x 4 tiles
+    unsigned int                            tile_step[2];   // From a tile to the next
+    jo_3d_grid_lean                         l;          // The lean cells (see jo_3d_grid_run())
+    jo_3d_grid_projection                   projection; // See __jo_3d_grid_project_loop()
+    bool                                    lean;       // The cells written by jo_3d_grid_run()
+    bool                                    fast;       // Else by jo_3d_emit_part()
+    bool                                    mirrored;   // The back of a polygon of 2 planes: its cells B, A, D, C
+    bool                                    grow;       // The edges of the polygon 1 pixel bigger (see jo_3d_grow_borders())
+    bool                                    shaded;     // Gouraud colors at each point (else the table of the polygon)
+}                                           jo_3d_grid;
+
+/** @brief Project a row of points of a grid (view space, assembly below): the division of the next point computed while a
+ *  point is projected; a point nearer than the camera (or behind it) projected at a small depth (jo_3d_grid_projection.clamp_z:
+ *  the cells are small, the part of the texture squeezed is out of the screen), far away from the screen at
+ *  JO_3D_CLAMPED_CELL_LIMIT pixels at most (JO_3D_CODE_GUARD in front of the near plane: the cell is clipped, see
+ *  jo_3d_emit_grid(); behind it, the point stays at the limit); the outcodes: the sides of the screen, JO_3D_CODE_NEAR behind
+ *  the near plane
+ *  @param count Points (1 or more, jo_3d_grid_projection.view_step and out_step from a point to the next)
+ */
+extern void                                 __jo_3d_grid_project_loop(const jo_fixed (* const view)[3], const int count, jo_3d_vertex * const out,
+                                                                      const jo_3d_grid_projection * const k);
+
+/* r4: view space points, r5: count, r6: output, r7: parameters; r13: the quotient of the point (its division started while
+   the point before was finished), then its outcode (JO_3D_CODE_LEFT 1, RIGHT 2, TOP 4, BOTTOM 8, GUARD 16, NEAR 32); r1, r2:
+   its view space x and y, then its screen position; r10, r11: its depth (and clamped); r8, r9, r3, r14: x, y and depth (and
+   clamped) of the next point; r12: division unit */
+__asm__(
+"    .text\n"
+"    .align 2\n"
+"    .global ___jo_3d_grid_project_loop\n"
+"___jo_3d_grid_project_loop:\n"
+"    mov.l r8, @-r15\n"
+"    mov.l r9, @-r15\n"
+"    mov.l r10, @-r15\n"
+"    mov.l r11, @-r15\n"
+"    mov.l r12, @-r15\n"
+"    mov.l r13, @-r15\n"
+"    mov.l r14, @-r15\n"
+"    mov.l 99f, r12\n"
+"    mov.l @(48, r7), r0\n"              /* view_step */
+"    mov.l @r4, r8\n"
+"    mov.l @(4, r4), r9\n"
+"    mov.l @(8, r4), r3\n"
+"    add r0, r4\n"
+"    mov.l @(8, r7), r14\n"              /* clamp_z */
+"    cmp/ge r14, r3\n"
+"    bf 1f\n"
+"    mov r3, r14\n"
+"1:  mov.l @r7, r0\n"
+"    mov.l r14, @r12\n"                  /* DVSR */
+"    mov.l r0, @(16, r12)\n"             /* DVDNTH */
+"    mov.l @(4, r7), r0\n"
+"    mov.l r0, @(20, r12)\n"             /* DVDNTL: starts the division */
+"2:  mov.l @(20, r12), r13\n"            /* the quotient (the CPU waits for the end of the division) */
+"    mov r8, r1\n"
+"    mov r9, r2\n"
+"    mov r3, r10\n"
+"    dt r5\n"
+"    bt.s 3f\n"
+"    mov r14, r11\n"
+     /* the next point: its division while this one is finished */
+"    mov.l @(48, r7), r0\n"
+"    mov.l @r4, r8\n"
+"    mov.l @(4, r4), r9\n"
+"    mov.l @(8, r4), r3\n"
+"    add r0, r4\n"
+"    mov.l @(8, r7), r14\n"
+"    cmp/ge r14, r3\n"
+"    bf 4f\n"
+"    mov r3, r14\n"
+"4:  mov.l @r7, r0\n"
+"    mov.l r14, @r12\n"
+"    mov.l r0, @(16, r12)\n"
+"    mov.l @(4, r7), r0\n"
+"    mov.l r0, @(20, r12)\n"
+"3:  dmuls.l r1, r13\n"
+"    mov.l @(16, r7), r0\n"              /* cx */
+"    sts mach, r1\n"
+"    dmuls.l r2, r13\n"
+"    add r0, r1\n"
+"    mov.l @(20, r7), r0\n"              /* cy */
+"    mov #0, r13\n"
+"    sts mach, r2\n"
+"    add r0, r2\n"
+"    mov.l @(24, r7), r0\n"              /* outside horizontally (x < 0 or x > right): LEFT 1 or RIGHT 2 */
+"    cmp/hi r0, r1\n"
+"    bf 5f\n"
+"    cmp/pz r1\n"
+"    movt r13\n"
+"    add #1, r13\n"
+"5:  mov.l @(28, r7), r0\n"              /* vertically: TOP 4 or BOTTOM 8 */
+"    cmp/hi r0, r2\n"
+"    bf 6f\n"
+"    cmp/pz r2\n"
+"    movt r0\n"
+"    add #1, r0\n"
+"    shll2 r0\n"
+"    or r0, r13\n"
+"6:  tst r13, r13\n"                     /* outside: maybe very far */
+"    bf 20f\n"
+"7:  mov.l @(12, r7), r0\n"              /* behind the near plane: NEAR */
+"    cmp/gt r0, r10\n"
+"    bt 8f\n"
+"    mov #32, r0\n"
+"    or r0, r13\n"
+"8:  shll16 r1\n"                        /* the packed vertex */
+"    extu.w r2, r2\n"
+"    or r2, r1\n"
+"    mov #-128, r0\n"
+"    and r0, r11\n"
+"    mov.l r1, @r6\n"
+"    or r13, r11\n"
+"    mov.l @(52, r7), r0\n"              /* out_step */
+"    mov.l r11, @(4, r6)\n"
+"    tst r5, r5\n"
+"    bf.s 2b\n"
+"    add r0, r6\n"
+"    mov.l @r15+, r14\n"
+"    mov.l @r15+, r13\n"
+"    mov.l @r15+, r12\n"
+"    mov.l @r15+, r11\n"
+"    mov.l @r15+, r10\n"
+"    mov.l @r15+, r9\n"
+"    rts\n"
+"    mov.l @r15+, r8\n"
+     /* very far from the screen (more than JO_3D_CLAMPED_CELL_LIMIT from its center): at the limit; in front of the near
+        plane, GUARD */
+"20: mov.l @(32, r7), r0\n"
+"    cmp/gt r0, r1\n"
+"    bt 21f\n"
+"    mov.l @(36, r7), r0\n"
+"    cmp/gt r1, r0\n"
+"    bt 21f\n"
+"    mov.l @(40, r7), r0\n"
+"    cmp/gt r0, r2\n"
+"    bt 21f\n"
+"    mov.l @(44, r7), r0\n"
+"    cmp/gt r2, r0\n"
+"    bf 7b\n"
+"21: mov.l @(32, r7), r0\n"
+"    cmp/gt r0, r1\n"
+"    bf 22f\n"
+"    mov r0, r1\n"
+"22: mov.l @(36, r7), r0\n"
+"    cmp/gt r1, r0\n"
+"    bf 23f\n"
+"    mov r0, r1\n"
+"23: mov.l @(40, r7), r0\n"
+"    cmp/gt r0, r2\n"
+"    bf 24f\n"
+"    mov r0, r2\n"
+"24: mov.l @(44, r7), r0\n"
+"    cmp/gt r2, r0\n"
+"    bf 25f\n"
+"    mov r0, r2\n"
+"25: mov.l @(12, r7), r0\n"
+"    cmp/gt r0, r10\n"
+"    bf 7b\n"
+"    mov #16, r0\n"
+"    bra 7b\n"
+"    or r0, r13\n"
+"    .align 2\n"
+"99: .long 0xFFFFFF00\n"
+);
+
+/** @brief Draw a cell of a grid (or a part of a cell) that is not lean (see jo_3d_grid_run() for the others): by
+ *  jo_3d_emit_part() or jo_3d_emit_polygon_call()
+ *  @param q The corners A, B, C, D (projected)
+ *  @param words Texture words (the texture, its smaller copy or a tile)
+ *  @param colors Gouraud colors of the corners (jo_3d_grid.shaded), JO_NULL: the table of the polygon
+ *  @param borders Its edges on the edges of the polygon (or of the strip, see jo_3d_emit_grid()), grown by 1 pixel
+ *  @return false if the command table is full
+ */
+static bool                                 jo_3d_grid_cell(jo_3d_grid * const g, jo_3d_vertex *q0, jo_3d_vertex *q1, jo_3d_vertex *q2,
+                                                            jo_3d_vertex *q3, const unsigned int words, const unsigned short * const colors,
+                                                            const unsigned int borders)
+{
+    jo_3d_cpu_context                       *ctx;
+    jo_3d_vertex                            grown[4];
+    jo_3d_vertex                            *quad[4];
+    unsigned short                          swapped[4];
+    bool                                    result;
+
+    // (out of a side of the screen or behind the near plane)
+    if ((q0->zc & q1->zc & q2->zc & q3->zc) & (JO_3D_CODE_SCREEN | JO_3D_CODE_NEAR))
+        return (true);
+    ctx = g->s.ctx;
+    if (borders != 0 && g->grow)
+    {
+        quad[0] = q0;
+        quad[1] = q1;
+        quad[2] = q2;
+        quad[3] = q3;
+        jo_3d_grow_borders(quad, grown, borders);
+        q0 = &grown[0];
+        q1 = &grown[1];
+        q2 = &grown[2];
+        q3 = &grown[3];
+    }
+    ctx->texture_words = words;
+    if (g->fast)
+    {
+        if (g->mirrored)
+        {
+            if (colors != JO_NULL)
+            {
+                swapped[0] = colors[1];
+                swapped[1] = colors[0];
+                swapped[2] = colors[3];
+                swapped[3] = colors[2];
+            }
+            result = jo_3d_emit_part(&g->s, q1, q0, q3, q2, colors != JO_NULL ? swapped : JO_NULL);
+        }
+        else
+            result = jo_3d_emit_part(&g->s, q0, q1, q2, q3, colors);
+    }
+    else
+        result = jo_3d_emit_polygon_call(ctx, q0, q1, q2, q3, colors, g->s.p, g->s.a, g->s.commands, g->s.keys, g->s.reserved, g->s.used,
+                                         g->s.light);
+    ctx->texture_words = 0;
+    return (result);
+}
+
+/** @brief Parts on a side of the cells of a strip of a grid (1, 2 or 4): through the near plane or very far out of the
+ *  screen, 4 (with 2, the cells near the camera were distorted: a corner of a room seen from 30 units, 20 % of the pixels
+ *  out of the tolerance of the test); spread in depth, from the distortion of its biggest cell (see
+ *  jo_3d_subdivision_level_unbudgeted()); as many as the tiles of the texture and the rows of points allow
+ *  @param top The points of the row above the strip
+ *  @param bottom The points of the row under it
+ *  @param n Cells
+ *  @param any The outcodes of its points (or)
+ */
+static int                                  jo_3d_grid_strip_parts(const jo_3d_grid * const g, const jo_3d_vertex * const top,
+                                                                   const jo_3d_vertex * const bottom, const int n, const unsigned int any,
+                                                                   const jo_fixed zmin, const jo_fixed zmax)
+{
+    int                                     levels;
+    int                                     size;
+    int                                     limit;
+    int                                     error;
+    int                                     parts;
+    int                                     k;
+    int                                     i;
+
+    levels = JO_3D_TILE_LEVEL_COUNT(g->tiles);
+    if (levels == 0)
+        return (1);
+    // (through the near plane, or very far out of the screen: its cells cut, the parts out of the screen skipped, the parts
+    // through the near plane clipped)
+    if (any & (JO_3D_CODE_NEAR | JO_3D_CODE_GUARD))
+        parts = 4;
+    else
+    {
+        // (the depths of the strip spread: the biggest cell on the screen, its distortion; see
+        // jo_3d_subdivision_level_unbudgeted())
+        if (zmax - zmin < JO_DIV_BY_8(zmin))
+            return (1);
+        // (the cells of a row grow or shrink from one end to the other: its first, middle and last cells)
+        JO_ZERO(size);
+        for (JO_ZERO(k); k < 3; ++k)
+        {
+            i = k == 0 ? 0 : (k == 1 ? JO_DIV_BY_2(n) : n - 1);
+            size = JO_MAX(size, JO_ABS(JO_3D_VERTEX_X(&top[i + 1]) - JO_3D_VERTEX_X(&top[i])));
+            size = JO_MAX(size, JO_ABS(JO_3D_VERTEX_X(&bottom[i + 1]) - JO_3D_VERTEX_X(&bottom[i])));
+            size = JO_MAX(size, JO_ABS(JO_3D_VERTEX_Y(&bottom[i]) - JO_3D_VERTEX_Y(&top[i])));
+        }
+        limit = g->tiles->error != 0 ? g->tiles->error : JO_3D_SUBDIVISION_ERROR;
+        if (size < JO_MULT_BY_4(limit))
+            return (1);
+        error = jo_3d_slide_error(size, zmin, zmax);
+        if (error <= limit)
+            return (1);
+        parts = error > JO_MULT_BY_2(limit) ? 4 : 2;
+    }
+    if (parts == 4 && (levels < 2 || 4 * n + 1 > JO_3D_GRID_ROW_MAX))
+        parts = 2;
+    if (2 * n + 1 > JO_3D_GRID_ROW_MAX)
+        parts = 1;
+    return (parts);
+}
+
+/** @brief The move 1 pixel out of the edge of a run of cells from a point to the next one (see jo_3d_grow_edge(): the
+ *  normal of the edge, toward the outside, along its main axis)
+ *  @param outside 1 if the normal (Y, -X) of the edges in the order A, B, C, D points out of the run, else -1
+ *  @param move Output: the move along X and Y (one of them 0)
+ */
+static  __jo_force_inline void              jo_3d_grid_edge_move(const jo_3d_vertex * const from, const jo_3d_vertex * const to,
+                                                                 const int outside, int move[2])
+{
+    int                                     ex;
+    int                                     ey;
+
+    ex = (JO_3D_VERTEX_Y(to) - JO_3D_VERTEX_Y(from)) * outside;
+    ey = (JO_3D_VERTEX_X(from) - JO_3D_VERTEX_X(to)) * outside;
+    JO_ZERO(move[0]);
+    JO_ZERO(move[1]);
+    if (ex == 0 && ey == 0)
+        return;
+    if (JO_ABS(ex) >= JO_ABS(ey))
+        move[0] = ex > 0 ? 1 : -1;
+    else
+        move[1] = ey > 0 ? 1 : -1;
+}
+
+/** @brief Move a point of a run of cells by the moves of 2 edges, in the order of jo_3d_grow_borders() (the second one
+ *  replaces the first one along its axis): its packed position changed (the carry of Y kept out of X)
+ */
+static  __jo_force_inline void              jo_3d_grid_move_point(jo_3d_vertex * const v, const int first[2], const int second[2])
+{
+    unsigned int                            xy;
+
+    xy = (unsigned int)v->xy;
+    v->xy = (int)(((xy & 0xFFFF0000u) + ((unsigned int)(second[0] != 0 ? second[0] : first[0]) << 16)) |
+                  ((xy + (unsigned int)(second[1] != 0 ? second[1] : first[1])) & 0xFFFFu));
+}
+
+/** @brief Check if a cell of a run is big on the screen (see jo_3d_part_is_big(): not inlined, only the cells partly out of
+ *  the screen) */
+static __attribute__((noinline)) bool       jo_3d_grid_big(const jo_3d_vertex * const top, const jo_3d_vertex * const bottom)
+{
+    jo_3d_vertex                            *q[4];
+
+    q[0] = (jo_3d_vertex *)&top[0];
+    q[1] = (jo_3d_vertex *)&top[1];
+    q[2] = (jo_3d_vertex *)&bottom[1];
+    q[3] = (jo_3d_vertex *)&bottom[0];
+    return (jo_3d_part_is_big(q));
+}
+
+#ifdef JO_COMPILE_WITH_PROFILER_SUPPORT
+/** @brief Count the pixels of a cell for the profiler (see jo_3d_emit_polygon()) */
+static __attribute__((noinline)) void       jo_3d_grid_count_pixels(jo_3d_cpu_context * const ctx, const jo_vdp1_command * const c)
+{
+    ctx->pixels += (JO_MAX(JO_MAX(JO_MAX(JO_ABS(c->xd - c->xa), JO_ABS(c->yd - c->ya)), JO_MAX(JO_ABS(c->xc - c->xb), JO_ABS(c->yc - c->yb))),
+                           (int)(c->size & 0xFF)) + 1) *
+                   (JO_MAX(JO_MAX(JO_MAX(JO_ABS(c->xb - c->xa), JO_ABS(c->yb - c->ya)), JO_MAX(JO_ABS(c->xc - c->xd), JO_ABS(c->yc - c->yd))),
+                           (int)JO_MULT_BY_8((c->size >> 8) & 0x3F)) + 1);
+}
+#endif
+
+/** @brief The 4 edges of a cell (see jo_3d_grow_borders()): a cell of a lean grid clipped by jo_3d_emit_part_of() has lean
+ *  cells on its sides that are not moved, it covers the cracks between them (a pixel of the background was seen) */
+# define JO_3D_GRID_ALL_EDGES               (15u)
+
+/** @brief Most cells of a run of cells (see jo_3d_grid_run()) */
+# define JO_3D_GRID_RUN_MAX                 (JO_3D_GRID_ROW_MAX - 1)
+
+/** @brief The loop of jo_3d_grid_lean_cells() (mirrored: a constant, one loop for each case) */
+static  __jo_force_inline int               jo_3d_grid_lean_loop(jo_3d_grid_lean * const l, const jo_3d_vertex *top, const jo_3d_vertex *bottom,
+                                                                 const int first, const int count, const bool crop, unsigned char * const special,
+                                                                 const bool mirrored)
+{
+    jo_3d_command_word                      *cw;
+    unsigned short                          *key;
+    unsigned int                            any;
+    int                                     sort_key;
+    int                                     n;
+    int                                     i;
+    jo_fixed                                k;
+    jo_fixed                                z0;
+    jo_fixed                                z1;
+    jo_fixed                                z2;
+    jo_fixed                                z3;
+
+    cw = l->command;
+    key = l->key;
+    JO_ZERO(n);
+    for (JO_ZERO(i); i < count; ++i, ++top, ++bottom)
+    {
+        z0 = top[0].zc;
+        z1 = top[1].zc;
+        z2 = bottom[1].zc;
+        z3 = bottom[0].zc;
+        if ((z0 & z1 & z2 & z3) & (JO_3D_CODE_SCREEN | JO_3D_CODE_NEAR))
+            continue;
+        any = (unsigned int)(z0 | z1 | z2 | z3) & JO_3D_CODE_MASK;
+        // (through the near plane or very far out of the screen; with crop, partly out of it and big)
+        if ((any & (JO_3D_CODE_NEAR | JO_3D_CODE_GUARD)) || (crop && (any & JO_3D_CODE_SCREEN) && jo_3d_grid_big(top, bottom)))
+        {
+            special[n++] = (unsigned char)i;
+            continue;
+        }
+        if (key == l->keys_end)
+        {
+            n = -1;
+            break;
+        }
+        k = (JO_DIV_BY_4(z0) + JO_DIV_BY_4(z1) + JO_DIV_BY_4(z2) + JO_DIV_BY_4(z3)) & l->key_mask;
+        if (k < l->near_key)
+            k = l->near_key;
+        l->last_key = k;
+        sort_key = JO_FIXED_TO_INT(k) + l->depth_bias;
+        *key++ = sort_key < 0 ? 0 : (sort_key > JO_VDP1_MAX_KEY ? JO_VDP1_MAX_KEY : (unsigned short)sort_key);
+        cw[0] = l->ctrl;
+        cw[1] = any == 0 ? l->mode_inside : l->mode_clipped;
+        cw[2] = l->words[(first + i) & 3];
+        // (the back of a polygon of 2 planes: B, A, D, C as jo_3d_emit_polygon())
+        if (mirrored)
+        {
+            cw[3] = (unsigned int)top[1].xy;
+            cw[4] = (unsigned int)top[0].xy;
+            cw[5] = (unsigned int)bottom[0].xy;
+            cw[6] = (unsigned int)bottom[1].xy;
+        }
+        else
+        {
+            cw[3] = (unsigned int)top[0].xy;
+            cw[4] = (unsigned int)top[1].xy;
+            cw[5] = (unsigned int)bottom[1].xy;
+            cw[6] = (unsigned int)bottom[0].xy;
+        }
+        cw[7] = l->grda;
+#ifdef JO_COMPILE_WITH_PROFILER_SUPPORT
+        if (__jo_profile_pixels)
+            jo_3d_grid_count_pixels(l->ctx, (const jo_vdp1_command *)cw);
+#endif
+        cw += sizeof(jo_vdp1_command) / sizeof(jo_3d_command_word);
+    }
+    l->command = cw;
+    l->key = key;
+    return (n);
+}
+
+/** @brief Write the commands of the lean cells between 2 rows of points (see jo_3d_grid_cell(): the same commands, the words
+ *  of the polygon read from jo_3d_grid_lean)
+ *  @param first The index of the first cell in its run (its texture words, see jo_3d_grid_lean)
+ *  @param crop The cells partly out of the screen and big (see jo_3d_part_is_big()) left to the caller (and the cells very
+ *         far out of the screen)
+ *  @param special Output: these cells (their index)
+ *  @return Their count, -1 if the command table is full
+ */
+static __attribute__((noinline)) int        jo_3d_grid_lean_cells(jo_3d_grid_lean * const l, const jo_3d_vertex * const top,
+                                                                  const jo_3d_vertex * const bottom, const int first, const int count,
+                                                                  const bool crop, unsigned char * const special)
+{
+    return (jo_3d_grid_lean_loop(l, top, bottom, first, count, crop, special, false));
+}
+
+/** @brief jo_3d_grid_lean_cells() for the back of a polygon of 2 planes */
+static __attribute__((noinline)) int        jo_3d_grid_lean_cells_mirrored(jo_3d_grid_lean * const l, const jo_3d_vertex * const top,
+                                                                           const jo_3d_vertex * const bottom, const int first,
+                                                                           const int count, const bool crop, unsigned char * const special)
+{
+    return (jo_3d_grid_lean_loop(l, top, bottom, first, count, crop, special, true));
+}
+
+/** @brief Write the lean cells of a run of cells (about 4 times faster than jo_3d_grid_cell(), the same commands): the cells
+ *  between 2 rows of points of a grid; the points on the edges of the polygon (or of the strip) moved 1 pixel out while the
+ *  run is written (see jo_3d_grow_borders())
+ *  @param top The points of the row above
+ *  @param bottom The points of the row under
+ *  @param count Cells
+ *  @param edges The edges of the run on the edges of the polygon or of the strip: 1 above, 4 under (the first and the last
+ *         cells are always on its sides)
+ *  @param crop The cells partly out of the screen and big (see jo_3d_part_is_big()) left to the caller
+ *  @param special Output: the cells left to the caller (very far out of the screen, big, or all of them if they are not lean)
+ *  @param special_count Output: their count
+ *  @return false if the command table is full
+ */
+static bool                                 jo_3d_grid_run(jo_3d_grid * const g, jo_3d_vertex * const top, jo_3d_vertex * const bottom,
+                                                           const int count, const unsigned int edges, const bool crop, unsigned char * const special,
+                                                           int * const special_count)
+{
+    jo_3d_cpu_context                       *ctx;
+    int                                     (*cells)(jo_3d_grid_lean * const, const jo_3d_vertex * const, const jo_3d_vertex * const, const int,
+                                                     const int, const bool, unsigned char * const);
+    unsigned int                            saved_top[JO_3D_GRID_RUN_MAX + 1];
+    unsigned int                            saved_bottom[JO_3D_GRID_RUN_MAX + 1];
+    unsigned short                          *first_key;
+    int                                     moves[4][2];
+    int                                     none[2];
+    int                                     outside;
+    int                                     n;
+    int                                     i;
+
+    if (!g->lean)
+    {
+        for (JO_ZERO(i); i < count; ++i)
+            special[i] = (unsigned char)i;
+        *special_count = count;
+        return (true);
+    }
+    if (g->grow)
+    {
+        // (the side of the outside: the sign of the area of the run, its diagonals crossed)
+        outside = (JO_3D_VERTEX_X(&bottom[count]) - JO_3D_VERTEX_X(&top[0])) * (JO_3D_VERTEX_Y(&bottom[0]) - JO_3D_VERTEX_Y(&top[count])) -
+                  (JO_3D_VERTEX_X(&bottom[0]) - JO_3D_VERTEX_X(&top[count])) * (JO_3D_VERTEX_Y(&bottom[count]) - JO_3D_VERTEX_Y(&top[0])) >= 0 ? 1 : -1;
+        JO_ZERO(moves[0][0]);
+        JO_ZERO(moves[0][1]);
+        JO_ZERO(moves[2][0]);
+        JO_ZERO(moves[2][1]);
+        JO_ZERO(none[0]);
+        JO_ZERO(none[1]);
+        jo_3d_grid_edge_move(&top[count], &bottom[count], outside, moves[1]);
+        jo_3d_grid_edge_move(&bottom[0], &top[0], outside, moves[3]);
+        saved_top[0] = (unsigned int)top[0].xy;
+        saved_top[count] = (unsigned int)top[count].xy;
+        saved_bottom[0] = (unsigned int)bottom[0].xy;
+        saved_bottom[count] = (unsigned int)bottom[count].xy;
+        if (edges & 1u)
+        {
+            jo_3d_grid_edge_move(&top[0], &top[count], outside, moves[0]);
+            for (i = 1; i < count; ++i)
+            {
+                saved_top[i] = (unsigned int)top[i].xy;
+                jo_3d_grid_move_point(&top[i], moves[0], none);
+            }
+        }
+        if (edges & 4u)
+        {
+            jo_3d_grid_edge_move(&bottom[count], &bottom[0], outside, moves[2]);
+            for (i = 1; i < count; ++i)
+            {
+                saved_bottom[i] = (unsigned int)bottom[i].xy;
+                jo_3d_grid_move_point(&bottom[i], moves[2], none);
+            }
+        }
+        jo_3d_grid_move_point(&top[0], moves[0], moves[3]);
+        jo_3d_grid_move_point(&top[count], moves[0], moves[1]);
+        jo_3d_grid_move_point(&bottom[count], moves[1], moves[2]);
+        jo_3d_grid_move_point(&bottom[0], moves[2], moves[3]);
+    }
+    ctx = g->s.ctx;
+    first_key = &g->s.keys[*g->s.used];
+    g->l.command = (jo_3d_command_word *)&g->s.commands[*g->s.used];
+    g->l.key = first_key;
+    cells = g->mirrored ? jo_3d_grid_lean_cells_mirrored : jo_3d_grid_lean_cells;
+    n = cells(&g->l, top, bottom, 0, count, crop, special);
+    if (g->l.key != first_key)
+    {
+        ctx->previous_polygon_z = g->l.last_key;
+        *ctx->displayed_polygon_count = (unsigned short)(*ctx->displayed_polygon_count + (g->l.key - first_key));
+        *g->s.used += (unsigned int)(g->l.key - first_key);
+    }
+    if (g->grow)
+    {
+        for (i = (edges & 1u) ? 0 : count; i <= count; i += (edges & 1u) ? 1 : count)
+            top[i].xy = (int)saved_top[i];
+        for (i = (edges & 4u) ? 0 : count; i <= count; i += (edges & 4u) ? 1 : count)
+            bottom[i].xy = (int)saved_bottom[i];
+        top[0].xy = (int)saved_top[0];
+        bottom[0].xy = (int)saved_bottom[0];
+    }
+    *special_count = n < 0 ? 0 : n;
+    return (n >= 0);
+}
+
+// ceil(2^28 / n). For i <= 4n, rounding adds less than 64/4096 of a fixed point unit
+// after scaling, below the smallest nonzero gap to an integer (1/64). Exact even at the last point.
+#define JO_GRID_RECIP(N) (((1u << 28) + (N) - 1) / (N))
+static const unsigned int jo_3d_grid_inverse[] = {
+    0, JO_GRID_RECIP(1), JO_GRID_RECIP(2), JO_GRID_RECIP(3), JO_GRID_RECIP(4),
+    JO_GRID_RECIP(5), JO_GRID_RECIP(6), JO_GRID_RECIP(7), JO_GRID_RECIP(8),
+    JO_GRID_RECIP(9), JO_GRID_RECIP(10), JO_GRID_RECIP(11), JO_GRID_RECIP(12),
+    JO_GRID_RECIP(13), JO_GRID_RECIP(14), JO_GRID_RECIP(15), JO_GRID_RECIP(16)
+};
+#undef JO_GRID_RECIP
+_Static_assert(JO_3D_GRID_MAX <= 16 && JO_3D_BANDS_MAX <= 16, "extend the grid reciprocals");
+
+/** @brief Draw a polygon of a texture that repeats (see jo_3d_set_texture_grid()) as a grid of cells, the whole texture on
+ *  each one: the VDP1 maps a texture without perspective, on cells of a few pixels to a few dozen it doesn't fan out. Only
+ *  the 4 corners come from the transformation: the points of the grid are placed in the view space between them (a step
+ *  added from a point to the next), row by row (2 rows kept), projected (see __jo_3d_grid_project_loop()), the corners kept as
+ *  they were projected (the same as the polygons next to it). The grid is drawn strip by strip (the cells between 2 rows): out
+ *  of the screen or behind the camera, skipped; through the near plane or spread in depth, its cells in 2 x 2 or 4 x 4 parts
+ *  with the tiles of the texture (jo_3d_set_texture_grid() makes them), the rows of parts shared with the strip above; the
+ *  lean cells written in the command table a row at a time (see jo_3d_grid_run()), the others (through the near plane, very
+ *  far or big and partly out of the screen) by jo_3d_emit_part_of(); the smaller copy of the texture of each strip far away,
+ *  half as many cells on a side when a cell is smaller than JO_3D_GRID_LOD_PIXELS
+ *  @param cell Size of a cell (units)
+ */
+static bool                                 jo_3d_emit_grid(jo_3d_cpu_context * const ctx, jo_3d_vertex * const v[4], const int cell,
+                                                            const jo_fixed near_z, const jo_vdp1_window * const w, const int right,
+                                                            const int bottom, const jo_3d_polygon * const p, const jo_3d_polygon_attribute * const a,
+                                                            jo_vdp1_command * const commands, unsigned short * const keys,
+                                                            const unsigned int reserved, unsigned int * const used,
+                                                            jo_3d_light_context * const light, jo_3d_clip_context * const context)
+{
+    jo_3d_grid                              g;
+    jo_vdp1_command                         model;
+    jo_fixed                                view[4][3];
+    jo_fixed                                rows[2][JO_3D_GRID_MAX + 1][3];
+    jo_fixed                                sub[2][JO_3D_GRID_ROW_MAX][3];
+    jo_fixed                                ends[2][3];
+    jo_fixed                                end_steps[2][3];
+    jo_fixed                                step[3];
+    jo_fixed                                t;
+    jo_fixed                                f;
+    jo_fixed                                part_fraction;
+    jo_fixed                                part_step;
+    jo_fixed                                zmin;
+    jo_fixed                                zmax;
+    jo_3d_vertex                            points[2][JO_3D_GRID_MAX + 1];
+    jo_3d_vertex                            sub_points[2][JO_3D_GRID_ROW_MAX];
+    unsigned short                          colors[2][JO_3D_GRID_MAX + 1];
+    unsigned short                          table[4];
+    unsigned short                          part_colors[4];
+    const jo_texture_definition             *tile_texture;
+    unsigned int                            strip_all;
+    unsigned int                            strip_any;
+    unsigned int                            run_words[4];
+    unsigned int                            any;
+    unsigned char                           special[JO_3D_GRID_RUN_MAX];
+    jo_3d_vertex                            *quad[4];
+    jo_fixed                                (*source)[3];
+    int                                     special_count;
+    int                                     previous_parts;
+    unsigned int                            row_all[2];
+    unsigned int                            row_any[2];
+    jo_fixed                                row_zmin[2];
+    jo_fixed                                row_zmax[2];
+    int                                     n;
+    bool                                    reused;
+    unsigned int                            words;
+    unsigned int                            borders;
+    bool                                    gouraud;
+    bool                                    flat;
+    bool                                    result;
+    int                                     nu;
+    int                                     nv;
+    int                                     row;
+    int                                     top;
+    int                                     size;
+    int                                     parts;
+    int                                     count;
+    int                                     th;
+    int                                     first;
+    int                                     r;
+    int                                     i;
+    int                                     j;
+    int                                     k;
+    int                                     tx;
+    int                                     ty;
+    int                                     sub_row;
+    int                                     sub_top;
+    int                                     level;
+
+    jo_3d_ready_clip_context(ctx, w, right, bottom, context);
+    for (JO_ZERO(k); k < 4; ++k)
+        jo_3d_vertex_view(ctx, v[k], w, context->inverse_pd, view[k]);
+    // (seen from its back: one plane, nothing to draw (none of its points computed); both planes, its cells mirrored like
+    // jo_3d_emit_polygon() does)
+    g.mirrored = jo_3d_view_back_face(ctx, (const jo_fixed (*)[3])view);
+    if (g.mirrored && a->plane == JO_3D_SINGLE_PLANE)
+        return (true);
+    nu = jo_3d_grid_cells(view[0], view[1], view[3], view[2], cell);
+    nv = jo_3d_grid_cells(view[0], view[3], view[1], view[2], cell);
+    // (far away: half as many cells on a side while a cell is smaller than JO_3D_GRID_LOD_PIXELS on the screen)
+    if (!((v[0]->zc | v[1]->zc | v[2]->zc | v[3]->zc) & (JO_3D_CODE_NEAR | JO_3D_CODE_VIEW | JO_3D_CODE_GUARD)))
+    {
+        size = JO_MAX(JO_MAX(JO_ABS(JO_3D_VERTEX_X(v[1]) - JO_3D_VERTEX_X(v[0])), JO_ABS(JO_3D_VERTEX_Y(v[1]) - JO_3D_VERTEX_Y(v[0]))),
+                      JO_MAX(JO_ABS(JO_3D_VERTEX_X(v[2]) - JO_3D_VERTEX_X(v[3])), JO_ABS(JO_3D_VERTEX_Y(v[2]) - JO_3D_VERTEX_Y(v[3]))));
+        while (nu > 1 && size < nu * JO_3D_GRID_LOD_PIXELS)
+            nu = JO_DIV_BY_2(nu + 1);
+        size = JO_MAX(JO_MAX(JO_ABS(JO_3D_VERTEX_X(v[3]) - JO_3D_VERTEX_X(v[0])), JO_ABS(JO_3D_VERTEX_Y(v[3]) - JO_3D_VERTEX_Y(v[0]))),
+                      JO_MAX(JO_ABS(JO_3D_VERTEX_X(v[2]) - JO_3D_VERTEX_X(v[1])), JO_ABS(JO_3D_VERTEX_Y(v[2]) - JO_3D_VERTEX_Y(v[1]))));
+        while (nv > 1 && size < nv * JO_3D_GRID_LOD_PIXELS)
+            nv = JO_DIV_BY_2(nv + 1);
+    }
+    gouraud = (a->draw_mode & JO_VDP1_COLOR_CALC_GOURAUD) != 0;
+    flat = !gouraud;
+    if (gouraud && ctx->light_detail == JO_NULL)
+    {
+        jo_3d_read_gouraud_table((unsigned short)(a->gouraud_table + ctx->gouraud_offset), table);
+        flat = table[0] == table[1] && table[0] == table[2] && table[0] == table[3];
+    }
+    jo_3d_set_forced_key(ctx, v, a);
+    jo_3d_init_parts(&g.s, ctx, near_z, w, right, bottom, p, a, commands, keys, reserved, used, light, context);
+    g.texture = &__jo_sprite_def[a->texture_id];
+    g.tiles = jo_3d_tiles_of(a->texture_id);
+    for (JO_ZERO(k); k < 2; ++k)
+        if (JO_3D_TILE_LEVEL_COUNT(g.tiles) > k)
+        {
+            tile_texture = jo_3d_tile_level(g.tiles, k, &th, &first);
+            g.tile_step[k] = (unsigned int)JO_DIV_BY_8(th * jo_3d_tile_line_bytes(tile_texture)) << 16;
+            g.tile_base[k] = (((unsigned int)tile_texture->adr << 16) | ((unsigned int)JO_DIV_BY_8(tile_texture->width) << 8) | (unsigned int)th) +
+                             (unsigned int)first * g.tile_step[k];
+        }
+    g.projection.pd_high = *ctx->projection_distance >> 16;
+    g.projection.pd_low = *ctx->projection_distance << 16;
+    g.projection.clamp_z = JO_DIV_BY_8(near_z);
+    g.projection.near_z = near_z;
+    g.projection.cx = JO_3D_WINDOW_CX(w);
+    g.projection.cy = JO_3D_WINDOW_CY(w);
+    g.projection.right = right;
+    g.projection.bottom = bottom;
+    g.projection.far_right = g.projection.cx + JO_3D_CLAMPED_CELL_LIMIT;
+    g.projection.far_left = g.projection.cx - JO_3D_CLAMPED_CELL_LIMIT;
+    g.projection.far_bottom = g.projection.cy + JO_3D_CLAMPED_CELL_LIMIT;
+    g.projection.far_top = g.projection.cy - JO_3D_CLAMPED_CELL_LIMIT;
+    g.projection.view_step = sizeof(view[0]);
+    g.projection.out_step = sizeof(points[0][0]);
+    g.grow = !jo_3d_reads_frame_buffer(a->draw_mode);
+    g.shaded = gouraud && !flat;
+    // (the usual cells: not lit, no mirror, no front layer, sorted on their centers or on the key of the whole polygon)
+    g.fast = !ctx->mirror && ctx->front_shift < 0 && !jo_3d_is_lit(a) &&
+             (ctx->forced_key >= 0 || (a->sort & JO_3D_SORT_MASK) == JO_3D_SORT_CENTER);
+    // The words of the commands of the lean cells (see jo_3d_emit_polygon()): a lit polygon, one light for all its cells (one
+    // normal), applied once
+    model.pmod = (unsigned short)(a->draw_mode | ctx->clip_mode | __jo_3d_high_speed_shrink);
+    if ((a->direction & JO_VDP1_H_FLIP) && __jo_sprite_end_codes[a->texture_id])
+        model.pmod |= JO_VDP1_END_CODE_DISABLE;
+    model.colr = a->color;
+    model.grda = (model.pmod & JO_VDP1_COLOR_CALC_GOURAUD) && a->gouraud_table != 0 ? (unsigned short)(a->gouraud_table + ctx->gouraud_offset) : 0;
+    if (jo_3d_is_lit(a))
+        jo_3d_apply_light(&model, light, p, a);
+    g.l.ctrl = (unsigned int)(JO_VDP1_CMD_DISTORTED_SPRITE | (a->direction & JO_VDP1_DIRECTION_FLIP_MASK)) << 16;
+    g.l.mode_inside = ((unsigned int)(model.pmod | (ctx->clip_mode == 0 ? JO_VDP1_PRE_CLIPPING_DISABLE : 0)) << 16) | model.colr;
+    g.l.mode_clipped = ((unsigned int)model.pmod << 16) | model.colr;
+    g.l.grda = (unsigned int)model.grda << 16;
+    g.l.near_key = ctx->forced_key >= 0 ? ctx->forced_key : *ctx->near_z;
+    g.l.key_mask = ctx->forced_key >= 0 ? 0 : ~JO_3D_CODE_MASK;
+    g.l.depth_bias = *ctx->depth_bias;
+    g.l.keys_end = &keys[reserved];
+    g.l.ctx = ctx;
+    g.lean = !ctx->mirror && ctx->front_shift < 0 && (ctx->forced_key >= 0 || (a->sort & JO_3D_SORT_MASK) == JO_3D_SORT_CENTER) &&
+             !g.shaded && !jo_3d_lean_cells_off(ctx);
+    words = ((unsigned int)g.texture->adr << 16) | g.texture->size;
+    // (the edges A-D and B-C: a step for each row; the points of a row: a step from its end on A-D)
+    t = jo_3d_grid_inverse[nv] >> 12;
+    f = jo_3d_grid_inverse[nu] >> 12;
+    for (JO_ZERO(k); k < 3; ++k)
+    {
+        ends[0][k] = view[0][k];
+        ends[1][k] = view[1][k];
+        end_steps[0][k] = jo_fixed_mult(view[3][k] - view[0][k], t);
+        end_steps[1][k] = jo_fixed_mult(view[2][k] - view[1][k], t);
+    }
+    result = true;
+    JO_ZERO(previous_parts);
+    for (JO_ZERO(j); j <= nv && result; ++j)
+    {
+        // The row j: its ends on the edges A-D and B-C, its points between them
+        row = j & 1;
+        if (j == nv)
+            for (JO_ZERO(k); k < 3; ++k)
+            {
+                ends[0][k] = view[3][k];
+                ends[1][k] = view[2][k];
+            }
+        for (JO_ZERO(k); k < 3; ++k)
+        {
+            step[k] = jo_fixed_mult(ends[1][k] - ends[0][k], f);
+            rows[row][0][k] = ends[0][k];
+            rows[row][nu][k] = ends[1][k];
+        }
+        for (source = rows[row], i = 1; i < nu; ++i, ++source)
+        {
+            source[1][0] = source[0][0] + step[0];
+            source[1][1] = source[0][1] + step[1];
+            source[1][2] = source[0][2] + step[2];
+        }
+        for (JO_ZERO(k); k < 3; ++k)
+        {
+            ends[0][k] += end_steps[0][k];
+            ends[1][k] += end_steps[1][k];
+        }
+        __jo_3d_grid_project_loop((const jo_fixed (*)[3])rows[row], nu + 1, points[row], &g.projection);
+        // (the corners of the polygon in front of the near plane: as they were projected, the same as the polygons next to it)
+        if (j == 0 || j == nv)
+        {
+            if (!(v[j == 0 ? 0 : 3]->zc & (JO_3D_CODE_NEAR | JO_3D_CODE_VIEW | JO_3D_CODE_GUARD)))
+                points[row][0] = *v[j == 0 ? 0 : 3];
+            if (!(v[j == 0 ? 1 : 2]->zc & (JO_3D_CODE_NEAR | JO_3D_CODE_VIEW | JO_3D_CODE_GUARD)))
+                points[row][nu] = *v[j == 0 ? 1 : 2];
+        }
+        if (g.shaded)
+            for (JO_ZERO(i); i <= nu; ++i)
+                colors[row][i] = jo_3d_shade_color(ctx, table, (i * jo_3d_grid_inverse[nu]) >> 12,
+                                                   (j * jo_3d_grid_inverse[nv]) >> 12);
+        // (its outcodes and depths, for the strips above and under it: its depths go from one end to the other)
+        strip_all = ~0u;
+        JO_ZERO(strip_any);
+        for (JO_ZERO(i); i <= nu; ++i)
+        {
+            strip_all &= (unsigned int)points[row][i].zc;
+            strip_any |= (unsigned int)points[row][i].zc;
+        }
+        row_all[row] = strip_all;
+        row_any[row] = strip_any;
+        row_zmin[row] = JO_MIN(points[row][0].zc, points[row][nu].zc);
+        row_zmax[row] = JO_MAX(points[row][0].zc, points[row][nu].zc);
+        if (j == 0)
+            continue;
+        // The strip between the rows j - 1 and j: its codes and depths, its smaller copy of the texture (its cells have about the
+        // same size on the screen)
+        top = row ^ 1;
+        strip_all = row_all[top] & row_all[row];
+        strip_any = row_any[top] | row_any[row];
+        zmin = JO_MIN(row_zmin[top], row_zmin[row]);
+        zmax = JO_MAX(row_zmax[top], row_zmax[row]);
+        if (strip_all & (JO_3D_CODE_SCREEN | JO_3D_CODE_NEAR))
+        {
+            JO_ZERO(previous_parts);
+            continue;
+        }
+        strip_any &= JO_3D_CODE_MASK;
+        parts = jo_3d_grid_strip_parts(&g, points[top], points[row], nu, strip_any, zmin & ~JO_3D_CODE_MASK, zmax & ~JO_3D_CODE_MASK);
+        // (the first row of parts of the strip: the last one of the strip above, cut the same way)
+        reused = parts == previous_parts;
+        previous_parts = parts;
+        if (parts == 1)
+        {
+            run_words[0] = words;
+            if (__jo_3d_texture_flags[a->texture_id] & JO_3D_TEXTURE_HAS_MIPMAPS)
+            {
+                i = JO_DIV_BY_2(nu);
+                k = jo_3d_mipmap(a->texture_id,
+                                 JO_MAX(JO_ABS(JO_3D_VERTEX_X(&points[top][i + 1]) - JO_3D_VERTEX_X(&points[top][i])),
+                                        JO_ABS(JO_3D_VERTEX_Y(&points[top][i + 1]) - JO_3D_VERTEX_Y(&points[top][i]))),
+                                 JO_MAX(JO_ABS(JO_3D_VERTEX_X(&points[row][i]) - JO_3D_VERTEX_X(&points[top][i])),
+                                        JO_ABS(JO_3D_VERTEX_Y(&points[row][i]) - JO_3D_VERTEX_Y(&points[top][i]))));
+                run_words[0] = ((unsigned int)__jo_sprite_def[k].adr << 16) | __jo_sprite_def[k].size;
+            }
+            for (JO_ZERO(k); k < 4; ++k)
+                g.l.words[k] = run_words[0];
+            result = jo_3d_grid_run(&g, points[top], points[row], nu, (j == 1 ? 1u : 0u) | (j == nv ? 4u : 0u), true, special,
+                                    &special_count);
+            // The cells left: very far out of the screen, or big and partly out of it (clipped, or cut along its lines where it
+            // leaves the screen, see jo_3d_emit_part_of()), or not lean
+            for (JO_ZERO(r); r < special_count && result; ++r)
+            {
+                i = special[r];
+                if (g.shaded)
+                {
+                    part_colors[0] = colors[top][i];
+                    part_colors[1] = colors[top][i + 1];
+                    part_colors[2] = colors[row][i + 1];
+                    part_colors[3] = colors[row][i];
+                }
+                borders = (j == 1 ? 1u : 0u) | (i == nu - 1 ? 2u : 0u) | (j == nv ? 4u : 0u) | (i == 0 ? 8u : 0u);
+                quad[0] = &points[top][i];
+                quad[1] = &points[top][i + 1];
+                quad[2] = &points[row][i + 1];
+                quad[3] = &points[row][i];
+                any = (unsigned int)(quad[0]->zc | quad[1]->zc | quad[2]->zc | quad[3]->zc);
+                if ((any & (JO_3D_CODE_NEAR | JO_3D_CODE_GUARD)) || ((any & JO_3D_CODE_SCREEN) && jo_3d_part_is_big(quad)))
+                    result = jo_3d_emit_part_of(&g.s, &points[top][i], &points[row][i], (const jo_fixed (*)[3])&rows[top][i],
+                                                (const jo_fixed (*)[3])&rows[row][i], g.shaded ? part_colors : JO_NULL, g.texture, 0,
+                                                g.texture->height, 0, g.grow ? (g.lean ? JO_3D_GRID_ALL_EDGES : borders) : 0u);
+                else
+                    result = jo_3d_grid_cell(&g, quad[0], quad[1], quad[2], quad[3], run_words[0], g.shaded ? part_colors : JO_NULL, borders);
+            }
+            continue;
+        }
+        // The strip in parts: rows of points between its 2 rows, parts points between their points (the points of the 2 rows
+        // kept), each part with its tile; the steps from a point to the next 1/2 or 1/4 of a cell (shifts)
+        count = parts * nu + 1;
+        level = parts == 4 ? 1 : 0;
+        for (r = reused ? 1 : 0; r <= parts && result; ++r)
+        {
+            sub_row = r & 1;
+            if (r == 0 || r == parts)
+            {
+                // (the rows of the strip: their points, the points between them)
+                source = rows[r == 0 ? top : row];
+                for (JO_ZERO(i); i <= nu; ++i)
+                    for (JO_ZERO(k); k < 3; ++k)
+                        sub[sub_row][i * parts][k] = source[i][k];
+            }
+            else
+                // (a row between: its points on the lines of cells one step under the points above)
+                for (JO_ZERO(i); i <= nu; ++i)
+                    for (JO_ZERO(k); k < 3; ++k)
+                        sub[sub_row][i * parts][k] = sub[sub_row ^ 1][i * parts][k] +
+                                                     (parts == 4 ? JO_DIV_BY_4(rows[row][i][k] - rows[top][i][k]) :
+                                                                   JO_DIV_BY_2(rows[row][i][k] - rows[top][i][k]));
+            for (JO_ZERO(i); i < nu; ++i)
+                for (JO_ZERO(k); k < 3; ++k)
+                {
+                    part_step = parts == 4 ? JO_DIV_BY_4(sub[sub_row][(i + 1) * parts][k] - sub[sub_row][i * parts][k]) :
+                                             JO_DIV_BY_2(sub[sub_row][(i + 1) * parts][k] - sub[sub_row][i * parts][k]);
+                    for (tx = 1; tx < parts; ++tx)
+                        sub[sub_row][i * parts + tx][k] = sub[sub_row][i * parts + tx - 1][k] + part_step;
+                }
+            if (r == 0 || r == parts)
+            {
+                // (only the points between the points of the row: these ones are projected)
+                g.projection.view_step = parts * (int)sizeof(sub[0][0]);
+                g.projection.out_step = parts * (int)sizeof(sub_points[0][0]);
+                for (tx = 1; tx < parts; ++tx)
+                    __jo_3d_grid_project_loop((const jo_fixed (*)[3])&sub[sub_row][tx], nu, &sub_points[sub_row][tx], &g.projection);
+                g.projection.view_step = sizeof(sub[0][0]);
+                g.projection.out_step = sizeof(sub_points[0][0]);
+                for (JO_ZERO(i); i <= nu; ++i)
+                    sub_points[sub_row][i * parts] = points[r == 0 ? top : row][i];
+            }
+            else
+                __jo_3d_grid_project_loop((const jo_fixed (*)[3])sub[sub_row], count, sub_points[sub_row], &g.projection);
+            if (r == 0)
+                continue;
+            // The parts between the rows of parts r - 1 and r: the tiles of their row (in the order of the points, see
+            // jo_3d_band_texture() for the flips)
+            sub_top = sub_row ^ 1;
+            ty = g.s.flip_y ? parts - r : r - 1;
+            for (JO_ZERO(k); k < 4; ++k)
+            {
+                tx = k & (parts - 1);
+                run_words[k] = g.tile_base[level] + (unsigned int)(ty * parts + (g.s.flip_x ? parts - 1 - tx : tx)) * g.tile_step[level];
+                g.l.words[k] = run_words[k];
+            }
+            // (the edges of the polygon and of the strip: the strips next to it can have other parts, see jo_3d_grow_borders())
+            result = jo_3d_grid_run(&g, sub_points[sub_top], sub_points[sub_row], count - 1, (r == 1 ? 1u : 0u) | (r == parts ? 4u : 0u),
+                                    true, special, &special_count);
+            for (JO_ZERO(n); n < special_count && result; ++n)
+            {
+                i = special[n];
+                k = i & (parts - 1);
+                if (g.shaded)
+                {
+                    const unsigned int scale = parts == 4 ? 1u : 2u;
+                    const unsigned int du = jo_3d_grid_inverse[nu] * scale;
+                    const unsigned int dv = jo_3d_grid_inverse[nv] * scale;
+                    const jo_fixed u0 = (i * du) >> 14;
+                    const jo_fixed u1 = ((i + 1) * du) >> 14;
+
+                    t = (((j - 1) * parts + r - 1) * dv) >> 14;
+                    part_fraction = (((j - 1) * parts + r) * dv) >> 14;
+                    part_colors[0] = jo_3d_shade_color(ctx, table, u0, t);
+                    part_colors[1] = jo_3d_shade_color(ctx, table, u1, t);
+                    part_colors[2] = jo_3d_shade_color(ctx, table, u1, part_fraction);
+                    part_colors[3] = jo_3d_shade_color(ctx, table, u0, part_fraction);
+                }
+                borders = (r == 1 ? 1u : 0u) | (i == count - 2 ? 2u : 0u) | (r == parts ? 4u : 0u) | (i == 0 ? 8u : 0u);
+                // (very far out of the screen in front of the near plane, or big and partly out of it (the VDP1 would draw all its
+                // pixels): clipped or cut with the lines of its tile, see jo_3d_emit_part_of())
+                quad[0] = &sub_points[sub_top][i];
+                quad[1] = &sub_points[sub_top][i + 1];
+                quad[2] = &sub_points[sub_row][i + 1];
+                quad[3] = &sub_points[sub_row][i];
+                any = (unsigned int)(quad[0]->zc | quad[1]->zc | quad[2]->zc | quad[3]->zc);
+                if ((any & (JO_3D_CODE_NEAR | JO_3D_CODE_GUARD)) || ((any & JO_3D_CODE_SCREEN) && jo_3d_part_is_big(quad)))
+                {
+                    tile_texture = jo_3d_tile_level(g.tiles, level, &th, &first);
+                    tx = g.s.flip_x ? parts - 1 - k : k;
+                    result = jo_3d_emit_part_of(&g.s, &sub_points[sub_top][i], &sub_points[sub_row][i], (const jo_fixed (*)[3])&sub[sub_top][i],
+                                                (const jo_fixed (*)[3])&sub[sub_row][i], g.shaded ? part_colors : JO_NULL, tile_texture,
+                                                first + ty * parts + tx, th, run_words[k], g.grow ? (g.lean ? JO_3D_GRID_ALL_EDGES : borders) : 0u);
+                }
+                else
+                    result = jo_3d_grid_cell(&g, &sub_points[sub_top][i], &sub_points[sub_top][i + 1], &sub_points[sub_row][i + 1],
+                                             &sub_points[sub_row][i], run_words[k], g.shaded ? part_colors : JO_NULL, borders);
+            }
+        }
+    }
+
+    jo_3d_end_parts(ctx, v);
+    return (result);
+}
+
+/** @brief Draw a polygon in bands of the lines of its texture (see jo_3d_band_count()): the points of its edges A-D and B-C at
+ *  each band in the view space, projected (its own corners kept as they were projected: the same as the polygons next to
+ *  it), each band with its lines of the texture (their address and their count: no copy), its gouraud colors, its own
+ *  sort key; the edges on the edges of the polygon 1 pixel bigger (see jo_3d_grow_borders(): its new points on its edges are
+ *  not exactly on the edges of the polygons next to it)
+ *  @param n Bands
+ */
+static bool                                 jo_3d_emit_bands(jo_3d_cpu_context * const ctx, jo_3d_vertex * const v[4], const int n,
+                                                                      const jo_fixed near_z, const jo_vdp1_window * const w, const int right,
+                                                                      const int bottom, const jo_3d_polygon * const p,
+                                                                      const jo_3d_polygon_attribute * const a, jo_vdp1_command * const commands,
+                                                                      unsigned short * const keys, const unsigned int reserved,
+                                                                      unsigned int * const used, jo_3d_light_context * const light,
+                                                                      jo_3d_clip_context * const context, const bool turned)
+{
+    const jo_texture_definition             *texture;
+    jo_3d_vertex                            edge[JO_3D_BANDS_MAX + 1][2];
+    jo_fixed                                points[JO_3D_BANDS_MAX + 1][2][3];
+    jo_fixed                                view[4][3];
+    unsigned short                          colors[JO_3D_BANDS_MAX + 1][2];
+    unsigned short                          table[4];
+    unsigned short                          part_colors[4];
+    jo_3d_subdivision                       s;
+    unsigned int                            band_step;
+    unsigned int                            borders;
+    bool                                    gouraud;
+    bool                                    flat;
+    bool                                    grow;
+    bool                                    result;
+    jo_fixed                                t;
+    int                                     lines;
+    int                                     band;
+    int                                     j;
+    int                                     k;
+
+    jo_3d_ready_clip_context(ctx, w, right, bottom, context);
+    for (JO_ZERO(k); k < 4; ++k)
+        jo_3d_vertex_view(ctx, v[k], w, context->inverse_pd, view[k]);
+    gouraud = (a->draw_mode & JO_VDP1_COLOR_CALC_GOURAUD) != 0;
+    if (gouraud)
+    {
+        jo_3d_read_gouraud_table((unsigned short)(a->gouraud_table + ctx->gouraud_offset), table);
+        // (the turned copy: the corners D, A, B, C)
+        if (turned)
+        {
+            part_colors[0] = table[3];
+            table[3] = table[2];
+            table[2] = table[1];
+            table[1] = table[0];
+            table[0] = part_colors[0];
+        }
+    }
+    flat = !gouraud || (table[0] == table[1] && table[0] == table[2] && table[0] == table[3]);
+    // Band counts are powers of two, so the step and the line count are exact.
+    const jo_fixed band_fraction = jo_3d_grid_inverse[n] >> 12;
+    // The points of the edges A-D (left) and B-C (right) at each band (its own corners: as they were projected)
+    for (JO_ZERO(j); j <= n; ++j)
+    {
+        t = j * band_fraction;
+        for (JO_ZERO(k); k < 3; ++k)
+        {
+            points[j][0][k] = view[0][k] + jo_fixed_mult(view[3][k] - view[0][k], t);
+            points[j][1][k] = view[1][k] + jo_fixed_mult(view[2][k] - view[1][k], t);
+        }
+        if (j == 0 || j == n)
+        {
+            jo_3d_copy_texture_vertex(&edge[j][0], v[j == 0 ? 0 : 3], right, bottom, jo_3d_texture_guard_band(ctx));
+            jo_3d_copy_texture_vertex(&edge[j][1], v[j == 0 ? 1 : 2], right, bottom, jo_3d_texture_guard_band(ctx));
+        }
+        else
+            jo_3d_project_points(edge[j], (const jo_fixed (*)[3])points[j], 2, near_z, w, right, bottom, jo_3d_texture_guard_band(ctx),
+                                 *ctx->projection_distance);
+        if (gouraud)
+            jo_3d_subdivision_row_colors(colors[j], table, flat, t, JO_FIXED_1, 1, j);
+    }
+    jo_3d_set_forced_key(ctx, v, a);
+    texture = &__jo_sprite_def[jo_3d_band_texture(v, (unsigned int)(v[0]->zc | v[1]->zc | v[2]->zc | v[3]->zc), a)];
+    lines = (texture->height * band_fraction) >> 16;
+    band_step = (unsigned int)JO_DIV_BY_8(lines * jo_3d_tile_line_bytes(texture)) << 16;
+    grow = !jo_3d_reads_frame_buffer(a->draw_mode);
+    // (the bands are the tiles of a sprite of one column)
+    jo_3d_init_parts(&s, ctx, near_z, w, right, bottom, p, a, commands, keys, reserved, used, light, context);
+    result = true;
+    for (JO_ZERO(j); j < n && result; ++j)
+    {
+        if (gouraud)
+        {
+            part_colors[0] = colors[j][0];
+            part_colors[1] = colors[j][1];
+            part_colors[2] = colors[j + 1][1];
+            part_colors[3] = colors[j + 1][0];
+        }
+        // (the vertical flip: the bands of the texture read from its bottom)
+        band = s.flip_y ? n - 1 - j : j;
+        borders = grow ? (2u | 8u | (j == 0 ? 1u : 0u) | (j == n - 1 ? 4u : 0u)) : 0u;
+        result = jo_3d_emit_part_of(&s, edge[j], edge[j + 1], (const jo_fixed (*)[3])points[j], (const jo_fixed (*)[3])points[j + 1],
+                                    gouraud ? part_colors : JO_NULL, texture, band, lines,
+                                    (((unsigned int)texture->adr << 16) | ((unsigned int)JO_DIV_BY_8(texture->width) << 8) | (unsigned int)lines) +
+                                    (unsigned int)band * band_step, borders);
+    }
+    jo_3d_end_parts(ctx, v);
+    return (result);
+}
+
+/** @brief The drawing of the polygons of the textures that repeat (jo_3d_emit_grid()): set by jo_3d_set_texture_grid(), a game
+ *  without such a texture has not the code of the grids in its program (removed by the link: the high work RAM to the game) */
+static bool                                 (*__jo_3d_grid_emitter)(jo_3d_cpu_context * const, jo_3d_vertex * const [4], const int,
+                                                                    const jo_fixed, const jo_vdp1_window * const, const int, const int,
+                                                                    const jo_3d_polygon * const, const jo_3d_polygon_attribute * const,
+                                                                    jo_vdp1_command * const, unsigned short * const, const unsigned int,
+                                                                    unsigned int * const, jo_3d_light_context * const,
+                                                                    jo_3d_clip_context * const) = JO_NULL;
+
+/** @brief Draw a polygon in bands (see jo_3d_band_count()): the bands of its texture, or of the copy of its texture turned by
+ *  90 degrees (JO_3D_BANDS_TURNED, see jo_3d_set_texture_bands_turned()) from its corners D, A, B, C (the same winding), its
+ *  flips swapped (the columns of the texture are the lines of the copy)
+ *  @param level Bands, with JO_3D_BANDS_TURNED
+ */
+static __attribute__((noinline)) bool       jo_3d_emit_banded_polygon(jo_3d_cpu_context * const ctx, jo_3d_vertex * const v[4], const int level,
+                                                                      const jo_fixed near_z, const jo_vdp1_window * const w, const int right,
+                                                                      const int bottom, const jo_3d_polygon * const p,
+                                                                      const jo_3d_polygon_attribute * const a, jo_vdp1_command * const commands,
+                                                                      unsigned short * const keys, const unsigned int reserved,
+                                                                      unsigned int * const used, jo_3d_light_context * const light,
+                                                                      jo_3d_clip_context * const context)
+{
+    jo_3d_polygon_attribute                 turned;
+    jo_3d_vertex                            *corners[4];
+
+    if (level & JO_3D_GRID_LEVEL)
+        return (__jo_3d_grid_emitter(ctx, v, __jo_3d_tiles[a->texture_id]->cell, near_z, w, right, bottom, p, a, commands, keys, reserved,
+                                     used, light, context));
+    if (!(level & JO_3D_BANDS_TURNED))
+        return (jo_3d_emit_bands(ctx, v, level, near_z, w, right, bottom, p, a, commands, keys, reserved, used, light, context, false));
+    turned = *a;
+    turned.texture_id = __jo_3d_tiles[a->texture_id]->sprite[0];
+    turned.direction = (unsigned short)((a->direction & ~JO_VDP1_DIRECTION_FLIP_MASK) | ((a->direction & 0x10) ? 0x20 : 0) |
+                                        ((a->direction & 0x20) ? 0x10 : 0));
+    corners[0] = v[3];
+    corners[1] = v[0];
+    corners[2] = v[1];
+    corners[3] = v[2];
+    return (jo_3d_emit_bands(ctx, corners, level & ~JO_3D_BANDS_TURNED, near_z, w, right, bottom, p, &turned, commands, keys, reserved, used,
+                             light, context, true));
 }
 
 /** @brief The tiles of a 16 colors texture (see jo_3d_set_texture_subdivision()): 2 pixels per byte, the same table */
@@ -6473,13 +9412,12 @@ static bool                                 jo_3d_set_texture_subdivision_4bits(
     {
         // The width of a texture is a multiple of 8 pixels, and a tile starts at a multiple of 8 bytes (the unit of the
         // addresses of the VDP1); a part of a tile of 8 pixels (4 bytes a line) starts at an even line (see
-        // jo_3d_emit_near_tile(); 16 pixels at least before: the doors of a level, 16 pixels wide strips,
+        // jo_3d_cell_texture_words(); 16 pixels at least before: the doors of a level, 16 pixels wide strips,
         // had no tiles, cut by the near plane they got their whole texture: the texture squashed)
         tw = texture->width / n;
         th = texture->height / n;
-        // (8 pixels only for the first level: a texture of 16 pixels; a wider one keeps its levels of 16 pixels at least,
-        // the sprites and the VRAM of the tiles are counted)
-        if (JO_MOD_POW2(tw, level == 0 ? 8 : 16) != 0 || tw == 0 || th == 0 || JO_MOD_POW2(th * tw / 2, 8) != 0)
+        // (tiles of 8 pixels at every level: the 4 x 4 tiles of a texture of 32 pixels too)
+        if (JO_MOD_POW2(tw, 8) != 0 || tw == 0 || th == 0 || JO_MOD_POW2(th * tw / 2, 8) != 0)
             break;
         // The tiles one under the other: tile (i, j) from the line (j * n + i) * th
         data = (unsigned char *)jo_malloc(tw * th * n * n / 2);
@@ -6563,7 +9501,7 @@ static bool                                 jo_3d_make_texture_subdivision(const
 
     if (sprite_id < 0 || sprite_id >= JO_MAX_SPRITE)
         return (false);
-    if (__jo_3d_tiles[sprite_id] != JO_NULL && __jo_3d_tiles[sprite_id]->levels != 0)
+    if (__jo_3d_tiles[sprite_id] != JO_NULL && JO_3D_TILE_LEVEL_COUNT(__jo_3d_tiles[sprite_id]) != 0)
         return (true);
     // RGB, 256 colors and 16 colors textures (the tiles are copies of parts of the texture in the VRAM, a 16 colors tile
     // uses the color lookup table of the texture, a 256 colors one the bank of the polygon)
@@ -6611,26 +9549,13 @@ bool                                        jo_3d_set_texture_subdivision_fine(c
 {
     jo_3d_texture_tiles                     *tiles;
     const jo_texture_definition             *texture;
-    const unsigned char                     *pixels;
     unsigned char                           *data;
     jo_img                                  img;
     jo_img_8bits                            img8;
     bool                                    four_bits;
     bool                                    eight_bits;
     int                                     fw;
-    int                                     th8;
     int                                     height;
-    int                                     level;
-    int                                     n;
-    int                                     tw;
-    int                                     th;
-    int                                     row;
-    int                                     col;
-    int                                     c;
-    int                                     i;
-    int                                     j;
-    int                                     x;
-    int                                     y;
     int                                     id;
 
     if (sprite_id < 0 || sprite_id >= JO_MAX_SPRITE)
@@ -6652,48 +9577,13 @@ bool                                        jo_3d_set_texture_subdivision_fine(c
     texture = &__jo_sprite_def[sprite_id];
     four_bits = __jo_sprite_pic[sprite_id].color_mode == JO_VDP1_TEXTURE_SIZE_SHIFT_16_COLORS;
     eight_bits = __jo_sprite_pic[sprite_id].color_mode == JO_VDP1_TEXTURE_SIZE_SHIFT_256_COLORS;
-    // The width of the tiles in the sprite: the one of the 8 x 8 tiles, 8 pixels at least (16 for 16 colors: a line of 8
-    // bytes, the unit of the addresses of the VDP1, see jo_3d_emit_near_tile()); a narrower tile has each texel repeated
-    // (the VDP1 spreads the width of the tile over the line: the same place on the screen)
-    fw = JO_MAX(texture->width / 8, four_bits ? 16 : 8);
-    if (JO_MOD_POW2(texture->width, 16) != 0 || JO_MOD_POW2(texture->height, 16) != 0 || fw % (texture->width / 8) != 0 ||
-        fw % (texture->width / 16) != 0)
+    if ((fw = jo_3d_fine_tiles_width(texture, __jo_sprite_pic[sprite_id].color_mode)) == 0)
         return (false);
-    th8 = texture->height / 8;
-    height = 64 * th8 + 256 * (th8 / 2);
+    height = JO_3D_FINE_SPRITE_LINES_PER_8 * JO_DIV_BY_8(texture->height);
     data = (unsigned char *)jo_malloc(four_bits ? fw * height / 2 : eight_bits ? fw * height : fw * height * (int)sizeof(jo_color));
     if (data == JO_NULL)
         return (false);
-    pixels = (const unsigned char *)(JO_VDP1_VRAM + JO_MULT_BY_8(texture->adr));
-    // The 8 x 8 tiles then the 16 x 16 tiles, each one under the other: tile (i, j) of a level from the line
-    // first + (j * n + i) * th
-    for (row = 0, level = 2; level < JO_3D_TILE_FINE_LEVELS; ++level)
-    {
-        n = jo_3d_tiles_per_side(level);
-        tw = texture->width / n;
-        th = texture->height / n;
-        for (JO_ZERO(j); j < n; ++j)
-            for (JO_ZERO(i); i < n; ++i)
-                for (JO_ZERO(y); y < th; ++y, ++row)
-                    for (JO_ZERO(x); x < fw; ++x)
-                    {
-                        col = i * tw + x / (fw / tw);
-                        if (four_bits)
-                        {
-                            // (the first pixel of a byte in its high 4 bits)
-                            c = pixels[((j * th + y) * texture->width + col) >> 1];
-                            c = (col & 1) ? (c & 0xF) : (c >> 4);
-                            if (x & 1)
-                                data[(row * fw + x) >> 1] |= (unsigned char)c;
-                            else
-                                data[(row * fw + x) >> 1] = (unsigned char)(c << 4);
-                        }
-                        else if (eight_bits)
-                            data[row * fw + x] = pixels[(j * th + y) * texture->width + col];
-                        else
-                            ((jo_color *)data)[row * fw + x] = ((const jo_color *)pixels)[(j * th + y) * texture->width + col];
-                    }
-    }
+    jo_3d_fine_tiles_lines(texture, __jo_sprite_pic[sprite_id].color_mode, fw, jo_3d_fine_line_to_buffer, data);
     if (four_bits)
         id = __jo_sprite_add_4bits(data, fw, height, __jo_sprite_lut[sprite_id]);
     else if (eight_bits)
@@ -6774,6 +9664,137 @@ void                                        jo_3d_set_texture_subdivision_error(
     jo_3d_update_texture_flags(sprite_id);
 }
 
+void                                        jo_3d_set_texture_bands(const int sprite_id, const bool enabled)
+{
+    jo_3d_texture_tiles                     *tiles;
+
+    if (sprite_id < 0 || sprite_id >= JO_MAX_SPRITE || (!enabled && __jo_3d_tiles[sprite_id] == JO_NULL))
+        return;
+#ifdef JO_DEBUG
+    if (__JO_SPRITE_IS_MISSING(sprite_id))
+        return;
+#endif
+    // (a texture whose height can't be cut in bands: none)
+    if (enabled && (__jo_sprite_def[sprite_id].height < 2 || JO_MOD_POW2(__jo_sprite_def[sprite_id].height, 2) != 0))
+        return;
+    if ((tiles = jo_3d_tiles_for_write(sprite_id)) == JO_NULL)
+        return;
+    if (enabled)
+        tiles->levels |= JO_3D_TILES_BANDS;
+    else
+        tiles->levels &= (unsigned char)~JO_3D_TILES_BANDS;
+    jo_3d_update_texture_flags(sprite_id);
+}
+
+bool                                        jo_3d_set_texture_bands_turned(const int sprite_id)
+{
+    jo_3d_texture_tiles                     *tiles;
+    const jo_texture_definition             *texture;
+    const unsigned char                     *pixels;
+    unsigned char                           *data;
+    jo_img                                  img;
+    jo_img_8bits                            img8;
+    int                                     mode;
+    int                                     width;
+    int                                     height;
+    int                                     x;
+    int                                     y;
+    int                                     id;
+    int                                     texel;
+
+    if (sprite_id < 0 || sprite_id >= JO_MAX_SPRITE)
+        return (false);
+#ifdef JO_DEBUG
+    if (__JO_SPRITE_IS_MISSING(sprite_id))
+        return (false);
+#endif
+    jo_3d_set_texture_bands(sprite_id, true);
+    tiles = __jo_3d_tiles[sprite_id];
+    if (tiles == JO_NULL || !(tiles->levels & JO_3D_TILES_BANDS) || JO_3D_TILE_LEVEL_COUNT(tiles) != 0)
+        return (false);
+    if (tiles->levels & JO_3D_TILES_TURNED)
+        return (true);
+    texture = &__jo_sprite_def[sprite_id];
+    mode = __jo_sprite_pic[sprite_id].color_mode;
+    width = texture->width;
+    height = texture->height;
+    // (the lines of the copy: the columns of the texture, a multiple of 8 pixels (16 for 16 colors: 8 bytes))
+    if (JO_MOD_POW2(height, mode == JO_VDP1_TEXTURE_SIZE_SHIFT_16_COLORS ? 16 : 8) != 0)
+        return (false);
+    pixels = (const unsigned char *)(JO_VDP1_VRAM + JO_MULT_BY_8(texture->adr));
+    // The texel (x, y) of the copy: the texel (y, height - 1 - x) of the texture
+    if (mode == JO_VDP1_TEXTURE_SIZE_SHIFT_32K_COLORS)
+    {
+        img.width = (unsigned short)height;
+        img.height = (unsigned short)width;
+        img.data = (jo_color *)jo_malloc(width * height * sizeof(jo_color));
+        if (img.data == JO_NULL)
+            return (false);
+        for (JO_ZERO(y); y < width; ++y)
+            for (JO_ZERO(x); x < height; ++x)
+                img.data[y * height + x] = ((const jo_color *)pixels)[(height - 1 - x) * width + y];
+        id = jo_sprite_add(&img);
+        jo_free(img.data);
+    }
+    else if (mode == JO_VDP1_TEXTURE_SIZE_SHIFT_256_COLORS)
+    {
+        data = (unsigned char *)jo_malloc(width * height);
+        if (data == JO_NULL)
+            return (false);
+        for (JO_ZERO(y); y < width; ++y)
+            for (JO_ZERO(x); x < height; ++x)
+                data[y * height + x] = pixels[(height - 1 - x) * width + y];
+        img8.width = (unsigned short)height;
+        img8.height = (unsigned short)width;
+        img8.data = data;
+        id = jo_sprite_add_8bits_image(&img8);
+        jo_free(data);
+    }
+    else if (mode == JO_VDP1_TEXTURE_SIZE_SHIFT_16_COLORS)
+    {
+        data = (unsigned char *)jo_malloc(JO_DIV_BY_2(width * height));
+        if (data == JO_NULL)
+            return (false);
+        jo_memset(data, 0, JO_DIV_BY_2(width * height));
+        for (JO_ZERO(y); y < width; ++y)
+            for (JO_ZERO(x); x < height; ++x)
+            {
+                texel = pixels[JO_DIV_BY_2((height - 1 - x) * width + y)];
+                texel = (y & 1) ? (texel & 0xF) : JO_DIV_BY_16(texel);
+                data[JO_DIV_BY_2(y * height + x)] |= (unsigned char)((x & 1) ? texel : JO_MULT_BY_16(texel));
+            }
+        id = __jo_sprite_add_4bits(data, (unsigned short)height, (unsigned short)width, __jo_sprite_lut[sprite_id]);
+        jo_free(data);
+    }
+    else
+        return (false);
+    if (id < 0)
+        return (false);
+    tiles->sprite[0] = (unsigned short)id;
+    tiles->levels |= JO_3D_TILES_TURNED;
+    return (true);
+}
+
+void                                        jo_3d_set_texture_grid(const int sprite_id, const int cell)
+{
+    jo_3d_texture_tiles                     *tiles;
+
+    if (sprite_id < 0 || sprite_id >= JO_MAX_SPRITE || cell < 0 || cell > 0xFFFF || (cell == 0 && __jo_3d_tiles[sprite_id] == JO_NULL))
+        return;
+#ifdef JO_DEBUG
+    if (__JO_SPRITE_IS_MISSING(sprite_id))
+        return;
+#endif
+    // (the cells near the camera in tiles: see jo_3d_emit_grid())
+    if (cell != 0)
+        jo_3d_make_texture_subdivision(sprite_id);
+    if ((tiles = jo_3d_tiles_for_write(sprite_id)) == JO_NULL)
+        return;
+    tiles->cell = (unsigned short)cell;
+    __jo_3d_grid_emitter = jo_3d_emit_grid;
+    jo_3d_update_texture_flags(sprite_id);
+}
+
 bool                                        jo_3d_set_texture_subdivision_near_only(const int sprite_id)
 {
     if (sprite_id < 0 || sprite_id >= JO_MAX_SPRITE)
@@ -6796,7 +9817,7 @@ bool                                        jo_3d_set_texture_subdivision_near_o
 ** Loop of the polygons of an object: the assembly loop __jo_3d_polygon_loop() tests the polygons and emits the common ones
 ** (all the vertices projected, no subdivision, front face, rejected back face or back face of a dual plane polygon that is not
 ** half transparent, sorted by their depths, a texture with its smaller copies or a color, without JO_3D_USE_LIGHT). The others
-** go through __jo_3d_draw_polygon_slow() (C). The C loop is used when the CPU context needs it: mirror, front layer, forced
+** go through __jo_3d_draw_polygon_slow() (C). The C loop is used when the CPU context needs it: front layer, forced
 ** sort key and tile of a part (subdivided polygons), tint, environment map, pixel count of the profiler.
 */
 
@@ -7019,6 +10040,9 @@ typedef struct
     bool                                    env_ready;
 }                                           jo_3d_draw_state;
 
+/** @brief jo_3d_polygon_loop.mirror in a reflected view: the loop reverses the sign of an area with it ((area ^ -1) - -1) */
+# define JO_3D_LOOP_MIRRORED                (-1)
+
 /** @brief Parameters of __jo_3d_polygon_loop() (the offsets are used by the assembly) */
 typedef struct
 {
@@ -7056,8 +10080,10 @@ typedef struct
     int                                     palette_light_stride; // 92
     const unsigned char                     *light_clamp;   // 96: jo_3d_light_clamp
     unsigned int                            hires;          // 100: __jo_screen.hires (no gouraud for the lit textures)
+    int                                     mirror;         // 104: JO_3D_LOOP_MIRRORED in a reflected view (the front faces are
+                                                            // counterclockwise, see jo_3d_set_mirror()), 0 otherwise
 #ifdef JO_COMPILE_WITH_3D_CEL_SHADING_SUPPORT
-    const unsigned char                     *light_bands;   // 104: the level of each level (see jo_3d_set_light_bands())
+    const unsigned char                     *light_bands;   // 108: the level of each level (see jo_3d_set_light_bands())
 #endif
 }                                           jo_3d_polygon_loop;
 _Static_assert(__builtin_offsetof(jo_3d_polygon_loop, gouraud_offset) == 52, "__jo_3d_polygon_loop: offset of gouraud_offset");
@@ -7071,14 +10097,16 @@ _Static_assert(__builtin_offsetof(jo_3d_polygon_loop, attributes) == 80 && __bui
                __builtin_offsetof(jo_3d_polygon_loop, palette_light_stride) == 92 &&
                __builtin_offsetof(jo_3d_polygon_loop, light_clamp) == 96 && __builtin_offsetof(jo_3d_polygon_loop, hires) == 100,
                "__jo_3d_polygon_loop: offsets of the light");
+_Static_assert(__builtin_offsetof(jo_3d_polygon_loop, mirror) == 104, "__jo_3d_polygon_loop: offset of mirror");
 #ifdef JO_COMPILE_WITH_3D_CEL_SHADING_SUPPORT
-_Static_assert(__builtin_offsetof(jo_3d_polygon_loop, light_bands) == 104, "__jo_3d_polygon_loop: offset of light_bands");
+_Static_assert(__builtin_offsetof(jo_3d_polygon_loop, light_bands) == 108, "__jo_3d_polygon_loop: offset of light_bands");
 #endif
 /* The light in the assembly loop (label 42, as jo_3d_apply_light()): the layout of its context, the values it tests */
 _Static_assert(__builtin_offsetof(jo_3d_light_context, ready) == 0 && __builtin_offsetof(jo_3d_light_context, uniform_scale) == 1 &&
                sizeof(bool) == 1 && __builtin_offsetof(jo_3d_light_context, light) == 4 &&
                __builtin_offsetof(jo_3d_light_context, inverse_scale) == 16, "__jo_3d_polygon_loop: the light context");
-_Static_assert(JO_3D_USE_LIGHT == 8 && JO_3D_USE_PALETTE == 32 && JO_3D_USE_TEXTURE == 4, "__jo_3d_polygon_loop: the sort flags");
+_Static_assert(JO_3D_USE_LIGHT == 8 && JO_3D_USE_PALETTE == 32 && JO_3D_USE_TEXTURE == 4 && JO_3D_LIGHT_IN_DETAIL == 64,
+               "__jo_3d_polygon_loop: the sort flags");
 _Static_assert(JO_VDP1_COLOR_MODE_MASK == 0x38 && JO_VDP1_COLOR_MODE_RGB == 0x28 && JO_VDP1_COLOR_MODE_16_LOOKUP == 0x08 &&
                JO_VDP1_COLOR_MODE_16_BANK == 0 && JO_COLOR_SATURN_MSB == 0x8000 && JO_VDP1_COLOR_CALC_MASK == 7 &&
                JO_VDP1_COLOR_CALC_GOURAUD == 4 && JO_DIV_BY_8(JO_VDP1_LIGHT_TABLE_OFFSET) == 0xFFE0 &&
@@ -7269,6 +10297,10 @@ static bool                                 jo_3d_emit_sliver(const jo_3d_polygo
         low = JO_MIN(low, offset);
         high = JO_MAX(high, offset);
     }
+    // (not a line: a quad folded on the screen, see JO_3D_SLIVER_MAX_WIDTH)
+    if (high - low > JO_3D_SLIVER_MAX_WIDTH)
+        return (jo_3d_emit_polygon_call(s->ctx, v[0], v[1], v[2], v[3], JO_NULL, p, a, k->commands, k->keys, k->reserved, k->used,
+                                        s->light));
     // The strip, clockwise on the screen (a front face): from A-D (its start) to B-C (its end), the VDP1 draws it in
     // high - low + 1 lines
     if (vertical)
@@ -7302,6 +10334,106 @@ static bool                                 jo_3d_emit_sliver(const jo_3d_polygo
  *  @return false if the command table is full (or an index is invalid)
  *  @remarks Called by the assembly loop: not static (not inlined, kept by the link time optimization)
  */
+/** @brief The level of the parts of a polygon lit in detail by the point lights (a lamp near a big wall: the light of its
+ *  grid at the corners of its parts, see __jo_3d_light_details), when it is big on the screen: ctx->light_detail set to its
+ *  grid. With its texture in tiles: JO_3D_LIGHT_DETAIL x JO_3D_LIGHT_DETAIL parts (2 x 2 when it is smaller on the screen, when
+ *  its light needs no more (see JO_3D_LIGHT_DETAIL_PARTS) or with one level of tiles); its tiles asked for else. The other ways to draw it take the light of the grid where they cut
+ *  it (a texture that repeats, the near plane). A polygon without texture or a triangle: as before (the light of its corners)
+ *  @param ctx Context of the CPU
+ *  @param v Its vertices
+ *  @param any Their codes
+ *  @param polygons The polygons of the object
+ *  @param index Its index in them
+ *  @param a Its attribute
+ *  @param used The commands of the CPU (the budget of the subdivisions, see JO_3D_SUBDIVISION_BUDGET)
+ *  @param level Its level (see jo_3d_subdivision_level())
+ *  @return Its level
+ */
+static int                                  jo_3d_light_detail_level(jo_3d_cpu_context * const ctx, jo_3d_vertex * const v[4], const unsigned int any,
+                                                                     const jo_3d_polygon * const polygons, const unsigned int index,
+                                                                     const jo_3d_polygon_attribute * const a, const unsigned int used,
+                                                                     const int level)
+{
+    const jo_3d_texture_tiles               *tiles;
+    int                                     parts;
+    int                                     x0;
+    int                                     x1;
+    int                                     y0;
+    int                                     y1;
+    int                                     k;
+
+    if (!(a->sort & JO_3D_USE_TEXTURE) || v[3] == v[2] || !(a->draw_mode & JO_VDP1_COLOR_CALC_GOURAUD) || __jo_3d_light_details == JO_NULL)
+        return (level);
+    // (the grids of the object: read again when it is another one or when the lights gave others)
+    if (ctx->light_detail_mesh != polygons || ctx->light_detail_generation != __jo_3d_light_detail_generation)
+    {
+        ctx->light_detail_mesh = polygons;
+        ctx->light_detail_generation = __jo_3d_light_detail_generation;
+        ctx->light_detail_of = __jo_3d_light_details(polygons);
+    }
+    if (ctx->light_detail_of == JO_NULL || ctx->light_detail_of[index] == JO_3D_LIGHT_NO_DETAIL)
+        return (level);
+    parts = JO_3D_LIGHT_DETAIL;
+    if (!(any & (JO_3D_CODE_NEAR | JO_3D_CODE_VIEW)))
+    {
+        x0 = x1 = JO_3D_VERTEX_X(v[0]);
+        y0 = y1 = JO_3D_VERTEX_Y(v[0]);
+        for (k = 1; k < 4; ++k)
+        {
+            x0 = JO_MIN(x0, JO_3D_VERTEX_X(v[k]));
+            x1 = JO_MAX(x1, JO_3D_VERTEX_X(v[k]));
+            y0 = JO_MIN(y0, JO_3D_VERTEX_Y(v[k]));
+            y1 = JO_MAX(y1, JO_3D_VERTEX_Y(v[k]));
+        }
+        k = JO_MAX(x1 - x0, y1 - y0);
+        if (k < JO_3D_LIGHT_DETAIL_PIXELS)
+            return (level);
+        // (2 x 2 parts up to 4 times that: as good for the light, a quarter of the parts)
+        if (k < JO_MULT_BY_4(JO_3D_LIGHT_DETAIL_PIXELS))
+            parts = JO_DIV_BY_2(JO_3D_LIGHT_DETAIL);
+    }
+    // (the parts its light needs, see __jo_3d_light_detail_grid)
+    ctx->light_detail = __jo_3d_light_detail_grid(ctx->light_detail_of[index], parts);
+    if (parts > JO_DIV_BY_2(JO_3D_LIGHT_DETAIL))
+        parts = JO_MIN(parts, (int)ctx->light_detail[JO_3D_LIGHT_DETAIL_PARTS]);
+    // (the frame nearly full: not cut more, the light of the grid where it is cut)
+    if (jo_3d_subdivision_spent(ctx, used, v))
+        return (level);
+    tiles = __jo_3d_tiles[a->texture_id];
+    // (a texture that repeats: its grid takes the light of the grid, see jo_3d_emit_grid())
+    if (tiles != JO_NULL && tiles->cell != 0)
+        return (level);
+    // (drawn as one without it, all on the screen: its parts cut on the screen, see jo_3d_light_parts_row())
+    ctx->light_parts = level == 0 && !(any & (JO_3D_CODE_SCREEN | JO_3D_CODE_GUARD | JO_3D_CODE_NEAR | JO_3D_CODE_VIEW));
+    // (drawn as one without it: its parts sorted as the polygon, with one depth. Each one with its own depth, a wall cut for
+    // its light was drawn over the ceiling that hides its top, part by part, as the light changed)
+    ctx->light_whole = level == 0;
+    if (tiles != JO_NULL && JO_3D_TILE_LEVEL_COUNT(tiles) >= 2)
+        return (JO_MAX(level, parts));
+    if (tiles != JO_NULL && JO_3D_TILE_LEVEL_COUNT(tiles) == 1)
+        return (JO_MAX(level, JO_DIV_BY_2(JO_3D_LIGHT_DETAIL)));
+    ctx->light_parts = false;
+    ctx->light_whole = false;
+    if (tiles == JO_NULL || !(tiles->levels & JO_3D_TILES_NO_CACHE))
+        jo_3d_want_tiles(a->texture_id, JO_3D_TILE_WANTED);
+    return (level);
+}
+
+/** @brief Check if a polygon through the near plane faces away, from the view space positions of its vertices (the screen
+ *  positions of the vertices behind the camera can't tell it)
+ *  @return true if it faces away (see jo_3d_view_back_face())
+ */
+static bool                                 jo_3d_near_back_face(const jo_3d_draw_state * const s, jo_3d_vertex * const v[4])
+{
+    jo_fixed                                view[4][3];
+    int                                     i;
+
+    jo_3d_ready_clip_context(s->ctx, s->w, s->right, s->bottom, s->clip);
+    for (JO_ZERO(i); i < 4; ++i)
+        jo_3d_vertex_view(s->ctx, v[i], s->w, s->clip->inverse_pd, view[i]);
+    return (jo_3d_view_back_face(s->ctx, (const jo_fixed (*)[3])view));
+}
+
 static bool                                 jo_3d_draw_polygon_general(const jo_3d_polygon_loop * const k, const jo_3d_polygon * const p,
                                                                        const jo_3d_polygon_attribute * const a)
 {
@@ -7311,6 +10443,7 @@ static bool                                 jo_3d_draw_polygon_general(const jo_
     unsigned int                            all;
     unsigned int                            any;
     int                                     level;
+    int                                     guard;
     bool                                    result;
 
     s = k->state;
@@ -7338,14 +10471,38 @@ static bool                                 jo_3d_draw_polygon_general(const jo_
     // Clipped to the rectangle of the window (a mirror): outside of it, not drawn (the VDP1 would go through all its pixels)
     if (k->clip_mode != 0 && !(any & (JO_3D_CODE_NEAR | JO_3D_CODE_VIEW)) && jo_3d_is_outside_window(v, s->w))
         return (true);
+    // A front face only, through the near plane or beyond the guard band: its facing from the view space (the assembly loop
+    // tests only the polygons on the screen). Clipped without it, the back of a polygon under the camera (the bottom of a
+    // road, of a floor) was drawn over the picture
+    if ((any & (JO_3D_CODE_NEAR | JO_3D_CODE_GUARD | JO_3D_CODE_VIEW)) && a->plane == JO_3D_SINGLE_PLANE && jo_3d_near_back_face(s, v))
+        return (true);
+    if ((any & JO_3D_CODE_GUARD) && (a->sort & JO_3D_USE_TEXTURE))
+    {
+        guard = jo_3d_texture_guard_band(ctx);
+        any = (any & ~(unsigned int)JO_3D_CODE_GUARD) |
+              ((jo_3d_texture_code(v[0], s->right, s->bottom, guard) | jo_3d_texture_code(v[1], s->right, s->bottom, guard) |
+                jo_3d_texture_code(v[2], s->right, s->bottom, guard) | jo_3d_texture_code(v[3], s->right, s->bottom, guard)) &
+               JO_3D_CODE_GUARD);
+    }
     // Near the camera: drawn in parts (see jo_3d_set_texture_subdivision())
     level = jo_3d_subdivision_level(ctx, *k->used, v, any, a);
+    // (lit in detail by the point lights, see jo_3d_light_detail_level())
+    if (a->sort & JO_3D_LIGHT_IN_DETAIL)
+        level = jo_3d_light_detail_level(ctx, v, any, s->polygons, (unsigned int)(p - s->polygons), a, *k->used, level);
 #ifdef JO_TEST_PATH_COUNTS
     ++__jo_3d_path_counts[ctx->slave ? 4 : 0][level > 0 ? 1 : ((any & (JO_3D_CODE_NEAR | JO_3D_CODE_GUARD)) ? 2 : 0)];
     // (the polygons drawn as one by the general path, by the test of jo_3d_subdivision_level() that said no, master CPU)
     if (!ctx->slave && level == 0 && !(any & (JO_3D_CODE_NEAR | JO_3D_CODE_GUARD)))
         ++__jo_3d_path_reasons[__jo_3d_sub_reason & 7];
 #endif
+    if (level < 0)
+    {
+        jo_profile_begin(JO_PROFILE_3D_CLIP);
+        result = jo_3d_emit_banded_polygon(ctx, v, -level, s->near_z, s->w, s->right, s->bottom, p, a, k->commands, k->keys, k->reserved,
+                                           k->used, s->light, s->clip);
+        jo_profile_end(JO_PROFILE_3D_CLIP);
+        return (result);
+    }
     if (level > 0)
     {
         jo_profile_begin(JO_PROFILE_3D_CLIP);
@@ -8081,7 +11238,9 @@ void                                        jo_3d_draw_environment_reflection(co
         normal.z = e->basis[2][2];
         jo_3d_reflect_matrix(&normal, e->distance);
         jo_3d_set_mirror(true);
+        *(volatile bool *)JO_CACHE_THROUGH(&__jo_3d_whole_polygons) = true;
         draw();
+        *(volatile bool *)JO_CACHE_THROUGH(&__jo_3d_whole_polygons) = false;
         jo_3d_set_mirror(false);
     }
     jo_3d_pop_matrix();
@@ -8356,6 +11515,10 @@ bool __attribute__((noinline, used, externally_visible)) __jo_3d_draw_polygon_sl
     jo_3d_cpu_context                       *ctx;
 
     ctx = k->state->ctx;
+    // (the grid of the light of the polygon before forgotten, see jo_3d_light_detail_level())
+    ctx->light_detail = JO_NULL;
+    ctx->light_parts = false;
+    ctx->light_whole = false;
     // (an environment map: after jo_3d_set_mesh_environment(), see __jo_3d_environment_polygon)
     if (ctx->environment < 0 || !(a->sort & JO_3D_USE_TEXTURE) || a->texture_id != __jo_3d_environments[ctx->environment].sprite ||
         __jo_3d_environment_polygon == JO_NULL)
@@ -8479,25 +11642,13 @@ __asm__(
 "37: add r3, r3\n"
 "    add r3, \\acc\n"
 "    .endm\n"
-     /* JO3DRANGE v, x: the range [r2, r3] grows with the x (1) or y (0) of the screen position of the vertex v (r0 used) */
+     /* Packed xy is big-endian. MOV.W sign-extends either coordinate directly. */
 "    .macro JO3DRANGE v, x\n"
-"    mov.l @\\v, r0\n"
 "    .if \\x\n"
-"    swap.w r0, r0\n"
+"    mov.w @\\v, r0\n"
+"    .else\n"
+"    mov.w @(2, \\v), r0\n"
 "    .endif\n"
-"    exts.w r0, r0\n"
-"    cmp/gt r0, r2\n"
-"    bf 38f\n"
-"    mov r0, r2\n"
-"38: cmp/gt r3, r0\n"
-"    bf 39f\n"
-"    mov r0, r3\n"
-"39:\n"
-"    .endm\n"
-     /* JO3DZRANGE v: the range [r2, r3] grows with the depth of the vertex v without its outcode (r11: the mask, r0 used) */
-"    .macro JO3DZRANGE v\n"
-"    mov.l @(4, \\v), r0\n"
-"    and r11, r0\n"
 "    cmp/gt r0, r2\n"
 "    bf 38f\n"
 "    mov r0, r2\n"
@@ -8518,8 +11669,8 @@ __asm__(
 "    mov.l r13, @-r15\n"
 "    mov.l r14, @-r15\n"
 "    sts.l pr, @-r15\n"
-"    add #-20, r15\n"                    /* 0: zmin, 4 and 8: JO3DMIDDLE, 12: draw mode bits (pre-clipping, end code), 16: the
-                                            bytes from the indexes of a polygon to the next ones */
+"    add #-24, r15\n"                    /* 0: zmin, 4 and 8: JO3DMIDDLE, 12: draw mode bits (pre-clipping, end code), 16: the
+                                            bytes from the indexes of a polygon to the next ones, 20: jo_3d_polygon_loop.mirror */
 "    mov r4, r14\n"
 "    mov r5, r8\n"
 "    mov r6, r9\n"
@@ -8527,6 +11678,9 @@ __asm__(
 "    mov #72, r0\n"                      /* index_stride (beyond the displacements of mov.l) */
 "    mov.l @(r0, r14), r0\n"
 "    mov.l r0, @(16, r15)\n"
+"    mov #104, r0\n"                     /* mirror */
+"    mov.l @(r0, r14), r0\n"
+"    mov.l r0, @(20, r15)\n"
 "    bra 11f\n"
 "    nop\n"
      /* (the slow path from the checks of the indexes: beyond the reach of a conditional branch, 256 bytes) */
@@ -8601,21 +11755,24 @@ __asm__(
 "    mov.l @r5, r2\n"
 "    mov.l @r6, r3\n"
 "    mov.l @r7, r13\n"
-"    swap.w r3, r11\n"
+"    swap.w r3, r12\n"
 "    swap.w r1, r0\n"
-"    sub r0, r11\n"                     /* x2 - x0 */
-"    mov r13, r12\n"
-"    sub r2, r12\n"                     /* y3 - y1 */
-"    muls.w r11, r12\n"
+"    sub r0, r12\n"                     /* keep x2 - x0 for the sliver test */
+"    mov r13, r11\n"
+"    sub r2, r11\n"
+"    muls.w r12, r11\n"
 "    swap.w r13, r11\n"
 "    swap.w r2, r0\n"
-"    sub r0, r11\n"                     /* x3 - x1 */
-"    mov r3, r12\n"
-"    sub r1, r12\n"                     /* y2 - y0 */
+"    sub r0, r11\n"
+"    mov r3, r13\n"                     /* reload vertex 3 only for a possible sliver */
+"    sub r1, r13\n"
 "    sts macl, r0\n"
-"    muls.w r11, r12\n"
+"    muls.w r11, r13\n"
+"    mov.l @(20, r15), r13\n"           /* reflection mask */
 "    sts macl, r11\n"
 "    sub r11, r0\n"
+"    xor r13, r0\n"
+"    sub r13, r0\n"
 "    cmp/pz r0\n"
 "    bf 13f\n"
      /* --- front face (r0: the area x 2). A polygon seen as a thin line (see jo_3d_emit_sliver(), the test of
@@ -8623,9 +11780,6 @@ __asm__(
         first tests (10 cycles): the first diagonal less than JO_3D_SLIVER_EXTENT wide (both diagonals of a thin line are
         about as long as it; a thin line up and down the screen is not found: rare), then the area over
         2 x JO_3D_SLIVER_WIDTH x 512 (an extent of 512 at most inside the guard band) */
-"    swap.w r3, r12\n"
-"    swap.w r1, r11\n"
-"    sub r11, r12\n"                    /* x2 - x0 */
 "    exts.w r12, r12\n"
 "    add #64, r12\n"
 "    mov #64, r11\n"
@@ -8639,9 +11793,8 @@ __asm__(
 "    mov r3, r11\n"
 "    sub r1, r11\n"                     /* y2 - y0 */
 "    muls.w r11, r11\n"
-"    swap.w r3, r12\n"
-"    swap.w r1, r11\n"
-"    sub r11, r12\n"                    /* x2 - x0 */
+"    add #-64, r12\n"                  /* restore x2 - x0 */
+"    mov.l @r7, r13\n"
 "    sts macl, r11\n"
 "    muls.w r12, r12\n"
 "    sts macl, r12\n"
@@ -8699,6 +11852,9 @@ __asm__(
 "    muls.w r11, r13\n"
 "    sts macl, r11\n"
 "    sub r11, r0\n"                     /* area of the triangle 0 1 2 x 2 */
+"    mov.l @(20, r15), r11\n"
+"    xor r11, r0\n"
+"    sub r11, r0\n"
 "    cmp/pz r0\n"
 "    bt 3f\n"
 "    cmp/ge r0, r12\n"                  /* the triangle 0 2 3 faces the camera: area of the quad >= area of 0 1 2 */
@@ -8738,7 +11894,7 @@ __asm__(
 "    tst r0, r0\n"
 "    bf 9b\n"
 "    mov #0, r0\n"
-"10: add #20, r15\n"
+"10: add #24, r15\n"
 "    lds.l @r15+, pr\n"
 "    mov.l @r15+, r14\n"
 "    mov.l @r15+, r13\n"
@@ -8754,17 +11910,32 @@ __asm__(
      /* a textured polygon with tiles is drawn in parts when its depths are spread (see jo_3d_subdivision_level()): slow path */
 "    tst #4, r0\n"
 "    bt 2f\n"
+     /* (a textured polygon lit in detail by the point lights (JO_3D_LIGHT_IN_DETAIL): the slow path, see
+      * jo_3d_light_detail_level()) */
+"    tst #64, r0\n"
+"    bf 53b\n"
 "    mov.w @(2, r9), r0\n"
 "    extu.w r0, r1\n"
 "    mov.l 27f, r3\n"                   /* the flags of the texture: tiles (JO_3D_TEXTURE_HAS_TILES) */
 "    mov r1, r0\n"
 "    mov.b @(r0, r3), r0\n"
+     /* (a texture without tiles: its polygons spread in depth are tested like the others, the C code asks for its tiles
+      * (see jo_3d_tiles_wanted()); not the textures that never get them (JO_3D_TEXTURE_NO_TILES)) */
 "    tst #1, r0\n"
-"    bt 2f\n"
+"    bf 67f\n"
+"    tst #8, r0\n"
+"    bf 2f\n"
+     /* (a texture drawn as a grid, JO_3D_TEXTURE_GRID: always the slow path, see jo_3d_emit_grid()) */
+"67: tst #4, r0\n"
+"    bf 53b\n"
 "    mov r1, r0\n"                      /* (sprite x 4: the pointer to its tiles, see __jo_3d_tiles) */
 "    shll2 r0\n"
 "    mov.l 20f, r1\n"
-"    mov.l @(r0, r1), r1\n"             /* r1: the tiles of the texture (jo_3d_texture_tiles) */
+"    mov.l @(r0, r1), r1\n"             /* r1: the tiles of the texture (jo_3d_texture_tiles), none: __jo_3d_no_tiles */
+"    tst r1, r1\n"
+"    bf 67f\n"
+"    mov.l 24f, r1\n"
+"67:\n"
      /* (the polygons farther than the depth of the tiles are not drawn in parts, see jo_3d_set_texture_subdivision_depth():
       * fast path (the label 2: the sort key). 0: all the polygons. They went to the slow path (the label 8) before:
       * about 260 polygons per frame of a big scene emitted by the C code, about 3 ms on each CPU) */
@@ -8777,24 +11948,27 @@ __asm__(
      /* (maximum depth (r1), only when it is needed: here and for JO_3D_SORT_MAX) */
 "1:  mov.l @(4, r4), r1\n"
 "    mov.l @(4, r5), r0\n"
+"    mov.l @(4, r6), r2\n"
+"    mov.l @(4, r7), r3\n"
 "    cmp/gt r1, r0\n"
 "    bf 1f\n"
 "    mov r0, r1\n"
-"1:  mov.l @(4, r6), r0\n"
-"    cmp/gt r1, r0\n"
+"1:  cmp/gt r1, r2\n"
 "    bf 1f\n"
-"    mov r0, r1\n"
-"1:  mov.l @(4, r7), r0\n"
-"    cmp/gt r1, r0\n"
+"    mov r2, r1\n"
+"1:  cmp/gt r1, r3\n"
 "    bf 1f\n"
-"    mov r0, r1\n"
-"1:  mov.l @r15, r0\n"
+"    mov r3, r1\n"
+"1:  mov.l r1, @(4, r15)\n"             /* maximum with outcodes, scratch until the sort key */
+"    mov.l @r15, r0\n"
 "    sub r0, r1\n"
 "    shlr2 r0\n"                        /* (the depths are positive: no JO_3D_CODE_NEAR) */
 "    shlr r0\n"
 "    cmp/gt r1, r0\n"
 "    bt 2f\n"
 "    bra 50f\n"                         /* (spread: drawn in parts or not, see the label 50) */
+"    nop\n"
+"69: bra 8b\n"                         /* (the slow path, for the conditional branches below: out of their reach) */
 "    nop\n"
      /* --- sort key: the depths (JO_3D_SORT_PREVIOUS: slow path) */
 "52:\n"
@@ -8822,17 +11996,17 @@ __asm__(
 "    bf 4f\n"
 "    bra 4f\n"
 "    mov r0, r1\n"
-"1:  mov.l @(4, r4), r1\n"              /* average (the depths are positive) */
-"    shlr2 r1\n"
+"1:  mov.l @(4, r4), r1\n"              /* average: truncate each packed depth separately */
 "    mov.l @(4, r5), r0\n"
+"    mov.l @(4, r6), r2\n"
+"    mov.l @(4, r7), r3\n"
+"    shlr2 r1\n"
 "    shlr2 r0\n"
+"    shlr2 r2\n"
+"    shlr2 r3\n"
 "    add r0, r1\n"
-"    mov.l @(4, r6), r0\n"
-"    shlr2 r0\n"
-"    add r0, r1\n"
-"    mov.l @(4, r7), r0\n"
-"    shlr2 r0\n"
-"    add r0, r1\n"
+"    add r2, r1\n"
+"    add r3, r1\n"
 "4:  mov #-128, r0\n"
 "    and r0, r1\n"
 "    mov.l @(40, r14), r0\n"
@@ -8861,7 +12035,7 @@ __asm__(
 "    mov.l @r2, r3\n"
 "    mov.l @(24, r14), r11\n"
 "    cmp/hs r11, r3\n"
-"    bt 8b\n"
+"    bt 69b\n"
 "    mov.l @(16, r14), r11\n"
 "    mov r3, r13\n"
 "    add r13, r13\n"
@@ -9032,6 +12206,7 @@ __asm__(
 "    nop\n"
 "    .align 2\n"
 "20: .long ___jo_3d_tiles\n"
+"24: .long ___jo_3d_no_tiles\n"
 "21: .long 0xFFFF\n"
 "22: .long ___jo_sprite_end_codes\n"
 "23: .long ___jo_3d_mipmaps\n"
@@ -9161,7 +12336,7 @@ __asm__(
 "1:\n"
 #ifdef JO_COMPILE_WITH_3D_CEL_SHADING_SUPPORT
      /* cel shading: the level of its band (jo_3d_polygon_loop.light_bands, see jo_3d_set_light_bands()) */
-"    mov #104, r0\n"
+"    mov #108, r0\n"
 "    mov.l @(r0, r14), r1\n"
 "    mov r3, r0\n"
 "    mov.b @(r0, r1), r3\n"
@@ -9304,18 +12479,15 @@ __asm__(
         jo_3d_subdivision_level() (else the slow path): no vertex out of the screen (JO_3D_CODE_SCREEN, JO_3D_CODE_VIEW), the
         window without clipping (jo_3d_draw_polygon_general() skips the polygons out of its rectangle), and the tiles only for
         the near plane (JO_3D_TILES_NEAR_ONLY), or the size on the screen under 4 x the distortion allowed, or a distortion
-        surely under it: size x (zmax - zmin) < 4 x (distortion + 1) x (zmax + zmin - 2) (the distortion computed by
-        jo_3d_subdivision_level_unbudgeted() is at most size x (zmax - zmin) / (zmax + zmin - 2) / 4, the halves of the depths
-        rounded down). About 1 polygon out of 3 sent to the slow path in a level, then drawn as one polygon */
+        surely under it: bound jo_3d_edge_level() by the longest screen extent and the full depth range.
+        The edge test compares products directly, without rounding the error to whole pixels. */
 "50: mov.l @(32, r14), r0\n"
 "    tst r0, r0\n"
 "    bt 56f\n"
      /* a clipped window (a room seen through a door): out of its rectangle, not drawn (see jo_3d_is_outside_window());
       * inside, tested like the polygons of the other windows (they all went to the slow path, which drew most of them as
       * one polygon) */
-"    mov.l @r4, r0\n"
-"    swap.w r0, r0\n"
-"    exts.w r0, r2\n"
+"    mov.w @r4, r2\n"
 "    mov r2, r3\n"
 "    JO3DRANGE r5, 1\n"
 "    JO3DRANGE r6, 1\n"
@@ -9328,9 +12500,9 @@ __asm__(
 "    mov.w @r1+, r0\n"                 /* its right */
 "    cmp/gt r0, r2\n"
 "    bt 60f\n"
-"    mov.l @r4, r0\n"
-"    exts.w r0, r2\n"
-"    mov r2, r3\n"
+"    mov.w @(2, r4), r0\n"
+"    mov r0, r2\n"
+"    mov r0, r3\n"
 "    JO3DRANGE r5, 0\n"
 "    JO3DRANGE r6, 0\n"
 "    JO3DRANGE r7, 0\n"                /* r2: ymin, r3: ymax */
@@ -9343,13 +12515,7 @@ __asm__(
 "60: bra 9b\n"                         /* (out of the window: the next polygon) */
 "    nop\n"
 "56:\n"
-"    mov.l @(4, r4), r0\n"
-"    mov.l @(4, r5), r1\n"
-"    or r1, r0\n"
-"    mov.l @(4, r6), r1\n"
-"    or r1, r0\n"
-"    mov.l @(4, r7), r1\n"
-"    or r1, r0\n"
+"    mov.l @(12, r15), r0\n"            /* outcodes already combined before the facing test */
 "    tst #79, r0\n"
 "    bt 57f\n"
      /* (a vertex out of the screen (in the guard band: projected): the slow path only for a half transparent polygon or
@@ -9375,36 +12541,31 @@ __asm__(
 "    shll2 r0\n"
 "    mov.l 51f, r1\n"
 "    mov.l @(r0, r1), r1\n"
-"    mov.b @r1, r0\n"
+"    tst r1, r1\n"
+"    bf 68f\n"
+"    mov.l 28f, r1\n"
+"68: mov.b @r1, r0\n"
 "    tst #128, r0\n"
 "    bt 58f\n"
      /* (tiles of a model cut when it was made: never drawn in parts on the screen, in parts when mostly out of it: a vertex
       * out of the screen and its box on the screen of 2048 pixels or more (see jo_3d_is_mostly_out_of_screen(); smaller,
       * the C code drew it as one polygon: the bars of a railing along the view, partly out of the screen)) */
-"    mov.l @(4, r4), r0\n"
-"    mov.l @(4, r5), r2\n"
-"    or r2, r0\n"
-"    mov.l @(4, r6), r2\n"
-"    or r2, r0\n"
-"    mov.l @(4, r7), r2\n"
-"    or r2, r0\n"
+"    mov.l @(12, r15), r0\n"            /* outcodes already combined before the facing test */
 "    tst #79, r0\n"
 "    bf 61f\n"
 "    bra 55f\n"
 "    nop\n"
 "61:\n"
-"    mov.l @r4, r0\n"
-"    swap.w r0, r0\n"
-"    exts.w r0, r2\n"
+"    mov.w @r4, r2\n"
 "    mov r2, r3\n"
 "    JO3DRANGE r5, 1\n"
 "    JO3DRANGE r6, 1\n"
 "    JO3DRANGE r7, 1\n"
 "    sub r2, r3\n"
 "    mov r3, r1\n"                      /* the width of the box */
-"    mov.l @r4, r0\n"
-"    exts.w r0, r2\n"
-"    mov r2, r3\n"
+"    mov.w @(2, r4), r0\n"
+"    mov r0, r2\n"
+"    mov r0, r3\n"
 "    JO3DRANGE r5, 0\n"
 "    JO3DRANGE r6, 0\n"
 "    JO3DRANGE r7, 0\n"
@@ -9418,29 +12579,26 @@ __asm__(
 "    bra 55f\n"
 "    nop\n"
 "58:\n"
-"    mov.b @(1, r1), r0\n"               /* the distortion allowed (0: JO_3D_SUBDIVISION_ERROR) */
+"    mov.b @(1, r1), r0\n"               /* the distortion allowed (0: JO_3D_SUBDIVISION_ERROR_ON_SCREEN, the C code checks again) */
 "    extu.b r0, r0\n"
 "    tst r0, r0\n"
 "    bf 1f\n"
 "    mov #8, r0\n"
-"1:  add #1, r0\n"
-"    shll2 r0\n"
-"    mov r0, r13\n"                      /* 4 x (distortion + 1) */
-"    add #-4, r0\n"
+"1:  shll r0\n"
+"    mov r0, r13\n"                      /* 2 x distortion along an edge */
+"    shll r0\n"
 "    mov r0, r11\n"                      /* 4 x distortion */
      /* the size on the screen: the longest of the ranges of x and y (r1) */
-"    mov.l @r4, r0\n"
-"    swap.w r0, r0\n"
-"    exts.w r0, r2\n"
+"    mov.w @r4, r2\n"
 "    mov r2, r3\n"
 "    JO3DRANGE r5, 1\n"
 "    JO3DRANGE r6, 1\n"
 "    JO3DRANGE r7, 1\n"
 "    sub r2, r3\n"
 "    mov r3, r1\n"
-"    mov.l @r4, r0\n"
-"    exts.w r0, r2\n"
-"    mov r2, r3\n"
+"    mov.w @(2, r4), r0\n"
+"    mov r0, r2\n"
+"    mov r0, r3\n"
 "    JO3DRANGE r5, 0\n"
 "    JO3DRANGE r6, 0\n"
 "    JO3DRANGE r7, 0\n"
@@ -9452,12 +12610,10 @@ __asm__(
 "    bt 55f\n"
      /* the depths without their outcodes: zmin (r2), zmax (r3) */
 "    mov #-128, r11\n"
-"    mov.l @(4, r4), r2\n"
+"    mov.l @r15, r2\n"
+"    mov.l @(4, r15), r3\n"              /* masking preserves the order of the packed depths */
 "    and r11, r2\n"
-"    mov r2, r3\n"
-"    JO3DZRANGE r5\n"
-"    JO3DZRANGE r6\n"
-"    JO3DZRANGE r7\n"
+"    and r11, r3\n"
 "    mov r3, r0\n"
 "    sub r2, r0\n"
 "    dmulu.l r1, r0\n"                   /* size x (zmax - zmin): r11, r0 */
@@ -9465,7 +12621,7 @@ __asm__(
 "    add #-2, r3\n"
 "    sts mach, r11\n"
 "    sts macl, r0\n"
-"    dmulu.l r13, r3\n"                  /* 4 x (distortion + 1) x (zmax + zmin - 2): r2, r3 */
+"    dmulu.l r13, r3\n"                  /* 2 x distortion x (zmax + zmin - 2): r2, r3 */
 "    sts mach, r2\n"
 "    sts macl, r3\n"
 "    cmp/hs r2, r11\n"
@@ -9480,6 +12636,7 @@ __asm__(
 "    nop\n"
 "    .align 2\n"
 "51: .long ___jo_3d_tiles\n"
+"28: .long ___jo_3d_no_tiles\n"
 );
 
 /** @brief Draw the polygons of an object with the state of a CPU
@@ -9545,8 +12702,8 @@ static bool                                 jo_3d_draw_polygons(jo_3d_cpu_contex
     near_z = *ctx->near_z;
     zlimit = w->zlimit;
     // (a clipped window of windows apart is a screen of its own: its rectangle, see jo_3d_window_clip())
-    right = w->screen ? w->right - w->left : __jo_vdp1_system_clip_right;
-    bottom = w->screen ? w->bottom - w->top : __jo_vdp1_system_clip_bottom;
+    right = w->screen ? w->right - w->left : __jo_vdp1_window_area_right(window);
+    bottom = w->screen ? w->bottom - w->top : __jo_vdp1_window_area_bottom(window);
     if (ranges == JO_NULL)
     {
         all_polygons.first = 0;
@@ -9710,6 +12867,7 @@ static bool                                 jo_3d_draw_polygons(jo_3d_cpu_contex
     loop.palette_light_stride = __jo_3d_palette_light_stride;
     loop.light_clamp = jo_3d_light_clamp;
     loop.hires = __jo_screen.hires ? 1 : 0;
+    loop.mirror = ctx->mirror ? JO_3D_LOOP_MIRRORED : 0;
 #ifdef JO_COMPILE_WITH_3D_CEL_SHADING_SUPPORT
     loop.light_bands = jo_3d_light_bands();
 #endif
@@ -9720,10 +12878,12 @@ static bool                                 jo_3d_draw_polygons(jo_3d_cpu_contex
     if (ctx->gouraud_offset == 0 && __jo_3d_gouraud_frame_offset != JO_NULL)
         ctx->gouraud_offset = __jo_3d_gouraud_frame_offset(pdata);
     loop.gouraud_offset = ctx->gouraud_offset;
-    // (the budget of the subdivisions spent (a room with many polygons near the camera, characters): the polygons that may
-    // need parts for the perspective stay in the assembly loop, drawn as one (the C code of the slow path found that for
-    // each one of them, see jo_3d_subdivision_level()))
-    loop.no_subdivision = jo_3d_frame_command_total(ctx, *used) > JO_3D_SUBDIVISION_BUDGET ? 1 : 0;
+    // (the frame nearly full (a room with many polygons near the camera, characters): the polygons that may need parts for
+    // the perspective stay in the assembly loop, drawn as one (the C code of the slow path found that for each one of them,
+    // see jo_3d_subdivision_level()). Over JO_3D_SUBDIVISION_BUDGET before that, the C code chooses by their depth: see
+    // jo_3d_subdivision_spent())
+    loop.no_subdivision = *(volatile bool *)JO_CACHE_THROUGH(&__jo_3d_whole_polygons) ||
+                          jo_3d_frame_command_total(ctx, *used) > JO_3D_NEAR_SUBDIVISION_BUDGET ? 1 : 0;
     // (a clipped window (a room seen through a door): the assembly loop drops the polygons out of its rectangle itself.
     // All the polygons of such a window whose depths are spread went through the slow path, drawn as one polygon by the
     // C code: 24 per frame from the walkway over a big room, 33 in a laboratory seen through its door; the master CPU
@@ -9735,7 +12895,7 @@ static bool                                 jo_3d_draw_polygons(jo_3d_cpu_contex
     loop.pre_clipping = jo_3d_pre_clipping(w);
     // (an environment map: the tile of each polygon is chosen by the C loop)
     ctx->environment = jo_3d_environment_of(pdata);
-    fast = !ctx->mirror && ctx->front_shift < 0 && ctx->forced_key < 0 && ctx->texture_words == 0 && ctx->environment < 0;
+    fast = ctx->front_shift < 0 && ctx->forced_key < 0 && ctx->texture_words == 0 && ctx->environment < 0;
 #ifdef JO_COMPILE_WITH_3D_SMOOTH_LIGHT_SUPPORT
     // (the light at the vertices: the C loop, see jo_3d_apply_smooth_light())
     ctx->smooth = jo_3d_smooth_light_of(pdata);
@@ -9749,6 +12909,25 @@ static bool                                 jo_3d_draw_polygons(jo_3d_cpu_contex
     if (__jo_profile_pixels)
         fast = false;
 #endif
+    // Lift the assembly loop's common-plane rejection (mask 47) to the whole mesh.
+    // Only a full transform guarantees that every outcode is current. Stop at the
+    // first visible point or as soon as the remaining common planes disagree.
+    if (fast && polygon_count >= 16 && count != 0 && ranges == JO_NULL && first_point == 0 && ctx->parts == JO_NULL)
+    {
+        const jo_3d_vertex                  *v = ctx->vertices;
+        unsigned int                        outside = v[0].zc & (JO_3D_CODE_SCREEN | JO_3D_CODE_NEAR);
+
+        if (outside != 0)
+        {
+            outside &= v[count - 1].zc;
+            for (i = 1; outside != 0 && i + 3 < count - 1; i += 4)
+                outside &= v[i].zc & v[i + 1].zc & v[i + 2].zc & v[i + 3].zc;
+            for (; outside != 0 && i < count - 1; ++i)
+                outside &= v[i].zc;
+            if (outside != 0)
+                range = last_range;
+        }
+    }
     for (; range < last_range; ++range)
     {
         p = pdata->polygons + range->first;
@@ -10177,6 +13356,9 @@ bool                                        __jo_3d_draw_ranges(const jo_3d_poly
 
 const jo_3d_polygon_data                    *(*__jo_3d_master_polygon_filter)(const jo_3d_polygon_data * const pdata) = JO_NULL;
 unsigned short                              (*__jo_3d_gouraud_frame_offset)(const jo_3d_polygon_data * const pdata) = JO_NULL;
+const unsigned short                        *(*__jo_3d_light_details)(const jo_3d_polygon * const polygons) = JO_NULL;
+unsigned int                                __jo_3d_light_detail_generation = 0;
+const jo_color                              *(*__jo_3d_light_detail_grid)(const unsigned int detail, const int parts) = JO_NULL;
 
 #ifdef JO_COMPILE_WITH_3D_CEL_SHADING_SUPPORT
 /** @brief The polygon data drawn last by the master CPU (see __jo_3d_draw_ranges_from()): its vertices are those of the
@@ -10460,6 +13642,7 @@ static jo_3d_cpu_context                    __jo_3d_slave = {__jo_3d_slave_verti
 #ifdef JO_COMPILE_WITH_3D_SMOOTH_LIGHT_SUPPORT
                                                              JO_NULL, 0, 0,
 #endif
+                                                             0, 0, JO_NULL, 0, JO_NULL, JO_NULL, false, false
                                                             };
 
 /** @brief A job of the slave CPU: the end of the copy of its commands by its DMA controller (the next job draws in the
@@ -10513,6 +13696,9 @@ void                                        jo_3d_slave_begin(void)
         __jo_3d_slave.clip_table_first = __jo_3d_clip_table_base + JO_3D_CLIP_GOURAUD_TABLES - 1;
         __jo_3d_slave.clip_table_count = 0;
         *(volatile unsigned int *)JO_CACHE_THROUGH(&__jo_3d_clip_tables_used[1]) = 0;
+        __jo_3d_slave.cell_block_first = __jo_3d_cell_block_base + JO_3D_CELL_SET_BYTES;
+        __jo_3d_slave.cell_block_count = 0;
+        *(volatile unsigned int *)JO_CACHE_THROUGH(&__jo_3d_cell_blocks_used[1]) = 0;
 #ifdef JO_COMPILE_WITH_3D_FOG_SUPPORT
         __jo_3d_slave.fog_table_first = __jo_3d_fog_table_base + __jo_3d_fog_tables_per_frame - 1;
         __jo_3d_slave.fog_table_count = 0;
@@ -10540,9 +13726,49 @@ void                                        jo_3d_slave_select_window(const int 
     __jo_3d_slave_window = window;
 }
 
+void                                        jo_3d_slave_reflect_matrix(const jo_pos3D_fixed * const normal, const jo_fixed distance)
+{
+    jo_3d_reflect(__jo_3d_slave.matrix, normal, distance);
+}
+
+void                                        jo_3d_slave_place_matrix(const jo_pos3D_fixed * const position, const jo_pos3D_fixed * const x_axis,
+                                                                     const jo_pos3D_fixed * const y_axis, const jo_pos3D_fixed * const z_axis)
+{
+    jo_3d_place(__jo_3d_slave.matrix, position, x_axis, y_axis, z_axis);
+}
+
+void                                        jo_3d_slave_set_mirror(const bool mirror)
+{
+    __jo_3d_slave.mirror = mirror;
+}
+
 void                                        jo_3d_slave_set_depth_bias(const int bias)
 {
     __jo_3d_slave_depth_bias = bias;
+}
+
+/** @brief The depth bias before jo_3d_slave_floor_reflection_begin() */
+static int                                  __jo_3d_slave_reflection_bias;
+
+void                                        jo_3d_slave_floor_reflection_begin(const jo_fixed floor_y, const int depth_bias)
+{
+    jo_pos3D_fixed                          up;
+
+    up.x = 0;
+    up.y = -JO_FIXED_1;
+    up.z = 0;
+    __jo_3d_slave_reflection_bias = __jo_3d_slave_depth_bias;
+    jo_3d_slave_push_matrix();
+    jo_3d_slave_reflect_matrix(&up, -floor_y);
+    jo_3d_slave_set_mirror(true);
+    jo_3d_slave_set_depth_bias(depth_bias);
+}
+
+void                                        jo_3d_slave_floor_reflection_end(void)
+{
+    jo_3d_slave_set_depth_bias(__jo_3d_slave_reflection_bias);
+    jo_3d_slave_set_mirror(false);
+    jo_3d_slave_pop_matrix();
 }
 
 void                                        jo_3d_slave_set_fade_distances(const jo_fixed start, const jo_fixed end)
@@ -10773,6 +13999,122 @@ int                                         jo_3d_slave_get_command_count(void)
     return ((int)__jo_3d_slave_last_command_count);
 }
 
+/*
+** The meshes shared by the 2 CPUs (see jo_3d_shared_begin())
+*/
+
+/** @brief Meshes of a list at most (the list full: drawn, then filled again) */
+# ifndef JO_3D_SHARED_MAX
+#  define JO_3D_SHARED_MAX                  (128)
+# endif
+
+/** @brief A mesh of the list: drawn later with the matrix and the depth bias of its call */
+typedef struct
+{
+    jo_3d_matrix                            matrix;
+    jo_3d_mesh                              *mesh;
+    int                                     depth_bias;
+    int                                     dropped;    // The command table of the slave CPU was full: drawn by the master CPU
+}                                           jo_3d_shared_mesh;
+
+static jo_3d_shared_mesh                    __jo_3d_shared_meshes[JO_3D_SHARED_MAX];
+static int                                  __jo_3d_shared_count = 0;
+static bool                                 __jo_3d_shared_open = false;
+static jo_core_split                        __jo_3d_shared_split;
+
+/** @brief A mesh of the list drawn by the master CPU: its matrix in place of the current one, its depth bias */
+static void                                 jo_3d_shared_draw_on_master(const jo_3d_shared_mesh * const item)
+{
+    int                                     bias;
+
+    jo_3d_push_matrix();
+    jo_memcpy(JO_3D_CURRENT_MATRIX, item->matrix, sizeof(jo_3d_matrix));
+    bias = __jo_vdp1_depth_bias;
+    jo_3d_set_depth_bias(item->depth_bias);
+    jo_3d_mesh_draw(item->mesh);
+    jo_3d_set_depth_bias(bias);
+    jo_3d_pop_matrix();
+}
+
+/** @brief The meshes of a CPU (see jo_core_split_rows()): the master CPU the first ones, the slave CPU the last ones */
+static void                                 jo_3d_shared_rows(const int first_row, const int end_row, void *data)
+{
+    jo_3d_shared_mesh                       *item;
+    int                                     k;
+
+    (void)data;
+    for (k = first_row, item = &__jo_3d_shared_meshes[first_row]; k < end_row; ++k, ++item)
+    {
+        if (!__jo_core_on_slave_cpu())
+        {
+            jo_3d_shared_draw_on_master(item);
+            continue;
+        }
+        jo_memcpy(__jo_3d_slave.matrix, item->matrix, sizeof(jo_3d_matrix));
+        jo_3d_slave_set_depth_bias(item->depth_bias);
+        if (!jo_3d_slave_mesh_draw(item->mesh))
+            JO_SHARED(item->dropped) = 1;
+    }
+}
+
+void                                        jo_3d_shared_begin(void)
+{
+#ifdef JO_DEBUG
+    if (__jo_3d_shared_open)
+        jo_core_error("jo_3d_shared_end() missing");
+#endif
+    __jo_3d_shared_open = true;
+    JO_ZERO(__jo_3d_shared_count);
+}
+
+void                                        jo_3d_shared_mesh_draw(jo_3d_mesh * const mesh)
+{
+    jo_3d_shared_mesh                       *item;
+
+#ifdef JO_DEBUG
+    if (mesh == JO_NULL)
+    {
+        jo_core_error("mesh is null");
+        return;
+    }
+#endif
+    // (out of a list, a mesh too big for the slave CPU: drawn now)
+    if (!__jo_3d_shared_open || mesh->data.point_count > JO_3D_SLAVE_MAX_VERTICES)
+    {
+        jo_3d_mesh_draw(mesh);
+        return;
+    }
+    // (the list full: its meshes drawn by the 2 CPUs, then the next ones)
+    if (__jo_3d_shared_count >= JO_3D_SHARED_MAX)
+    {
+        jo_3d_shared_end();
+        __jo_3d_shared_open = true;
+    }
+    item = &__jo_3d_shared_meshes[__jo_3d_shared_count++];
+    jo_memcpy(item->matrix, JO_3D_CURRENT_MATRIX, sizeof(jo_3d_matrix));
+    item->mesh = mesh;
+    item->depth_bias = __jo_vdp1_depth_bias;
+    JO_ZERO(item->dropped);
+}
+
+void                                        jo_3d_shared_end(void)
+{
+    int                                     k;
+
+    if (!__jo_3d_shared_open)
+        return;
+    __jo_3d_shared_open = false;
+    if (__jo_3d_shared_count == 0)
+        return;
+    jo_3d_slave_begin();
+    jo_core_split_rows(&__jo_3d_shared_split, jo_3d_shared_rows, JO_NULL, __jo_3d_shared_count);
+    jo_3d_slave_end();
+    for (JO_ZERO(k); k < __jo_3d_shared_count; ++k)
+        if (JO_SHARED(__jo_3d_shared_meshes[k].dropped))
+            jo_3d_shared_draw_on_master(&__jo_3d_shared_meshes[k]);
+    JO_ZERO(__jo_3d_shared_count);
+}
+
 int                                         jo_3d_slave_get_max_commands(void)
 {
     return (JO_3D_SLAVE_MAX_COMMANDS);
@@ -10785,6 +14127,7 @@ int                                         jo_3d_slave_get_max_vertices(void)
 
 #endif /* !JO_COMPILE_WITH_DUAL_CPU_SUPPORT */
 
+JO_LOW_WORK_RAM_CODE
 void                                        jo_3d_init(void)
 {
     register int		                    i;
@@ -10806,6 +14149,15 @@ void                                        jo_3d_init(void)
     }
     jo_memset(__jo_3d_tile_pool_used, 0, sizeof(__jo_3d_tile_pool_used));
     jo_memset(__jo_3d_mipmap_pool_used, 0, sizeof(__jo_3d_mipmap_pool_used));
+    // (the cache of the tiles empty)
+    for (JO_ZERO(i); i < JO_3D_TILE_CACHE_ENTRIES; ++i)
+    {
+        __jo_3d_tile_cache[i].texture = -1;
+        __jo_3d_tile_cache[i].fine = -1;
+    }
+    JO_ZERO(__jo_3d_tile_cache_bottom);
+    jo_memset(__jo_3d_tile_wanted, 0, sizeof(__jo_3d_tile_wanted));
+    __jo_3d_tile_any_wanted = false;
 }
 
 /** @brief Convert integer vertices to fixed numbers
@@ -11547,6 +14899,38 @@ static void                 jo_3d_set_mesh_flag(jo_3d_mesh * const mesh, const j
         jo_3d_set_polygon_flag(&mesh->data.attributes[i], field, flag, enabled);
 }
 
+void                        jo_3d_set_mesh_polygon_sort(jo_3d_mesh * const mesh, const unsigned char sort, const unsigned int index)
+{
+#ifdef JO_DEBUG
+    if (mesh == JO_NULL)
+    {
+        jo_core_error("mesh is null");
+        return ;
+    }
+    if (index >= mesh->data.polygon_count)
+    {
+        jo_core_error("index (%d) is too high (max=%d)", (int)index, (int)mesh->data.polygon_count);
+        return ;
+    }
+#endif
+    jo_3d_set_attribute_sort(&mesh->data.attributes[index], sort);
+}
+
+void                        jo_3d_set_mesh_sort(jo_3d_mesh * const mesh, const unsigned char sort)
+{
+    unsigned int            i;
+
+#ifdef JO_DEBUG
+    if (mesh == JO_NULL)
+    {
+        jo_core_error("mesh is null");
+        return ;
+    }
+#endif
+    for (JO_ZERO(i); i < mesh->data.polygon_count; ++i)
+        jo_3d_set_attribute_sort(&mesh->data.attributes[i], sort);
+}
+
 void                        jo_3d_set_mesh_polygon_transparency(jo_3d_mesh * const mesh, const bool enabled, const unsigned int index)
 {
 #ifdef JO_DEBUG
@@ -11838,6 +15222,9 @@ void                        jo_3d_set_mesh_polygon_texture(jo_3d_mesh * const me
     if (use_light)
         JO_ADD_FLAG(mesh->data.attributes[index].sort, JO_3D_USE_LIGHT);
     mesh->data.attributes[index].texture_id = sprite_id;
+    // (drawn in bands of its lines when it is spread in depth, see jo_3d_set_texture_bands(): a texture with tiles keeps them)
+    if (__jo_3d_tiles[sprite_id] == JO_NULL)
+        jo_3d_set_texture_bands(sprite_id, true);
     if (__jo_sprite_pic[sprite_id].color_mode == JO_VDP1_TEXTURE_SIZE_SHIFT_256_COLORS)
     {
         // (without the end codes unless the texture has them: the color 255 is a color of the palette, see below)
@@ -11890,6 +15277,30 @@ void                        jo_3d_set_mesh_polygon_texture_bank(jo_3d_mesh * con
     attribute = &mesh->data.attributes[index];
     attribute->draw_mode = (unsigned short)((attribute->draw_mode & ~JO_VDP1_COLOR_MODE_MASK) | JO_VDP1_COLOR_MODE_16_BANK);
     attribute->color = (unsigned short)(palette->id * 256 + bank * 16);
+}
+
+void                        jo_3d_set_mesh_fade_level(jo_3d_mesh * const mesh, const int level)
+{
+    const unsigned short        bits = (unsigned short)(level << JO_3D_FADE_LEVEL_SHIFT);
+    jo_3d_polygon_attribute     *attribute;
+    unsigned int                mode;
+    unsigned int                k;
+
+#ifdef JO_DEBUG
+    if (mesh == JO_NULL)
+    {
+        jo_core_error("mesh is null");
+        return ;
+    }
+#endif
+    for (JO_ZERO(k), attribute = mesh->data.attributes; k < mesh->data.polygon_count; ++k, ++attribute)
+    {
+        mode = attribute->draw_mode & JO_VDP1_COLOR_MODE_MASK;
+        if (attribute->sort & JO_3D_USE_TEXTURE ? mode == JO_VDP1_COLOR_MODE_16_LOOKUP || mode == JO_VDP1_COLOR_MODE_RGB :
+            (attribute->color & JO_COLOR_SATURN_MSB) != 0)
+            continue;
+        attribute->color = (unsigned short)((attribute->color & ~JO_3D_FADE_LEVEL_MASK) | bits);
+    }
 }
 
 void                        jo_3d_set_mesh_polygon_texture_palette(jo_3d_mesh * const mesh, const int sprite_id, const jo_palette * const palette,
@@ -12439,6 +15850,227 @@ static  __jo_force_inline bool              jo_3d_mesh_ray_hit_in(const jo_3d_me
     return (hit);
 }
 
+/** @brief A fraction of a ray out of its length (a face of the box that the ray doesn't reach) */
+#define JO_3D_RAY_BOX_FAR                   (2 * JO_FIXED_1)
+
+/** @brief Where a ray crosses a face of a box (fraction of its length, Q16.16) */
+static __jo_force_inline jo_fixed           jo_3d_ray_box_cross(const jo_fixed to_face, const jo_fixed delta)
+{
+    if (JO_ABS(to_face) < JO_ABS(delta))
+        return (jo_fixed_div(to_face, delta));
+    return ((to_face ^ delta) < 0 ? -JO_3D_RAY_BOX_FAR : JO_3D_RAY_BOX_FAR);
+}
+
+/** @brief Keep the part [t0, t1] of a ray (fractions of its length) between the 2 faces of a box on an axis: false if none */
+static bool                                 jo_3d_ray_box_axis(const jo_fixed start, const jo_fixed delta, const jo_fixed lo, const jo_fixed hi,
+                                                               jo_fixed * const t0, jo_fixed * const t1)
+{
+    const jo_fixed                          end = start + delta;
+    jo_fixed                                a;
+    jo_fixed                                b;
+
+    if (start > lo && start < hi && end > lo && end < hi)
+        return (true);
+    if ((start <= lo && end <= lo) || (start >= hi && end >= hi))
+        return (false);
+    a = jo_3d_ray_box_cross(lo - start, delta);
+    b = jo_3d_ray_box_cross(hi - start, delta);
+    *t0 = JO_MAX(*t0, JO_MIN(a, b));
+    *t1 = JO_MIN(*t1, JO_MAX(a, b));
+    return (*t0 < *t1);
+}
+
+bool                                        jo_3d_ray_box_hit(const jo_pos3D_fixed * const origin, const jo_pos3D_fixed * const dir,
+                                                              const jo_fixed max_t, const jo_pos3D_fixed * const center,
+                                                              const jo_pos3D_fixed * const half_size)
+{
+    jo_fixed                                t0;
+    jo_fixed                                t1;
+
+    t0 = 0;
+    t1 = JO_FIXED_1;
+    return (jo_3d_ray_box_axis(origin->x, jo_fixed_mult(dir->x, max_t), center->x - half_size->x, center->x + half_size->x, &t0, &t1) &&
+            jo_3d_ray_box_axis(origin->z, jo_fixed_mult(dir->z, max_t), center->z - half_size->z, center->z + half_size->z, &t0, &t1) &&
+            jo_3d_ray_box_axis(origin->y, jo_fixed_mult(dir->y, max_t), center->y - half_size->y, center->y + half_size->y, &t0, &t1));
+}
+
+bool                                        jo_3d_push_out_of_box(jo_pos3D_fixed * const position, const jo_pos3D_fixed * const center,
+                                                                  const jo_pos3D_fixed * const half_size)
+{
+    const jo_fixed                          dx = position->x - center->x;
+    const jo_fixed                          dz = position->z - center->z;
+
+    if (JO_ABS(dx) >= half_size->x || JO_ABS(dz) >= half_size->z || JO_ABS(position->y - center->y) >= half_size->y)
+        return (false);
+    if (half_size->x - JO_ABS(dx) < half_size->z - JO_ABS(dz))
+        position->x = center->x + (dx < 0 ? -half_size->x : half_size->x);
+    else
+        position->z = center->z + (dz < 0 ? -half_size->z : half_size->z);
+    return (true);
+}
+
+/** @brief Fine steps of an angle of a free camera (a slow turn stays smooth) */
+#define JO_3D_FREE_CAMERA_ANGLE_SCALE       (256)
+/** @brief A speed of a free camera goes to the one asked by this share of the difference at each tick */
+#define JO_3D_FREE_CAMERA_EASE              (8)
+/** @brief A late frame moves a free camera further, up to this many ticks */
+#define JO_3D_FREE_CAMERA_MAX_TICKS         (6)
+/** @brief How far in front of a free camera its target is (world units) */
+#define JO_3D_FREE_CAMERA_LOOK_DISTANCE     (64)
+
+void                                        jo_3d_free_camera_init(jo_3d_free_camera * const cam, const jo_fixed walk_speed)
+{
+    jo_memset(cam, 0, sizeof(*cam));
+    cam->walk_speed = walk_speed;
+    cam->turn_speed = JO_3D_FREE_CAMERA_TURN_SPEED;
+    cam->look_speed = JO_3D_FREE_CAMERA_LOOK_SPEED;
+    cam->pitch_max = JO_3D_FREE_CAMERA_PITCH_MAX;
+}
+
+void                                        jo_3d_free_camera_set_angles(jo_3d_free_camera * const cam, const jo_angle yaw, const jo_angle pitch)
+{
+    cam->yaw = yaw;
+    cam->pitch = pitch;
+    cam->yaw_steps = (unsigned int)yaw * JO_3D_FREE_CAMERA_ANGLE_SCALE;
+    cam->pitch_steps = (int)(short)pitch * JO_3D_FREE_CAMERA_ANGLE_SCALE;
+    cam->forward = 0;
+    cam->aside = 0;
+    cam->turn = 0;
+    cam->look = 0;
+}
+
+/** @brief A speed of a free camera brought nearer to the one asked */
+static __jo_force_inline int                jo_3d_free_camera_ease(const int speed, const int asked)
+{
+    const int                               step = (asked - speed) / JO_3D_FREE_CAMERA_EASE;
+
+    return (step == 0 ? asked : speed + step);
+}
+
+bool                                        jo_3d_free_camera_move(jo_3d_free_camera * const cam, const int forward, const int aside,
+                                                                   const int turn, const int look)
+{
+    const jo_fixed                          asked_forward = cam->walk_speed / JO_3D_FREE_CAMERA_FULL * forward;
+    const jo_fixed                          asked_aside = cam->walk_speed / JO_3D_FREE_CAMERA_FULL * aside;
+    const int                               asked_turn = (int)cam->turn_speed * turn;
+    const int                               asked_look = (int)cam->look_speed * look;
+    const int                               pitch_max = (int)cam->pitch_max * JO_3D_FREE_CAMERA_ANGLE_SCALE;
+    jo_fixed                                sine;
+    jo_fixed                                cosine;
+    int                                     ticks;
+
+    for (ticks = JO_CLAMP(jo_core_get_frame_ticks(), 1, JO_3D_FREE_CAMERA_MAX_TICKS); ticks > 0; --ticks)
+    {
+        cam->forward = jo_3d_free_camera_ease(cam->forward, asked_forward);
+        cam->aside = jo_3d_free_camera_ease(cam->aside, asked_aside);
+        cam->turn = jo_3d_free_camera_ease(cam->turn, asked_turn);
+        cam->look = jo_3d_free_camera_ease(cam->look, asked_look);
+        cam->yaw_steps += (unsigned int)cam->turn;
+        cam->pitch_steps = JO_CLAMP(cam->pitch_steps + cam->look, -pitch_max, pitch_max);
+        cam->yaw = (jo_angle)(cam->yaw_steps / JO_3D_FREE_CAMERA_ANGLE_SCALE);
+        sine = jo_sin_angle(cam->yaw);
+        cosine = jo_cos_angle(cam->yaw);
+        cam->position.x += jo_fixed_mult(sine, cam->forward) + jo_fixed_mult(cosine, cam->aside);
+        cam->position.z += jo_fixed_mult(cosine, cam->forward) - jo_fixed_mult(sine, cam->aside);
+    }
+    cam->pitch = (jo_angle)(cam->pitch_steps / JO_3D_FREE_CAMERA_ANGLE_SCALE);
+    return (forward != 0 || aside != 0 || turn != 0 || look != 0);
+}
+
+bool                                        jo_3d_free_camera_move_with_pad(jo_3d_free_camera * const cam, const int port)
+{
+    return (jo_3d_free_camera_move(cam, jo_input_keys_axis(port, JO_KEY_UP, JO_KEY_DOWN), jo_input_keys_axis(port, JO_KEY_R, JO_KEY_L),
+                                   jo_input_keys_axis(port, JO_KEY_RIGHT, JO_KEY_LEFT), jo_input_keys_axis(port, JO_KEY_X, JO_KEY_Y)));
+}
+
+void                                        jo_3d_free_camera_look_at(const jo_3d_free_camera * const cam)
+{
+    const jo_fixed                          flat = jo_cos_angle(cam->pitch) * JO_3D_FREE_CAMERA_LOOK_DISTANCE;
+    jo_fixed                                target[3];
+
+    target[0] = cam->position.x + jo_fixed_mult(jo_sin_angle(cam->yaw), flat);
+    target[1] = cam->position.y - jo_sin_angle(cam->pitch) * JO_3D_FREE_CAMERA_LOOK_DISTANCE;
+    target[2] = cam->position.z + jo_fixed_mult(jo_cos_angle(cam->yaw), flat);
+    __jo_3d_look_at(&cam->position.x, target, 0);
+}
+
+/** @brief Fine steps of the angle of an orbit camera (a slow turn stays smooth) */
+#define JO_3D_ORBIT_CAMERA_ANGLE_SCALE      (256)
+/** @brief A speed of an orbit camera goes to the one asked by this share of the difference at each tick */
+#define JO_3D_ORBIT_CAMERA_EASE             (8)
+/** @brief A late frame moves an orbit camera further, up to this many ticks */
+#define JO_3D_ORBIT_CAMERA_MAX_TICKS        (6)
+/** @brief The limits of an orbit camera from its first distance, its speeds from it */
+#define JO_3D_ORBIT_CAMERA_REACH            (4)
+#define JO_3D_ORBIT_CAMERA_SPEED_DIVIDER    (128)
+
+void                                        jo_3d_orbit_camera_init(jo_3d_orbit_camera * const cam, const jo_fixed distance, const jo_fixed height)
+{
+    jo_memset(cam, 0, sizeof(*cam));
+    cam->distance = distance;
+    cam->height = height;
+    cam->distance_min = distance / JO_3D_ORBIT_CAMERA_REACH;
+    cam->distance_max = distance * JO_3D_ORBIT_CAMERA_REACH;
+    cam->height_min = -cam->distance_max;
+    cam->height_max = cam->distance_max;
+    cam->turn_speed = JO_3D_ORBIT_CAMERA_TURN_SPEED;
+    cam->zoom_speed = distance / JO_3D_ORBIT_CAMERA_SPEED_DIVIDER;
+    cam->rise_speed = cam->zoom_speed;
+}
+
+/** @brief A speed of an orbit camera brought nearer to the one asked */
+static __jo_force_inline int                jo_3d_orbit_camera_ease(const int speed, const int asked)
+{
+    const int                               step = (asked - speed) / JO_3D_ORBIT_CAMERA_EASE;
+
+    return (step == 0 ? asked : speed + step);
+}
+
+bool                                        jo_3d_orbit_camera_move(jo_3d_orbit_camera * const cam, const int turn, const int zoom, const int rise)
+{
+    const int                               asked_turn = (int)cam->turn_speed * turn;
+    const jo_fixed                          asked_zoom = cam->zoom_speed / JO_3D_ORBIT_CAMERA_FULL * zoom;
+    const jo_fixed                          asked_rise = cam->rise_speed / JO_3D_ORBIT_CAMERA_FULL * rise;
+    unsigned int                            steps;
+    int                                     ticks;
+
+    steps = (unsigned int)cam->yaw * JO_3D_ORBIT_CAMERA_ANGLE_SCALE + cam->yaw_fraction;
+    for (ticks = JO_CLAMP(jo_core_get_frame_ticks(), 1, JO_3D_ORBIT_CAMERA_MAX_TICKS); ticks > 0; --ticks)
+    {
+        cam->turn = jo_3d_orbit_camera_ease(cam->turn, asked_turn);
+        cam->zoom = jo_3d_orbit_camera_ease(cam->zoom, asked_zoom);
+        cam->rise = jo_3d_orbit_camera_ease(cam->rise, asked_rise);
+        // (to its right around its target: it looks more to its left)
+        steps -= (unsigned int)cam->turn;
+        cam->distance = JO_CLAMP(cam->distance - cam->zoom, cam->distance_min, cam->distance_max);
+        cam->height = JO_CLAMP(cam->height + cam->rise, cam->height_min, cam->height_max);
+    }
+    cam->yaw = (jo_angle)(steps / JO_3D_ORBIT_CAMERA_ANGLE_SCALE);
+    cam->yaw_fraction = steps % JO_3D_ORBIT_CAMERA_ANGLE_SCALE;
+    return (turn != 0 || zoom != 0 || rise != 0);
+}
+
+bool                                        jo_3d_orbit_camera_move_with_pad(jo_3d_orbit_camera * const cam, const int port)
+{
+    return (jo_3d_orbit_camera_move(cam, jo_input_keys_axis(port, JO_KEY_RIGHT, JO_KEY_LEFT), jo_input_keys_axis(port, JO_KEY_UP, JO_KEY_DOWN),
+                                    jo_input_keys_axis(port, JO_KEY_R, JO_KEY_L)));
+}
+
+void                                        jo_3d_orbit_camera_get_position(const jo_3d_orbit_camera * const cam, jo_pos3D_fixed * const position)
+{
+    position->x = cam->target.x - jo_fixed_mult(jo_sin_angle(cam->yaw), cam->distance);
+    position->y = cam->target.y - cam->height;
+    position->z = cam->target.z - jo_fixed_mult(jo_cos_angle(cam->yaw), cam->distance);
+}
+
+void                                        jo_3d_orbit_camera_look_at(const jo_3d_orbit_camera * const cam)
+{
+    jo_pos3D_fixed                          position;
+
+    jo_3d_orbit_camera_get_position(cam, &position);
+    __jo_3d_look_at(&position.x, &cam->target.x, 0);
+}
+
 bool                                        jo_3d_mesh_ray_hit(const jo_3d_mesh * const mesh, const jo_pos3D_fixed * const o, const jo_pos3D_fixed * const d,
                                                                jo_fixed * const best, jo_pos3D_fixed * const normal)
 {
@@ -12809,8 +16441,8 @@ static bool                                 jo_3d_is_bounding_sphere_seen_in(con
         return (false);
     // The sides: the screen of the window around the center of its projection, as jo_3d_draw_polygons() (the rectangle of a
     // clipped window is in it: a sphere out of it is drawn, its polygons are dropped)
-    right = w->screen ? w->right - w->left : __jo_vdp1_system_clip_right;
-    bottom = w->screen ? w->bottom - w->top : __jo_vdp1_system_clip_bottom;
+    right = w->screen ? w->right - w->left : __jo_vdp1_window_area_right(window);
+    bottom = w->screen ? w->bottom - w->top : __jo_vdp1_window_area_bottom(window);
     cx = JO_3D_WINDOW_CX(w);
     cy = JO_3D_WINDOW_CY(w);
     half_x = JO_MAX(cx, right - cx);
@@ -12954,8 +16586,8 @@ static bool                                 jo_3d_is_bounding_box_seen_in(const 
     w = &__jo_vdp1_windows[window];
     if ((long long)v.z + ez < *ctx->near_z || (long long)v.z - ez > w->zlimit)
         return (false);
-    right = w->screen ? w->right - w->left : __jo_vdp1_system_clip_right;
-    bottom = w->screen ? w->bottom - w->top : __jo_vdp1_system_clip_bottom;
+    right = w->screen ? w->right - w->left : __jo_vdp1_window_area_right(window);
+    bottom = w->screen ? w->bottom - w->top : __jo_vdp1_window_area_bottom(window);
     cx = JO_3D_WINDOW_CX(w);
     cy = JO_3D_WINDOW_CY(w);
     spread = 0;
@@ -13042,16 +16674,119 @@ jo_3d_mesh                                  *jo_3d_create_indexed_mesh(const uns
     return (mesh);
 }
 
-/** @brief The pool of the small sets of gouraud tables: one sprite of JO_3D_GOURAUD_POOL_LINES lines shared by the
- *  models (a sprite per model used up the sprites: 1000 small models, 1600 sprites) */
+/** @brief The pool of the small sets of gouraud tables (up to JO_3D_GOURAUD_SMALL_LINES lines: 2 tables a line): one
+ *  sprite of JO_3D_GOURAUD_POOL_LINES lines shared by the models (a sprite per model used up the sprites: 1000 small
+ *  models, 1600 sprites) */
 #define JO_3D_GOURAUD_POOL_LINES                (256)
+#define JO_3D_GOURAUD_SMALL_LINES               (JO_3D_GOURAUD_POOL_LINES / 2)
+/** @brief Width of a sprite of gouraud tables (2 tables of 4 colors per line) */
+#define JO_3D_GOURAUD_SPRITE_WIDTH              (8)
 static int                                  __jo_3d_gouraud_pool_sprite = -1;
 static unsigned int                         __jo_3d_gouraud_pool_used = 0;
+/** @brief The small sets given back out of order (not the last one of the pool: the models of a streamed world, freed in
+ *  any order, used up the VRAM with new pools): their places, used again by the next sets as big or smaller */
+#define JO_3D_GOURAUD_HOLES                     (96)
+typedef struct
+{
+    unsigned short                          adr;
+    unsigned short                          lines;
+}                                           jo_3d_gouraud_hole;
+static jo_3d_gouraud_hole                   __jo_3d_gouraud_holes[JO_3D_GOURAUD_HOLES];
+static unsigned int                         __jo_3d_gouraud_hole_count = 0;
 
 void                                        __jo_3d_gouraud_pool_freed(const int sprite_id)
 {
     if (sprite_id <= __jo_3d_gouraud_pool_sprite)
+    {
         __jo_3d_gouraud_pool_sprite = -1;
+        // (the holes may be in the sprites freed)
+        __jo_3d_gouraud_hole_count = 0;
+    }
+}
+
+/** @brief A place for a small set of lines in the holes (the smallest one big enough, the rest of the hole kept), 0: none */
+static unsigned short                       jo_3d_gouraud_hole_take(const unsigned int lines)
+{
+    unsigned int                            k;
+    int                                     best;
+    unsigned short                          adr;
+
+    best = -1;
+    for (JO_ZERO(k); k < __jo_3d_gouraud_hole_count; ++k)
+        if (__jo_3d_gouraud_holes[k].lines >= lines && (best < 0 || __jo_3d_gouraud_holes[k].lines < __jo_3d_gouraud_holes[best].lines))
+            best = (int)k;
+    if (best < 0)
+        return (0);
+    adr = __jo_3d_gouraud_holes[best].adr;
+    __jo_3d_gouraud_holes[best].adr = (unsigned short)(adr + lines * 2);
+    __jo_3d_gouraud_holes[best].lines = (unsigned short)(__jo_3d_gouraud_holes[best].lines - lines);
+    if (__jo_3d_gouraud_holes[best].lines == 0)
+        __jo_3d_gouraud_holes[best] = __jo_3d_gouraud_holes[--__jo_3d_gouraud_hole_count];
+    return (adr);
+}
+
+/** @brief Two holes side by side made one (a bigger set fits there) */
+static bool                                 jo_3d_gouraud_hole_merge(void)
+{
+    unsigned int                            i;
+    unsigned int                            j;
+
+    for (JO_ZERO(i); i < __jo_3d_gouraud_hole_count; ++i)
+        for (JO_ZERO(j); j < __jo_3d_gouraud_hole_count; ++j)
+            if (i != j && (unsigned int)(__jo_3d_gouraud_holes[i].adr + __jo_3d_gouraud_holes[i].lines * 2) == __jo_3d_gouraud_holes[j].adr)
+            {
+                __jo_3d_gouraud_holes[i].lines = (unsigned short)(__jo_3d_gouraud_holes[i].lines + __jo_3d_gouraud_holes[j].lines);
+                __jo_3d_gouraud_holes[j] = __jo_3d_gouraud_holes[--__jo_3d_gouraud_hole_count];
+                return (true);
+            }
+    return (false);
+}
+
+/** @brief A small set given back: a hole (lost if there are too many; lines 0: none), the holes at the end of the pool
+ *  given back to it */
+static void                                 jo_3d_gouraud_hole_give(const unsigned short adr, const unsigned int lines, const unsigned int base)
+{
+    unsigned int                            k;
+    bool                                    merged;
+
+    if (lines > 0 && __jo_3d_gouraud_hole_count < JO_3D_GOURAUD_HOLES)
+    {
+        __jo_3d_gouraud_holes[__jo_3d_gouraud_hole_count].adr = adr;
+        __jo_3d_gouraud_holes[__jo_3d_gouraud_hole_count++].lines = (unsigned short)lines;
+    }
+    while (jo_3d_gouraud_hole_merge())
+        ;
+    do
+    {
+        merged = false;
+        // (only a hole of the current pool: a hole of a pool before it can end where it begins, the VRAM of the sprites
+        // is contiguous)
+        for (JO_ZERO(k); k < __jo_3d_gouraud_hole_count && !merged; ++k)
+            if (__jo_3d_gouraud_pool_sprite >= 0 && __jo_3d_gouraud_holes[k].adr >= base &&
+                __jo_3d_gouraud_holes[k].lines <= __jo_3d_gouraud_pool_used &&
+                (unsigned int)(__jo_3d_gouraud_holes[k].adr + __jo_3d_gouraud_holes[k].lines * 2) == base + __jo_3d_gouraud_pool_used * 2)
+            {
+                __jo_3d_gouraud_pool_used -= __jo_3d_gouraud_holes[k].lines;
+                __jo_3d_gouraud_holes[k] = __jo_3d_gouraud_holes[--__jo_3d_gouraud_hole_count];
+                merged = true;
+            }
+    }
+    while (merged);
+}
+
+/** @brief Check if gouraud tables have their own sprite: a big set, or a set added without colors (see
+ *  jo_3d_add_gouraud_tables()); else a set of the pool */
+static bool                                 jo_3d_gouraud_own_sprite(const unsigned short adr, const unsigned int lines)
+{
+    int                                     id;
+
+    if (lines > JO_3D_GOURAUD_SMALL_LINES)
+        return (true);
+    for (id = jo_get_last_sprite_id(); id >= 0; --id)
+        if (__jo_sprite_def[id].adr == adr && __jo_sprite_def[id].width == JO_3D_GOURAUD_SPRITE_WIDTH &&
+            __jo_sprite_def[id].height == lines && id != __jo_3d_gouraud_pool_sprite)
+            return (true);
+    return (false);
 }
 
 void                                        jo_3d_free_gouraud_tables(const unsigned short adr, const unsigned int count)
@@ -13063,16 +16798,21 @@ void                                        jo_3d_free_gouraud_tables(const unsi
     if (adr == 0 || count == 0)
         return;
     lines = (count + 1) / 2;
-    // In the shared sprite: the last set given back (the sets of a level freed in the reverse order of their loading)
-    if (__jo_3d_gouraud_pool_sprite >= 0 && lines <= JO_3D_GOURAUD_POOL_LINES / 4)
+    // A small set (in a shared sprite): the last one of the pool given back, else a hole for the next sets (the sets of a
+    // level freed in the reverse order of their loading, the models of a streamed world in any order). Not a small set
+    // added without colors: its own sprite (a hole there was used again after the sprite was freed, by the next sets)
+    if (!jo_3d_gouraud_own_sprite(adr, lines))
     {
-        base = __jo_sprite_def[__jo_3d_gouraud_pool_sprite].adr;
-        if (adr >= base && adr < base + JO_3D_GOURAUD_POOL_LINES * 2)
+        base = __jo_3d_gouraud_pool_sprite >= 0 ? __jo_sprite_def[__jo_3d_gouraud_pool_sprite].adr : 0;
+        if (__jo_3d_gouraud_pool_sprite >= 0 && adr >= base && lines <= __jo_3d_gouraud_pool_used &&
+            adr + lines * 2 == base + __jo_3d_gouraud_pool_used * 2)
         {
-            if (adr + lines * 2 == base + __jo_3d_gouraud_pool_used * 2)
-                __jo_3d_gouraud_pool_used -= lines;
+            __jo_3d_gouraud_pool_used -= lines;
+            jo_3d_gouraud_hole_give(adr, 0, base);
             return;
         }
+        jo_3d_gouraud_hole_give(adr, lines, base);
+        return;
     }
     // Its own sprite: given back when it is the last one
     id = jo_get_last_sprite_id();
@@ -13091,9 +16831,14 @@ unsigned short                              jo_3d_add_gouraud_tables(const jo_co
 
     // A sprite of 8 pixels per line holds 2 tables per line
     lines = (count + 1) / 2;
-    if (tables != JO_NULL && lines <= JO_3D_GOURAUD_POOL_LINES / 4)
+    if (tables != JO_NULL && lines <= JO_3D_GOURAUD_SMALL_LINES)
     {
-        // A small set: in the shared sprite (a new one when it is full)
+        // A small set: in a hole of the sets given back, or in the shared sprite (a new one when it is full)
+        if ((adr = jo_3d_gouraud_hole_take(lines)) != 0)
+        {
+            jo_memcpy((void *)(JO_VDP1_VRAM + JO_MULT_BY_8(adr)), tables, count * 4 * sizeof(jo_color));
+            return (adr);
+        }
         if (__jo_3d_gouraud_pool_sprite < 0 || __jo_3d_gouraud_pool_used + lines > JO_3D_GOURAUD_POOL_LINES)
         {
             if (jo_3d_add_gouraud_tables(JO_NULL, JO_3D_GOURAUD_POOL_LINES * 2) == 0)
@@ -13117,7 +16862,7 @@ unsigned short                              jo_3d_add_gouraud_tables(const jo_co
         if (tables != JO_NULL)
             jo_memcpy(zero, tables, count * 4 * sizeof(jo_color));
     }
-    img.width = 8;
+    img.width = JO_3D_GOURAUD_SPRITE_WIDTH;
     img.height = lines;
     img.data = zero != JO_NULL ? zero : (jo_color *)tables;
     id = jo_sprite_add(&img);

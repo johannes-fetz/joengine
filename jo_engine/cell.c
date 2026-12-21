@@ -2472,6 +2472,15 @@ int                                 jo_cells_add_point_light_meshes(const bool s
     return (count);
 }
 
+void                                jo_cells_set_point_light_detail(const bool detail)
+{
+    int                             k;
+
+    for (k = 0; k < __jo_cell_count; ++k)
+        if (__jo_cells[k].mesh != JO_NULL)
+            jo_3d_point_lights_set_mesh_detail(__jo_cells[k].mesh, detail);
+}
+
 #endif /* !JO_COMPILE_WITH_FS_SUPPORT && JO_COMPILE_WITH_3D_SUPPORT */
 
 /*

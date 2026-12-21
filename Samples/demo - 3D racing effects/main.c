@@ -36,6 +36,8 @@
 ** car leave ribbons of light behind them (jo/light_trails.h).
 ** B: light trails on / off, A: the way of the lights (the default) / trails seen by the camera (a photo with a long
 ** exposure: the camera turns, the trails stretch),
+** C: the trails added to the image in the transparency layer (the default: the ground seen through them, no ground color
+** to know; the pixels of the layer are wider than the ones of the screen and the master CPU draws them) / opaque,
 ** up / down: speed
 */
 
@@ -109,6 +111,12 @@
 #define TRAIL_CENTER            JO_COLOR_RGB(255, 150, 110)
 #define TRAIL_GLOW              JO_COLOR_RGB(255, 40, 24)
 #define TRAIL_BACKGROUND        JO_COLOR_RGB(TRAIL_GROUND_RED, TRAIL_GROUND_GREEN, TRAIL_GROUND_BLUE)
+/* The trails in the transparency layer: added to the image (less light: the sum saturates), fading to nothing (black),
+** thinner (the pixels of the layer are wider than those of the screen) */
+#define TRAIL_LAYER_HALF_WIDTH  JO_FLOAT_TO_FIXED(3.5f)
+#define TRAIL_LAYER_CENTER      JO_COLOR_RGB(200, 96, 64)
+#define TRAIL_LAYER_GLOW        JO_COLOR_RGB(150, 22, 12)
+#define TRAIL_LAYER_BACKGROUND  JO_COLOR_RGB(0, 0, 0)
 #define REAR_LIGHTS             (2)
 
 /* The halos of the lamps (cd/LAMP2.TGA, made by make_halos.py): drawn by the VDP1 in the transparency layer of the
@@ -150,6 +158,15 @@
 ** of the ground, 4 m apart. From the headlights, the corner just in front of the car was often still beside or behind
 ** them, out of the cone: the quad between it and the lit corners faded to it, a dark wedge in front of the car */
 #define HEADLIGHT_SOURCE_Z      JO_FIXED_0
+/* The light of the headlights on the scenery is the cost of the frame (computed again on the polygons in its cone each
+** time it moves): moved every HEADLIGHT_FRAMES frames, computed in one frame (jo_3d_point_lights_prepare()) and put on the
+** polygons in the next one (jo_3d_point_lights_update()). No light in detail on the scenery (the corners of the asphalt
+** are LIGHT_SPACING apart in make_scene.py for the light of the corners) */
+#define HEADLIGHT_FRAMES        (2)
+/* The scenery is drawn by both CPUs: SCENE_PARTS parts of its polygons, the first ones by the slave CPU, their number
+** moved from the balance of the CPUs (one balance for each frame of the HEADLIGHT_FRAMES: the master CPU has not the same
+** work in them) */
+#define SCENE_PARTS             (16)
 #define HEADLIGHT_RADIUS        (220)
 #define HEADLIGHT_STRENGTH      (280)
 #define HEADLIGHT_GRAZING       (256)
@@ -211,6 +228,12 @@ static jo_angle             wheel_spin = 0;
 static int                  speed = START_SPEED;
 static bool                 trails_on = true;
 static bool                 trails_seen = false;
+static bool                 trails_in_layer = true;
+static bool                 scene_seen;
+static jo_core_balance      scene_balance[HEADLIGHT_FRAMES];
+static jo_3d_polygon_range  slave_range;
+static jo_3d_polygon_range  master_range;
+static int                  headlight_frame = 0;
 
 static  __jo_force_inline int next_point(const int i)
 {
@@ -292,6 +315,20 @@ static void                 load_car(void)
     light_brakes(car_body);
 }
 
+/** @brief The colors of the trails: fading into the asphalt, or into nothing in the transparency layer */
+static void                 set_trail_colors(void)
+{
+    int                     i;
+
+    for (i = 0; i < REAR_LIGHTS; ++i)
+    {
+        if (trails_in_layer)
+            jo_3d_trail_set_colors(car.trails[i], TRAIL_LAYER_CENTER, TRAIL_LAYER_GLOW, TRAIL_LAYER_BACKGROUND);
+        else
+            jo_3d_trail_set_colors(car.trails[i], TRAIL_CENTER, TRAIL_GLOW, TRAIL_BACKGROUND);
+    }
+}
+
 /** @brief The trails of the rear lights of the car */
 static void                 make_trails(void)
 {
@@ -300,11 +337,11 @@ static void                 make_trails(void)
     for (i = 0; i < REAR_LIGHTS; ++i)
     {
         car.trails[i] = jo_3d_create_trail(TRAIL_POINTS, TRAIL_STEPS, TRAIL_CORE);
-        jo_3d_trail_set_colors(car.trails[i], TRAIL_CENTER, TRAIL_GLOW, TRAIL_BACKGROUND);
         jo_3d_trail_set_seen(car.trails[i], trails_seen);
         // (the asphalt at night is dark and even: opaque, no line across the ribbon where its polygons meet)
         jo_3d_set_mesh_transparency(car.trails[i]->mesh, false);
     }
+    set_trail_colors();
 }
 
 static void                 draw_wheel(const jo_fixed x, const jo_fixed z, const bool left)
@@ -494,6 +531,7 @@ static void                 make_lights(void)
     int                     k;
 
     jo_3d_point_lights_add_mesh(scene->mesh);
+    jo_3d_point_lights_set_mesh_detail(scene->mesh, false);
     for (k = 0; k < SCENE_LAMPS; ++k)
     {
         jo_3d_point_light_add(&lamp_heads[k], LAMP_LIGHT_RED, LAMP_LIGHT_GREEN, LAMP_LIGHT_BLUE, LAMP_LIGHT_RADIUS,
@@ -544,6 +582,12 @@ static void                 draw_halos(void)
     facing = rear_facing();
     draw_light_halos(tail_halo_sprites, CAR_LIGHT_X, CAR_LIGHT_Y, CAR_LIGHT_Z, TAIL_HALO_SIZE, facing);
     draw_light_halos(head_halo_sprites, HEADLIGHT_X, HEADLIGHT_Y, HEADLIGHT_Z, HEAD_HALO_SIZE, -facing);
+    if (trails_on && trails_in_layer)
+    {
+        jo_3d_set_depth_bias(CAR_DEPTH_BIAS);
+        for (k = 0; k < REAR_LIGHTS; ++k)
+            jo_3d_trail_draw(car.trails[k], (const jo_pos3D_fixed *)camera.viewpoint);
+    }
     jo_3d_set_depth_bias(0);
     jo_3d_push_matrix();
     {
@@ -557,7 +601,7 @@ static void                 draw_halos(void)
 
 /** @brief The places of the rear lights at this frame, the width of the trails at this speed (the master CPU: a trail
  *  seen by the camera needs its matrix). The way of the lights across the way of the car: the trails move with the car
- *  along its heading (as a camera that follows the car forward sees them, Ridge Racer Type 4): none in a straight line,
+ *  along its heading (as a camera that follows the car forward sees them): none in a straight line,
  *  the turns and the slides draw them */
 static void                 add_trail_points(void)
 {
@@ -566,6 +610,7 @@ static void                 add_trail_points(void)
     jo_fixed                s;
     jo_fixed                c;
     jo_fixed                forward;
+    jo_fixed                half_width;
     int                     yaw;
     int                     i;
 
@@ -578,25 +623,45 @@ static void                 add_trail_points(void)
     delta.y = car.position.y - car.trail_origin.y;
     delta.z = jo_fixed_mult(forward, c);
     car.trail_origin = car.position;
+    half_width = trails_in_layer ? TRAIL_LAYER_HALF_WIDTH : TRAIL_HEAD_HALF_WIDTH;
     for (i = 0; i < REAR_LIGHTS; ++i)
     {
         if (!trails_seen)
             jo_3d_trail_move(car.trails[i], &delta);
         car_to_world(i ? CAR_LIGHT_X : -CAR_LIGHT_X, CAR_LIGHT_Y, CAR_LIGHT_Z, &light);
         jo_3d_trail_add_point(car.trails[i], &light);
-        jo_3d_trail_set_width(car.trails[i], TRAIL_HEAD_HALF_WIDTH * speed / MAX_SPEED, TRAIL_TAIL_HALF_WIDTH);
+        jo_3d_trail_set_width(car.trails[i], half_width * speed / MAX_SPEED, TRAIL_TAIL_HALF_WIDTH);
     }
 }
 
-/** @brief The trails, drawn by the slave CPU while the master CPU draws the rest */
-static void                 draw_trails_on_slave(void)
+/** @brief The scenery and the opaque trails, drawn by the slave CPU while the master CPU computes the light of the
+ *  headlights and draws the rest (the trails of the transparency layer are drawn by the master CPU: see draw_halos()) */
+static void                 draw_on_slave(void)
 {
     int                     i;
 
+    if (scene_seen && slave_range.count != 0)
+        jo_3d_slave_mesh_draw_ranges(scene->mesh, scene->mesh->data.point_count, &slave_range, 1);
+    if (!trails_on || trails_in_layer)
+        return;
     // (sorted like the car: a trail is sorted on its nearest point, it starts at the lamp over the body)
     jo_3d_slave_set_depth_bias(CAR_DEPTH_BIAS);
     for (i = 0; i < REAR_LIGHTS; ++i)
         jo_3d_slave_trail_draw(car.trails[i], (const jo_pos3D_fixed *)camera.viewpoint);
+}
+
+/** @brief The polygons of the scenery of each CPU in this frame */
+static void                 share_scene(void)
+{
+    int                     count;
+    int                     slave_count;
+
+    count = (int)scene->mesh->data.polygon_count;
+    slave_count = count * scene_balance[headlight_frame].share / SCENE_PARTS;
+    slave_range.first = 0;
+    slave_range.count = (unsigned short)slave_count;
+    master_range.first = (unsigned short)slave_count;
+    master_range.count = (unsigned short)(count - slave_count);
 }
 
 static void                 read_pad(void)
@@ -611,6 +676,11 @@ static void                 read_pad(void)
         for (i = 0; i < REAR_LIGHTS; ++i)
             jo_3d_trail_set_seen(car.trails[i], trails_seen);
     }
+    if (jo_is_pad1_key_down(JO_KEY_C))
+    {
+        trails_in_layer = !trails_in_layer;
+        set_trail_colors();
+    }
     if (jo_is_pad1_key_down(JO_KEY_UP) && speed < MAX_SPEED)
         ++speed;
     if (jo_is_pad1_key_down(JO_KEY_DOWN) && speed > 1)
@@ -621,27 +691,30 @@ static void                 draw(void)
 {
     read_pad();
     drive();
-    place_headlights();
+    if (++headlight_frame >= HEADLIGHT_FRAMES)
+        headlight_frame = 0;
+    if (headlight_frame == 0)
+        place_headlights();
     jo_3d_point_lights_update();
     place_camera();
     jo_3d_light(LIGHT_X, LIGHT_Y, LIGHT_Z);
     add_trail_points();
-    if (trails_on)
-    {
-        jo_3d_slave_begin();
-        jo_core_exec_on_slave(draw_trails_on_slave);
-    }
-    if (jo_3d_model_is_seen(scene))
-        jo_3d_mesh_draw(scene->mesh);
+    scene_seen = jo_3d_model_is_seen(scene);
+    share_scene();
+    jo_3d_slave_begin();
+    jo_core_exec_on_slave(draw_on_slave);
+    // (the light of the headlights computed here, while the slave CPU draws, put on the road by the next
+    // jo_3d_point_lights_update())
+    jo_3d_point_lights_prepare();
+    if (scene_seen && master_range.count != 0)
+        jo_3d_mesh_draw_ranges(scene->mesh, scene->mesh->data.point_count, &master_range, 1);
     draw_car();
     draw_halos();
-    if (trails_on)
-    {
-        jo_core_wait_for_slave();
-        jo_3d_slave_end();
-    }
+    jo_core_wait_for_slave();
+    jo_3d_slave_end();
+    jo_core_balance_share(&scene_balance[headlight_frame], SCENE_PARTS);
     jo_printf(TEXT_X, TEXT_TOP, "Trails (B): %s  Seen (A): %s ", trails_on ? "on " : "off", trails_seen ? "yes" : "no ");
-    jo_printf(TEXT_X, TEXT_TOP + 1, "Speed (up/down): %d  ", speed);
+    jo_printf(TEXT_X, TEXT_TOP + 1, "Speed (up/down): %d  Layer (C): %s ", speed, trails_in_layer ? "yes" : "no ");
     jo_printf(TEXT_X, TEXT_BOTTOM, "Polygons: %d / %d   ", jo_3d_get_displayed_polygon_count(), jo_3d_get_polygon_count());
 }
 
@@ -655,6 +728,8 @@ void                        jo_main(void)
     scene = jo_3d_load_model(SCENE_FILE);
     load_car();
     make_trails();
+    for (k = 0; k < HEADLIGHT_FRAMES; ++k)
+        scene_balance[k].share = SCENE_PARTS;
     make_night();
     // (the text over everything, the halos added over the 3D: the transparency layer on NBG1)
     jo_core_set_screens_order(JO_NBG0_SCREEN, JO_NBG3_SCREEN, JO_SPRITE_SCREEN, JO_RBG0_SCREEN, JO_NBG1_SCREEN, JO_NBG2_SCREEN);

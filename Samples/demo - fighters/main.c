@@ -961,6 +961,7 @@ static void                 update_camera(void)
     int                     cz;
     int                     horizon;
     int                     height;
+    jo_vector_fixed         look;
     int                     sx;
     int                     sy;
 
@@ -979,8 +980,11 @@ static void                 update_camera(void)
     jo_3d_camera_look_at(&camera);
     jo_3d_light_fixed(jo_float2fixed(0.42f), jo_float2fixed(0.72f), jo_float2fixed(0.55f));
     // The sky: its horizon on the horizon of the camera, its mountains turn with the camera
-    horizon = jo_core_get_screen_height() / 2 - jo_fixed2int(jo_fixed_mult(jo_3d_get_projection_distance(),
-                                                                             jo_fixed_div(jo_int2fixed(height - 78), jo_int2fixed(dist))));
+    look.x = jo_int2fixed(mid - cx);
+    look.y = jo_int2fixed(height - 78);
+    look.z = jo_int2fixed(-cz);
+    jo_vector_fixed_normalize(&look, &look);
+    horizon = jo_3d_get_horizon_y(&look);
     jo_vdp2_draw_rbg0_plane_b_flat(-a * jo_core_get_screen_width() * 4 / 360 - mid, SKY_HORIZON - horizon);
 }
 

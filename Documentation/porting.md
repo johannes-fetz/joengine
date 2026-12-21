@@ -125,6 +125,7 @@ The fixed point (`FIXED`) and the angles (`ANGLE`) are the same as the ones of t
   modeling tool), then `jo_model.py`. VAG sounds: into WAV, then PCM.
 - The PlayStation maps a part of a texture page (UV); the VDP1 the whole texture on each quad: the parts of a page used
   by the faces cut into textures of their own, before the conversion of the model.
+- A 3D game (triangles, UV, colors per vertex, an ordering table): section 6.
 
 ### 2D consoles (Mega Drive, SNES, GBA, Neo Geo)
 
@@ -151,3 +152,60 @@ The fixed point (`FIXED`) and the angles (`ANGLE`) are the same as the ones of t
   `--compare old/game.map`: what grew.
 - The profiler (\ref profile.h): the time of the CPUs and of the VDP1 per frame, the hot instructions.
 - The costs of the CPUs, of the VDP1 and of the VDP2: \ref performance_guide
+- The version of the engine of a build: `jo_core_get_engine_version()`, on the error screens, and in `game.bin` after
+  "Jo Engine " (`JO_ENGINE_VERSION_MARK`). A glitch or a bug: look first whether a newer version of the engine fixes it
+## 6. A 3D game of a console with triangles and UV (a racing game)
+
+Most 3D games of the consoles of the same years draw triangles with a piece of a texture page on each one (UV), sort
+them in an ordering table and light them by the colors of their vertices. The Saturn draws quads with a whole texture
+on each one, without perspective. The data of the game is converted once, by tools, so that the engine has the least
+to correct while the game runs. A racing game is the hardest case: a long road ahead, walls along the car, a speed that
+shows every late frame.
+
+### The data, when the game is converted (not while it runs)
+
+| The game has | Convert it to |
+|---|---|
+| 2 triangles that make a flat face | One quad: half the commands, and a texture that is not squeezed in a corner. Keep a triangle only where the shape needs it |
+| A piece of a texture page per face | A texture of its own per kind of face, its width a multiple of 32 (the tiles of \ref texture_perspective_guide), repeated faces sharing one texture. Not one texture per face: the VRAM is 512 KB |
+| 4 bits or 8 bits textures with their color tables | 16 colors textures with a color lookup table (`jo_lut 1`, `jo_sprite_add_4bits_image()`): a quarter of the VRAM of an RGB texture, and the colors of a texture changed at no cost (night, tunnels, damage) |
+| Colors per vertex (the light of the track baked by its authors) | Gouraud tables (`jo_model.py` reads the vertex colors of an OBJ): the same baked light, no computing per frame. No channel over the texture's own color on light textures (it wraps around to dark) |
+| A track in one model | Sections of 20 to 60 m, one model each, with their bounding spheres: only the sections seen are transformed (`jo_3d_is_bounding_sphere_seen()`, the cells and portals of \ref cell.h for a city or a tunnel); a level in a JOL file (\ref scene_guide) |
+| Coordinates in big integers (a unit of a millimeter or less) | Meters in 16.16 (`--scale`): a product of two 16.16 numbers overflows from about 180 x 180, and the depths of the sort lose their precision on big numbers |
+| Models of several levels of detail | Keep them, one model per level, and draw the one of the distance (the entities do it: \ref entity.h). Make a far one where the game has none (the cars behind, the buildings) |
+| A sky dome, far mountains, a crowd | A plane of the VDP2 (\ref background.h): it costs no VDP1 time and no polygon |
+| Half transparent polygons (glass, smoke, lights) | The VDP1 has one half transparency, slow on big surfaces: screen doors, or the transparency layer of the VDP2 (\ref transparency.h), glows (\ref glow.h), light trails (\ref light_trails.h) |
+
+### The road and the walls: no distortion
+
+- The road and the walls are what the camera is the nearest to, seen along their length: `jo_subdivision 1` on their
+  materials (the engine cuts the near quads in parts for the perspective, \ref texture_perspective_guide), `jo_mipmaps 1`
+  on all of them (less VDP1 time far away, no flicker).
+- Quads of the road 4 to 8 m long, as wide as a lane or as the road: the engine cuts the near ones; a road already cut
+  in quads of 1 m has all its points transformed, far away too.
+- The markings and the curbs in the texture of the road, or as their own quads laid next to the road quads (sharing
+  their points), never over them: 2 polygons at the same depth flicker (no z-buffer). The same for the shadows of the
+  cars: `jo_3d_create_soft_box_shadow()` and a depth bias (`jo_3d_set_depth_bias()`).
+- No hole between 2 sections: they share the points of their edge, at the same coordinates.
+- The camera behind the car never goes through a wall (`jo_3d_scene_push_out()`, or its own test): a polygon through the
+  near plane is cut, but a camera inside a wall shows what is behind it.
+- Check each model: `python3 Compiler/COMMON/jo_model.py --check-sort MODEL.JOM`; a track made by a generator goes
+  through `jo_mesh.write()` (overlaps, sort from the cameras of the game, perspective of the textures).
+
+### The frame rate
+
+- Choose it first and hold it everywhere: `JO_FRAMERATE = 2` (30 images per second) for most 3D racing games, 3 (20)
+  for a heavy one. A frame late now and then is seen more than a lower steady rate: `jo_core_get_late_frame_count()`
+  over a whole lap.
+- The physics and the opponents in fixed point, at the rate of the display or a fixed step; the cars far away updated
+  every other frame.
+- The 2 CPUs: the slave CPU draws half of the scene (`jo_core_exec_on_slave()`, `jo_core_balance_share()`), or runs the
+  physics and the opponents while the master draws.
+- A draw distance with a fog of the color of the sky (`jo_3d_set_fog()`), the far sections in their lowest level of
+  detail: the VDP1 time is the pixels it walks, and a long straight is many polygons one over the other.
+- The lights that move (headlights, brake lights) are glows and trails, not point lights on the scenery; the light of
+  the track is baked (\ref lighting_guide).
+- The profiler from the first day (\ref profile.h): the time of each CPU and of the VDP1 per frame, on the heaviest
+  place of the heaviest track.
+- The data of a track read from the CD while the menu or the loading screen is shown, compressed (`jo_lz.py -f`); the
+  music as a CD track or a streamed file, never read while a section of the track loads.

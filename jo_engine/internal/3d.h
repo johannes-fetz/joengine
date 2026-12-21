@@ -51,6 +51,40 @@ extern const jo_3d_polygon_data     *(*__jo_3d_master_polygon_filter)(const jo_3
  */
 extern unsigned short               (*__jo_3d_gouraud_frame_offset)(const jo_3d_polygon_data * const pdata);
 
+/** @brief The light of a polygon lit in detail by the point lights (Internal usage: a lamp near a big wall, its light in the
+ *  middle of the wall, see light.c): a grid of JO_3D_LIGHT_DETAIL x JO_3D_LIGHT_DETAIL parts, the polygon drawn in parts
+ *  with the colors of the grid at their corners when it is big on the screen */
+# define JO_3D_LIGHT_DETAIL                 (4)
+# define JO_3D_LIGHT_DETAIL_POINTS          ((JO_3D_LIGHT_DETAIL + 1) * (JO_3D_LIGHT_DETAIL + 1))
+# define JO_3D_LIGHT_NO_DETAIL              (0xffff)
+/** @brief The colors of a grid (see __jo_3d_light_detail_grid): its points, then the parts per side its light needs (2 or
+ *  JO_3D_LIGHT_DETAIL, given for a polygon drawn in more than 2 x 2 parts) */
+# define JO_3D_LIGHT_DETAIL_PARTS           (JO_3D_LIGHT_DETAIL_POINTS)
+# define JO_3D_LIGHT_DETAIL_GRID            (JO_3D_LIGHT_DETAIL_POINTS + 1)
+/** @brief A flag of the sort options of a polygon (jo_3d_polygon_attribute.sort): lit in detail (set by the point lights) */
+# define JO_3D_LIGHT_IN_DETAIL              (1 << 6)
+/** @brief Pixels: a polygon lit in detail smaller than this on the screen is drawn as one, in 2 x 2 parts up to 4 times that */
+# define JO_3D_LIGHT_DETAIL_PIXELS          (32)
+
+/** @brief The grids of the light of the polygons of a mesh lit in detail (Internal usage, see JO_3D_LIGHT_DETAIL), JO_NULL: none.
+ *  Read by the 3D for the polygons with JO_3D_LIGHT_IN_DETAIL only, again when __jo_3d_light_detail_generation changed
+ *  @param polygons The polygons of the mesh
+ *  @return The grid of each polygon of the mesh (JO_3D_LIGHT_NO_DETAIL: none), JO_NULL: the mesh has none
+ */
+extern const unsigned short         *(*__jo_3d_light_details)(const jo_3d_polygon * const polygons);
+
+/** @brief Changed by the point lights when the grids of the meshes are others (Internal usage: a mesh added, all cleared) */
+extern unsigned int                 __jo_3d_light_detail_generation;
+
+/** @brief The colors of a grid of the light (Internal usage, see JO_3D_LIGHT_DETAIL): computed when a polygon is drawn with
+ *  them, the polygons drawn as one (small on the screen) cost nothing (a lamp that flickers changes them at each frame)
+ *  @param detail The grid (see __jo_3d_light_details)
+ *  @param parts The parts per side of the polygon on the screen
+ *  @return Its JO_3D_LIGHT_DETAIL_POINTS colors, line by line from the vertex 0 (to the vertex 1 along a line, to the vertex 3
+ *  from a line to the next one), then the parts it needs (JO_3D_LIGHT_DETAIL_PARTS, when parts is more than 2)
+ */
+extern const jo_color               *(*__jo_3d_light_detail_grid)(const unsigned int detail, const int parts);
+
 /** @brief Called when sprites are freed (Internal usage, see __jo_3d_forget_sprites_from()), JO_NULL: none. Set by the
  *  modules that keep the ids of sprites they added, when they add them: the glows of the transparency layer (their
  *  textures and their color lookup tables, written at each frame), the masks of the layer and the colors seen through the
@@ -111,6 +145,13 @@ void                                __jo_3d_forget_environment(const jo_3d_polyg
  *  @param sprite_id First sprite freed
  */
 void                                __jo_3d_gouraud_pool_freed(const int sprite_id);
+
+/** @brief A sprite needs the VRAM up to end (offset, bytes): the tiles made by the engine there are given back (Internal
+ *  usage, see jo_3d_tile_cache_update()) */
+void                                __jo_3d_tile_cache_give_back(const unsigned int end);
+
+/** @brief The pixels of a texture changed: the tiles made by the engine from the old ones are given back (Internal usage) */
+void                                __jo_3d_tile_cache_forget(const int sprite_id);
 
 #ifdef JO_COMPILE_WITH_3D_FOG_SUPPORT
 /** @brief A texture changed: its mean color for the fog is computed again (see jo_3d_set_fog())

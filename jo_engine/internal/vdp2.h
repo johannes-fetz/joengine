@@ -86,6 +86,19 @@ void            __jo_vdp2_set_priority(const jo_scroll_screen screen, const unsi
  */
 unsigned short  __jo_vdp2_get_priority(const jo_scroll_screen screen);
 
+/** @brief Number of priority registers of the sprites (PRISA to PRISD) */
+# define JO_VDP2_SPRITE_PRIORITY_REGISTERS  (4)
+
+/** @brief Copy the priority registers of the sprites (Internal usage)
+ *  @param registers JO_VDP2_SPRITE_PRIORITY_REGISTERS values
+ */
+void            __jo_vdp2_get_sprite_priorities(unsigned short * const registers);
+
+/** @brief Restore the priority registers of the sprites copied by __jo_vdp2_get_sprite_priorities() (Internal usage)
+ *  @param registers JO_VDP2_SPRITE_PRIORITY_REGISTERS values
+ */
+void            __jo_vdp2_set_sprite_priorities(const unsigned short * const registers);
+
 /** @brief Set NBG0 or NBG1 as a bitmap of 32768 colors (512 x 256), transparent, displayed (Internal usage: the
  *  transparency layer, see jo/transparency.h)
  *  @param screen JO_NBG0_SCREEN or JO_NBG1_SCREEN

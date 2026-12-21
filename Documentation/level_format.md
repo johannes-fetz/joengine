@@ -123,7 +123,7 @@ Record:
 
 Size: 20 bytes.
 
-### MODL: Models (version 1)
+### MODL: Models (version 2)
 
 3D models of the level (JOM files) and their collisions.
 
@@ -136,10 +136,24 @@ Record:
 | 6 | `box_count` | u16 | 0 | v1 | Number of collision boxes |
 | 8 | `has_floor` | u16 | 0 | v1 | 1: the model has a floor the player can walk on |
 | 10 | `floor` | i16[5] | 0 | v1 | Floor: x0, z0, x1, z1 (model space), height (Y up) (world units) |
+| 20 | `pack_size` | u32 | 0 | v2 | Size of the model in the pack of the level (MPAK), 0: read from its JOM file (bytes) |
 
-Size: 20 bytes.
+Size: 24 bytes.
 
-### MBOX: Collision boxes (version 1)
+### MPAK: Pack of models (version 1)
+
+The models of MODL in one file, one after the other (each rounded up to 4 bytes): one read of the CD for all of them (a level of many small models loads faster). Their JOM files are not needed.
+
+Header:
+
+| Offset | Field | Type | Default | Since | Description |
+|---|---|---|---|---|---|
+| 0 | `file` | string | 0xFFFFFFFF | v1 | Pack file (in the root directory of the CD) |
+| 4 | `size` | u32 | 0 | v1 | Bytes of the pack (bytes) |
+
+Size: 8 bytes.
+
+### MBOX: Collision boxes (version 2)
 
 Collision boxes of the models (vertical boxes, model space).
 
@@ -151,19 +165,20 @@ Record:
 | 2 | `z` | i16 | 0 | v1 | Center (world units) |
 | 4 | `half_x` | i16 | 0 | v1 | Half size (world units) |
 | 6 | `half_z` | i16 | 0 | v1 | Half size (world units) |
+| 8 | `occluder` | u8 | 0 | v2 | 1: the box also stops the light of the lamps that are not baked (their shadows in the scene of the level, jo/scene.h): the shaft of a pillar, a wall in the middle of a room |
 
-Size: 8 bytes.
+Size: 12 bytes.
 
-### INST: Instances (version 1)
+### INST: Instances (version 3)
 
-Models placed in the level (buildings).
+Models placed in the level (buildings, the pieces of a room). The engine can load and draw them all (the scene of a level, jo/scene.h).
 
 Record:
 
 | Offset | Field | Type | Default | Since | Description |
 |---|---|---|---|---|---|
 | 0 | `model` | index | 0xFFFF | v1 | Model seen from far away (MODL) |
-| 2 | `near_model` | index | 0xFFFF | v1 | Model seen from near (MODL), NO_INDEX: the same |
+| 2 | `near_model` | index | 0xFFFF | v1 | Model seen from near (MODL), NO_INDEX: the same; drawn up to the near distance of `jo_3d_scene_set_draw_distance()` |
 | 4 | `inside_model` | index | 0xFFFF | v1 | Model of the inside, drawn from near (MODL), NO_INDEX: none |
 | 6 | `yaw` | i16 | 0 | v1 | Rotation around Y (degrees) |
 | 8 | `x` | i32 | 0 | v1 | Position (world units) |
@@ -171,8 +186,12 @@ Record:
 | 16 | `z` | i32 | 0 | v1 | Position (world units) |
 | 20 | `half_x` | i16 | 0 | v1 | Collision box when the model has none (model space), 0: no collision (world units) |
 | 22 | `half_z` | i16 | 0 | v1 | Collision box when the model has none (world units) |
+| 24 | `reflected` | u8 | 0 | v2 | 1: also seen in the floors that reflect (see mirror) |
+| 25 | `mirror` | u8 | 0 | v2 | 1: a floor that reflects (polished stone, wet ground): drawn one pixel out of two over the instances with reflected, seen upside down under its height (y) |
+| 26 | `mask` | u8 | 0 | v2 | 1: not drawn: its polygons hide the halos of the lamps behind them (boxes around the pillars, the walls in the middle of a room) |
+| 28 | `depth_bias` | i16 | 0 | v3 | Depth added to the sort keys of its polygons (see jo_3d_set_depth_bias()): positive, they are drawn behind the polygons nearer than them by less than this. The pillars under a floor or a road, behind the floor over them seen from above (the painter sorts a pillar under the camera on its foot, nearer than the floor) (world units) |
 
-Size: 24 bytes.
+Size: 32 bytes.
 
 ### DECL: Decals (version 1)
 
@@ -387,6 +406,33 @@ Arrays (after the header and the records, aligned on 4 bytes):
 - `colors`: u16, color_count elements (offset: `colors`). Colors of the palette.
 - `pixels`: u8, pixel_size elements (offset: `pixels`). Pixels of the textures.
 
+### LGHT: Lights (version 2)
+
+The lamps of the level: point lights (jo/light.h) and their halos (jo/glow.h). The lamps of the engine (jo/lamp.h) and the scene of a level (jo/scene.h) add them, with their lights and their halos. A baked light costs nothing while the game runs: the tool that makes the level computes it in the colors of the corners of the polygons of the models (their gouraud), with its shadows; a baked light that changes (effect) is partly in color lookup tables of 16 colors textures, that the lamps write at each frame (table_light, jo_lut_add_light()).
+
+Record:
+
+| Offset | Field | Type | Default | Since | Description |
+|---|---|---|---|---|---|
+| 0 | `x` | i32 | 0 | v1 | Position (world units) |
+| 4 | `y` | i32 | 0 | v1 | Position, Saturn Y (down) (world units) |
+| 8 | `z` | i32 | 0 | v1 | Position (world units) |
+| 12 | `radius` | u16 | 0 | v1 | Distance where the light has half of its strength (world units) |
+| 14 | `strength` | u16 | 0x100 | v1 | Strength x 256 (256: 1) |
+| 16 | `effect` | u16 | 0 | v1 | What it does (LIGHT_xxx) |
+| 18 | `glow_radius` | u16 | 0 | v1 | Radius of its halo, 0: no halo (world units) |
+| 20 | `glow_intensity` | u16 | 0 | v1 | Intensity of its halo (0 to 256) |
+| 22 | `core_radius` | u16 | 0 | v1 | Radius of the lamp itself (a small sphere of its color), 0: not seen (world units) |
+| 24 | `table_light` | u16 | 0 | v1 | Baked light that changes: the light that a level of its color lookup tables adds at its strength, in color levels (0 to 31) x 256; 0: no table |
+| 26 | `r` | u8 | 0xFF | v1 | Color: red (0 to 255) |
+| 27 | `g` | u8 | 0xFF | v1 | Color: green |
+| 28 | `b` | u8 | 0xFF | v1 | Color: blue |
+| 29 | `baked` | u8 | 0 | v1 | 1: its light is in the colors of the models (nothing to compute), 0: a light of jo/light.h |
+| 30 | `reflected` | u8 | 0 | v1 | 1: its halo is also seen in the floor (jo_3d_glow_add_reflection()) |
+| 31 | `moving` | u8 | 0 | v2 | 1: the game moves it at each frame (not baked): no shadows, its light computed at each frame for little time |
+
+Size: 32 bytes.
+
 ## Enumerations
 
 ### EVENT
@@ -436,6 +482,17 @@ Kinds of portals (PRTL.kind).
 | 0 | `PORTAL_DOOR` | An opening: the other cell is seen through it |
 | 1 | `PORTAL_MIRROR` | A mirror: the cell (and the cells next to it) is drawn again, reflected by the plane of the portal, clipped to its rectangle on the screen (see jo_cells_draw_mirror()). The wall has a hole there |
 | 2 | `PORTAL_WINDOW` | An opening seen through from the cell only (an embrasure, a window too high): from the other side, the cell is not seen through it (the hole is covered, for instance by a dark polygon) |
+
+### LIGHT
+
+What the lights do (LGHT.effect).
+
+| Value | Name | Description |
+|---|---|---|
+| 0 | `LIGHT_STEADY` | Always the same |
+| 1 | `LIGHT_FLICKER` | A flame: it flickers (jo_3d_light_flicker()) |
+| 2 | `LIGHT_PULSE` | It goes slowly from its lowest to its strength and back |
+| 3 | `LIGHT_HUE` | Its color goes around the color wheel (jo_color_hue_rgb()) |
 
 ### PROPERTY
 

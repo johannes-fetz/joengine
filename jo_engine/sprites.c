@@ -143,6 +143,7 @@ int                     jo_get_last_sprite_id(void)
     return (__jo_sprite_id);
 }
 
+JO_LOW_WORK_RAM_CODE
 void                    jo_sprite_init(void)
 {
 #ifdef JO_COMPILE_WITH_SPRITE_HASHTABLE
@@ -232,6 +233,7 @@ int				            __jo_sprite_replace(const jo_img * const img, const int sprit
 #ifdef JO_COMPILE_WITH_3D_FOG_SUPPORT
     __jo_3d_fog_forget_texture(sprite_id);
 #endif
+    __jo_3d_tile_cache_forget(sprite_id);
     if (__jo_sprite_quad != JO_NULL && __jo_sprite_quad[sprite_id] != JO_NULL)
         jo_3d_free_sprite_quad(sprite_id);
 #endif // JO_COMPILE_WITH_3D_SUPPORT
@@ -297,13 +299,17 @@ static int                  __internal_jo_sprite_add_prefix(void * const data, c
             JO_ZERO(__jo_sprite_addr);
         return (-1);
     }
+#ifdef JO_COMPILE_WITH_3D_SUPPORT
+    // (the tiles made by the engine after the sprites: given back where the texture goes)
+    __jo_3d_tile_cache_give_back(__jo_get_next_sprite_address(__jo_sprite_addr + prefix, width, height, cmode));
+#endif
     ++__jo_sprite_id;
 
     texture = &__jo_sprite_def[__jo_sprite_id];
     texture->width = width;
     texture->height = height;
     texture->adr = JO_DIV_BY_8(__jo_sprite_addr + prefix);
-    texture->size = JO_MULT_BY_32(width & 0x1f8) | height;
+    texture->size = JO_SPRITE_SIZE_WORD(width, height);
 
     picture = &__jo_sprite_pic[__jo_sprite_id];
     picture->color_mode = cmode;
@@ -357,7 +363,30 @@ int                         __jo_sprite_add_4bits(const void * const pixels, con
     return (id);
 }
 
+/** @brief The colors of a color lookup table that a texture of 16 colors draws: not its first entry (see-through), not its
+ *  last one */
+#define JO_LUT_FIRST_COLOR          (1)
+#define JO_LUT_LAST_COLOR           (14)
+#define JO_LUT_CHANNEL_BITS         (5)
+#define JO_LUT_CHANNEL_MAX          (31)
+
+/** @brief A channel of a color with a light, at its place in the color */
+static __jo_force_inline int        jo_lut_lit_channel(const jo_color color, const int shift, const int light)
+{
+    return (JO_MIN(JO_MAX((int)((color >> shift) & JO_LUT_CHANNEL_MAX) + light, 0), JO_LUT_CHANNEL_MAX) << shift);
+}
+
 JO_LOW_WORK_RAM_CODE
+void                        jo_lut_add_light(jo_color * const lut, const jo_color * const colors, const int r, const int g, const int b)
+{
+    int                     i;
+
+    for (i = JO_LUT_FIRST_COLOR; i <= JO_LUT_LAST_COLOR; ++i)
+        lut[i] = (jo_color)((colors[i] & JO_COLOR_SATURN_MSB) | jo_lut_lit_channel(colors[i], 0, r) |
+                            jo_lut_lit_channel(colors[i], JO_LUT_CHANNEL_BITS, g) |
+                            jo_lut_lit_channel(colors[i], JO_MULT_BY_2(JO_LUT_CHANNEL_BITS), b));
+}
+
 int                         jo_sprite_add_4bits_lut(const unsigned char * const pixels, const unsigned short width, const unsigned short height,
                                                     const jo_color * const lut)
 {
@@ -645,7 +674,7 @@ void                        jo_sprite_free_from(const int sprite_id)
     __jo_3d_gouraud_pool_freed(sprite_id);
     // (the copies of the color lookup tables of the models: maybe among the sprites freed; the textures of the models
     // freed by jo_sprite_free_from() or jo_sprite_free_all() too)
-    __jo_3d_model_forget_lit_luts();
+    __jo_3d_model_forget_lit_luts(sprite_id);
     __jo_3d_model_forget_textures_from(sprite_id);
     // The last sprite is included
     for (i = sprite_id; i <= __jo_sprite_id; ++i)

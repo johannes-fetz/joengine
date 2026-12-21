@@ -1,8 +1,12 @@
 # VDP1 and memory: the settings on by default {#performance_guide}
 
 Two settings of the 3D make the VDP1 draw the same scenes in less time. They are **on by default** since November 2026.
-A third one, for the memory, is **off by default** and must be turned on in the makefile. This page says what each one
-does, what it changes in the picture, and when to turn it off.
+The first one exists for the 2D sprites too, **off by default**. A last one, for the memory, is **off by default** and
+must be turned on in the makefile. This page says what each one does, what it changes in the picture, and when to turn
+it off.
+
+The cost of the lights (baked light, color lookup tables, point lights, the ones that move) has its own page:
+\ref lighting_guide.
 
 ## High speed shrink: `jo_3d_set_high_speed_shrink()`
 
@@ -19,6 +23,33 @@ texel: the line takes about half the time on a console. A texture drawn at its s
 - **Measured:** Mednafen draws the picture of the high speed shrink but not its gain. With a Mednafen changed to count
   a shrunken line without it twice (as the Saturn does), the VDP1 time of the rally demo goes from 24.0 to 20.6 ms per
   frame (p95: 28.0 to 24.2 ms).
+
+## High speed shrink of the sprites: `jo_sprite_enable_high_speed_shrink()` (off by default)
+
+The same setting exists for the sprites, **off by default**. A sprite drawn smaller than it is gets the same gain: the
+VDP1 reads every other pixel of a line instead of all of them, the line takes about half the time on a console.
+
+- **What it changes:** the sprites displayed after the call that are drawn smaller than they are: a scale below 1
+  (`jo_sprite_change_sprite_scale_fixed()`, `jo_sprite_change_sprite_scale_xy_fixed()`,
+  `jo_sprite_draw_anchored_scaled_fixed()`), a sprite drawn on 4 points (`jo_sprite_draw_4p_fixed()`) smaller than its
+  picture, and the standing sprites of the 3D far away (`jo_3d_draw_standing_sprite()`: trees, characters). A sprite
+  drawn at its size or bigger (a background, the tiles of a level, the HUD) is not changed: turning it on costs nothing
+  there.
+- **The cost:** a detail of one pixel (a thin line, an outline, a small text) can flicker or vanish when the sprite
+  shrinks or moves, because the pixels read change from one frame to the next.
+- **Use it** around the draws of the shrunken sprites, and turn it off before the ones whose fine details must stay (a
+  text, a HUD drawn smaller):
+
+  ```c
+  jo_sprite_enable_high_speed_shrink();
+  draw_enemies_far_away();
+  jo_sprite_disable_high_speed_shrink();
+  draw_hud();
+  ```
+
+- **Why off by default:** most 2D games draw their sprites at their size, where it changes nothing; and a sprite drawn
+  smaller is often a picture with fine details (a logo, a text) that the setting would damage.
+- **Measured:** Mednafen draws the picture of the high speed shrink but not its gain: measure on a console.
 
 ## Flat gouraud drawn without gouraud: `jo_3d_set_uniform_gouraud_skipped()`
 
