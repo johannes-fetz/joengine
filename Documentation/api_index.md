@@ -754,6 +754,10 @@ In the makefile of the game: JO_COMPILE_WITH_FS_MODULE, on by default.
 - `typedef void (*jo_fs_async_read_callback)(char *contents, int length, int optional_token)`: Function prototype for ()
 - `jo_fs_cd(const char *const sub_dir) -> bool`: Change the current directory (equivalent of Unix cd command)
 - `jo_fs_file_exists(const char *const filename) -> bool`: Check if a file is in the current directory of the CD (no error printed when it is not: an optional file)
+- `JO_FS_MAX_FILENAME_LENGTH`: Most characters of a name of a file or of a directory of the CD ("LEVEL1.BIN": 12, the dot included)
+- `jo_fs_dir_entry_info`: An entry of the current directory of the CD (see jo_fs_get_dir_entry())
+- `jo_fs_get_dir_entry_count(void) -> int`: Count the entries of the current directory of the CD (see jo_fs_cd())
+- `jo_fs_get_dir_entry(const int index, jo_fs_dir_entry_info * const info) -> bool`: An entry of the current directory of the CD, in the order of the CD (the names sorted, as ISO 9660 stores them)
 - `jo_fs_read_file_in_dir(const char *const filename, const char *const sub_dir, int *len) -> char*`: Read a file on the CD
 - `jo_fs_read_file_ptr(const char *const filename, void *buf, int *len) -> char *`: Read a file on the CD and put the contents to "buf"
 - `jo_fs_get_read_stats(unsigned int * const vblanks, unsigned int * const bytes, unsigned int * const files, const bool reset) -> void`: Statistics of the files read by jo_fs_read_file_ptr() (the time of a loading: the CD or the CPU)
