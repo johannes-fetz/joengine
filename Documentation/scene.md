@@ -4,7 +4,7 @@ A room, a hall, a street: models placed in the world, lamps, a floor that shines
 of the engine (`jo/scene.h`) loads all of it from a level file (`.JOL`, \ref level_format) and draws it. Nothing of the
 level is in the program: the game keeps its camera, its player and its rules.
 
-Samples: `demo - 3D baked lights` (the light baked in the models, the cheap way) and `demo - 3D lights` (the same hall
+Samples: `demo - 3D baked lights` (the light baked in the models, the cheap way) and `demo - 3D dynamic lights` (the same hall
 lit by point lights, 3 of them moving). Their `main.c` have no line about the hall. Read \ref lighting_guide before
 choosing between them: the baked hall leaves more than half of each CPU free, the other one none.
 
