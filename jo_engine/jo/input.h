@@ -250,6 +250,22 @@ static  __jo_force_inline unsigned short	jo_get_raw_input_key_pressed(const int 
     return ((unsigned short)jo_inputs[port].data);
 }
 
+/** @brief The whole of the input of 2 opposite keys (see jo_input_keys_axis()) */
+# define JO_INPUT_KEYS_AXIS_FULL    (256)
+
+/** @brief 2 opposite keys as an input with a sign (the cameras of jo/3d.h: jo_3d_free_camera_move(),
+ *  jo_3d_orbit_camera_move())
+ *  @param port Gamepad port
+ *  @param more Key of the positive way
+ *  @param less Key of the negative way
+ *  @return JO_INPUT_KEYS_AXIS_FULL (more is pressed), -JO_INPUT_KEYS_AXIS_FULL (less is pressed), 0 (none or both)
+ */
+static  __jo_force_inline int	jo_input_keys_axis(const int port, const jo_gamepad_keys more, const jo_gamepad_keys less)
+{
+    return ((jo_is_input_key_pressed(port, more) ? JO_INPUT_KEYS_AXIS_FULL : 0) -
+            (jo_is_input_key_pressed(port, less) ? JO_INPUT_KEYS_AXIS_FULL : 0));
+}
+
 /** @brief Check if the key is down for the given port
  *  @param port Gamepad port
  *  @param key Key value
