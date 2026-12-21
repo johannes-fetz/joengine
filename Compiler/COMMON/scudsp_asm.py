@@ -19,6 +19,10 @@ Syntax (one instruction per line, ';' starts a comment, 'label:' defines a label
   dma d0,MCn,#count  (HWRAM / B-bus -> data RAM, RA0 address / 4, +4 bytes)
   dma MCn,d0,#count  (data RAM -> HWRAM, WA0 address / 4)
   dmah ...           (same, but RA0 / WA0 are not updated)
+  dma1 MCn,d0,#count (data RAM -> B-bus: VDP1, VDP2, SCSP. A long word goes out as 2 words of 16 bits, the address add
+                      number x 2 bytes apart: the add number 1 writes them one after the other; the add number 2 of dma
+                      writes 2 bytes of every 4. dma0 dma1 dma2 dma4 dma8 dma16 dma32 dma64 and dmah0 to dmah64 give the
+                      add number; a read and a write to the HWRAM need the add number 2: dma, dmah)
   jmp label
   btm                (loop: if LOP != 0, LOP -= 1 and jump to TOP)
   lps                (repeat the next instruction LOP + 1 times)
@@ -38,6 +42,11 @@ D1DST = {'mc0': 0, 'mc1': 1, 'mc2': 2, 'mc3': 3, 'rx': 4, 'pl': 5, 'ra0': 6, 'wa
          'ct0': 12, 'ct1': 13, 'ct2': 14, 'ct3': 15}
 MVIDST = {'mc0': 0, 'mc1': 1, 'mc2': 2, 'mc3': 3, 'rx': 4, 'pl': 5, 'ra0': 6, 'wa0': 7, 'lop': 10, 'pc': 12}
 RAM = {'mc0': 0, 'mc1': 1, 'mc2': 2, 'mc3': 3}
+# The address add number of a DMA (the digits after dma or dmah) and its field (bits 17 to 15 of the command)
+DMA_ADD = {'0': 0, '1': 1, '2': 2, '4': 3, '8': 4, '16': 5, '32': 6, '64': 7}
+DMA_ADD_DEFAULT = '2'
+DMA_ADD_SHIFT = 15
+DMA_RE = re.compile(r'^(dmah?)(\d*)$')
 
 
 LABELS = {}
@@ -121,15 +130,20 @@ def assemble(text):
             v = num(imm)
             assert -(1 << 24) <= v < (1 << 24), 'mvi immediate out of range'
             w = (2 << 30) | (MVIDST[dst] << 26) | (v & 0x1FFFFFF)
-        elif op in ('dma', 'dmah'):
+        elif DMA_RE.match(op):
+            op, add = DMA_RE.match(op).groups()
+            add = add or DMA_ADD_DEFAULT
+            assert add in DMA_ADD, 'dma add number: 0 1 2 4 8 16 32 64'
             a, b, c = arg.split(',')
+            # (a read into the data RAM: the add number 2 only)
+            assert a != 'd0' or add == DMA_ADD_DEFAULT, 'a dma read needs the add number 2: dma or dmah'
             if c in SRC:
                 # Count read from the data RAM: bit 13, bank in bits 1-0, CT increment in bit 2
-                w = (3 << 30) | (2 << 15) | (1 << 13) | SRC[c]
+                w = (3 << 30) | (DMA_ADD[add] << DMA_ADD_SHIFT) | (1 << 13) | SRC[c]
             else:
                 count = num(c)
                 assert 0 <= count <= 255
-                w = (3 << 30) | (2 << 15) | count
+                w = (3 << 30) | (DMA_ADD[add] << DMA_ADD_SHIFT) | count
             if op == 'dmah':
                 w |= 1 << 14
             if a == 'd0':
@@ -172,6 +186,17 @@ if __name__ == '__main__':
     # Self test with the known encodings
     assert assemble('dma d0,mc1,#0x0f')[0] == [0xC001010F]
     assert assemble('dma mc3,d0,#0x3c')[0] == [0xC001133C]
+    assert assemble('dma mc3,d0,#16')[0] == [0xC0011310]
+    assert assemble('dma2 mc3,d0,#16')[0] == [0xC0011310]
+    assert assemble('dma1 mc3,d0,#16')[0] == [0xC0009310]
+    assert assemble('dmah1 mc3,d0,#16')[0] == [0xC000D310]
+    assert assemble('dma64 mc0,d0,m0')[0] == [0xC003B000]
+    for bad in ('dma1 d0,mc1,#4', 'dma3 mc3,d0,#4'):
+        try:
+            assemble(bad)
+        except AssertionError:
+            continue
+        raise SystemExit('accepted: ' + bad)
     assert assemble('a=mc0 d1=#0x0e,lop')[0] == [0x00071A0E]
     assert assemble('d1=#0x30,top')[0] == [0x00001B30]
     out = []

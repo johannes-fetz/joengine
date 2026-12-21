@@ -37,10 +37,6 @@
 # define BENCHMARK_MAX_RESULTS          (40)
 /** @brief Results shown on the screen at once (the lines under the title) */
 # define BENCHMARK_LINES_PER_PAGE       (26)
-/** @brief Cache control register: two-way mode, the ways 0 and 1 (2 KB) become a RAM at SH2_CACHE_RAM_ADDRESS, the ways 2
- *  and 3 stay a 2 KB cache (SH7604 hardware manual, CCR bit TW). The tests restore the 4 KB cache after */
-# define SH2_CCR_TWO_WAY_MODE           (1 << 3)
-# define SH2_CACHE_RAM_ADDRESS          (0xC0000000)
 /** @brief A tick of jo_profile_ticks() is 32 clocks of the CPU (26.8466 MHz): 1191.96 ns, in hundredths of ns */
 # define BENCHMARK_NS_PER_TICK_X100     (119196)
 

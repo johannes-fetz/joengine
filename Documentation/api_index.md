@@ -1821,8 +1821,12 @@ In the makefile of the game: JO_COMPILE_WITH_3D_MODULE = 1; JO_COMPILE_WITH_FS_M
 - `JO_SH2_CCR`: Cache control register
 - `JO_SH2_CCR_CACHE_ENABLE`: CCR: cache enabled
 - `JO_SH2_CCR_CACHE_PURGE`: CCR: cache purge (all entries invalidated)
+- `JO_SH2_CCR_TWO_WAY_MODE`: CCR: two-way mode: the ways 0 and 1 of the cache become a RAM (see jo_cpu_set_cache_ram())
+- `JO_SH2_CACHE_RAM`: The RAM of the cache of the CPU in two-way mode (see jo_cpu_set_cache_ram())
+- `JO_SH2_CACHE_RAM_SIZE`: Bytes of the RAM of the cache in two-way mode
 - `JO_SHARED(VAR)`: A variable shared by the 2 CPU, read or written through its cache-through mirror (each CPU has its own cache: a value the other CPU wrote may be older in it): JO_SHARED(count) += 1;
 - `jo_cpu_cache_purge(void) -> void`: Purge the whole cache of the CPU that calls it: the data the other CPU wrote are read again from the memory (the cache is write-through: nothing is lost; the cache is disabled while it is purged)
+- `jo_cpu_set_cache_ram(const bool enabled) -> void`: Half of the cache of the CPU that calls it used as a RAM: JO_SH2_CACHE_RAM_SIZE bytes at JO_SH2_CACHE_RAM, read and written without a bus access and without a cache miss (a table read in a hot loop, the data of a small routine)
 - `JO_SH2_SR_INTERRUPT_MASK`: Status register: interrupt mask bits (level 15 = all interrupts masked)
 - `JO_SH2_SR_INTERRUPTS_ON`: Status register: all interrupts enabled
 - `JO_SH2_FRT_TIER`: Free running timer: interrupt enable register
