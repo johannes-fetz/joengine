@@ -82,8 +82,8 @@ void    __jo_core_errorf(const char *function, const char *format, ...) __attrib
 /** @brief The mark of the version in the program of a game ("Jo Engine 2026.13"): search game.bin, game.iso or cd/0.bin
  *  for "Jo Engine " to know the version a game was built with */
 # define JO_ENGINE_VERSION_MARK         "Jo Engine " JO_ENGINE_VERSION_STRING
-/** @brief Jo Engine version as year.revision (kept for the games that read it; a floating point number: not for #if and
- *  not in the code of a game, see JO_ENGINE_VERSION_NUMBER and JO_ENGINE_VERSION_STRING) */
+/** @brief Jo Engine version as year.revision (kept for the games that read it; a floating point number: not for the tests of
+ *  the preprocessor and not in the code of a game, see JO_ENGINE_VERSION_NUMBER and JO_ENGINE_VERSION_STRING) */
 # define JO_ENGINE_VERSION  (2026.13)
 
 /** @brief The version of the engine a game was built with (an about screen, a bug report, a save)
