@@ -71,7 +71,8 @@
 /* The speed of the camera with the pad for each tick of 1/60 s: about 5 meters per second (see jo_3d_free_camera) */
 #define WALK_SPEED              CM_FIXED(8)
 #define TITLE                   "3D DYNAMIC LIGHTS"
-#define TOUR_RADIUS             CM(380)
+/* The tour: a circle around the boxes of the pillars and their eye margin (pushed out of them, the camera jumped) */
+#define TOUR_RADIUS             CM(450)
 #define TOUR_SPEED              JO_DEG_TO_ANGLE(0.4)
 #define TOUR_LOW                CM(130)
 #define TOUR_HIGH               CM(320)
