@@ -208,6 +208,13 @@ typedef struct
                                                     // seen again: see jo_3d_point_lights_update())
     bool                            dynamic;        // Computed at each update on the corners in its reach, nothing kept (see
                                                     // jo_3d_point_light_set_dynamic())
+    unsigned short                  *dynamic_polygons;  // The polygons it lit when it was computed (a dynamic light)
+    unsigned int                    (*dynamic_values)[4];   // Its light on their corners: taken off before it is computed again
+    int                             dynamic_count;
+    int                             dynamic_capacity;
+    unsigned int                    dynamic_signature;  // Its place, color and intensity when it was computed
+    int                             dynamic_wait;   // The updates since it changed without being computed (see
+                                                    // jo_3d_point_lights_set_dynamic_turns())
     int                             direction[3];   // Of the cone (unit vector x 256)
     int                             cos_inner;      // Cosine of the half angle of the full light, of the cone (x 256)
     int                             spot_fade;      // The part of the half angle where it fades (x 256, see jo_3d_point_light_set_spot_fade())
@@ -323,10 +330,16 @@ _Static_assert(JO_MAX_POINT_LIGHTS * JO_POINT_LIGHT_DYNAMIC_MAX <= JO_POINT_LIGH
  *  is cleared at the next one */
 static unsigned short               *__jo_point_light_dynamic = JO_NULL;
 static int                          __jo_point_light_dynamic_count = 0;
-/** @brief The dynamic lights and the meshes seen at the last update (see jo_point_light_dynamic_signature()): nothing
- *  changed, nothing computed */
+/** @brief The meshes seen at the last update (see jo_point_light_dynamic_meshes_signature()), and the dynamic lights in one
+ *  turn: when they change, all the dynamic lights are computed again */
 static unsigned int                 __jo_point_light_dynamic_last = 0;
 static bool                         __jo_point_light_dynamic_stale = true;
+/** @brief See jo_3d_point_lights_set_dynamic_turns() */
+static int                          __jo_point_light_dynamic_turns = 1;
+/** @brief The meshes seen at the last update, in turns: a mesh seen again gets the light of the dynamic lights at once */
+static bool                         __jo_point_light_dynamic_seen[JO_MAX_POINT_LIGHT_MESHES];
+/** @brief The entries added to the record of a dynamic light when it is full */
+#define JO_POINT_LIGHT_DYNAMIC_GROWTH       (128)
 #define JO_POINT_LIGHT_SIGNATURE_STEP       (31)
 /** @brief The grid of a polygon lit in detail (see JO_POINT_LIGHT_DETAIL) */
 typedef struct
@@ -2054,11 +2067,96 @@ static void                         jo_point_light_dynamic_clear(void)
     __jo_point_light_dynamic_count = 0;
 }
 
+/** @brief More room in the record of a dynamic light (the polygons it lights), false if out of memory: all the dynamic
+ *  lights are computed again at the next update */
+static bool                         jo_point_light_dynamic_grow(jo_point_light * const l)
+{
+    unsigned short                  *polygons;
+    unsigned int                    (*values)[4];
+    int                             capacity;
+
+    capacity = l->dynamic_capacity + JO_POINT_LIGHT_DYNAMIC_GROWTH;
+    polygons = (unsigned short *)jo_malloc(capacity * (int)sizeof(*polygons));
+    values = (unsigned int (*)[4])jo_malloc(capacity * (int)sizeof(*values));
+    if (polygons == JO_NULL || values == JO_NULL)
+    {
+        if (polygons != JO_NULL)
+            jo_free(polygons);
+        if (values != JO_NULL)
+            jo_free(values);
+        __jo_point_light_dynamic_stale = true;
+        return (false);
+    }
+    if (l->dynamic_polygons != JO_NULL)
+    {
+        jo_memcpy(polygons, l->dynamic_polygons, (unsigned int)(l->dynamic_count * (int)sizeof(*polygons)));
+        jo_memcpy(values, l->dynamic_values, (unsigned int)(l->dynamic_count * (int)sizeof(*values)));
+        jo_free(l->dynamic_polygons);
+        jo_free(l->dynamic_values);
+    }
+    l->dynamic_polygons = polygons;
+    l->dynamic_values = values;
+    l->dynamic_capacity = capacity;
+    return (true);
+}
+
+/** @brief The light of a dynamic light taken off the polygons it lit when it was computed */
+static void                         jo_point_light_dynamic_remove(jo_point_light * const l)
+{
+    jo_point_light_polygon          *p;
+    const unsigned int              *values;
+    int                             k;
+
+    for (k = 0; k < l->dynamic_count; ++k)
+    {
+        p = &__jo_point_light_polygons[l->dynamic_polygons[k]];
+        values = l->dynamic_values[k];
+        p->dynamic[0] -= values[0];
+        p->dynamic[1] -= values[1];
+        p->dynamic[2] -= values[2];
+        p->dynamic[3] -= values[3];
+        jo_point_light_touch(l->dynamic_polygons[k]);
+    }
+    l->dynamic_count = 0;
+}
+
+/** @brief The light of a dynamic light taken off the polygons of a mesh (it is seen again: its light is computed again) */
+static void                         jo_point_light_dynamic_remove_mesh(jo_point_light * const l, const int mesh)
+{
+    jo_point_light_polygon          *p;
+    const unsigned int              *values;
+    int                             count;
+    int                             k;
+
+    for (k = 0, count = 0; k < l->dynamic_count; ++k)
+    {
+        p = &__jo_point_light_polygons[l->dynamic_polygons[k]];
+        values = l->dynamic_values[k];
+        if (p->mesh != mesh)
+        {
+            l->dynamic_polygons[count] = l->dynamic_polygons[k];
+            jo_memcpy(l->dynamic_values[count++], values, sizeof(l->dynamic_values[0]));
+            continue;
+        }
+        p->dynamic[0] -= values[0];
+        p->dynamic[1] -= values[1];
+        p->dynamic[2] -= values[2];
+        p->dynamic[3] -= values[3];
+        jo_point_light_touch(l->dynamic_polygons[k]);
+    }
+    l->dynamic_count = count;
+}
+
 /** @brief The light of a dynamic light added to the corners in its reach, on the meshes seen: strength x (1 - distance^2 /
  *  reach^2)^2 (reach: 2 x its radius; at its radius about half of its strength, like the other lights), computed once for
- *  each point of a mesh. No square root, no division, no ray: the faces turned away from it are not lit */
-static void                         jo_point_light_dynamic_add(const jo_point_light * const l)
+ *  each point of a mesh. No square root, no division, no ray: the faces turned away from it are not lit
+ *  @param l Light
+ *  @param first The first mesh
+ *  @param last The last mesh
+ */
+static void                         jo_point_light_dynamic_add(jo_point_light * const l, const int first, const int last)
 {
+    unsigned int                    *record;
     const jo_3d_mesh                *mesh;
     const jo_point_light_grid       *grid;
     const jo_point_light_shape      *shape;
@@ -2115,7 +2213,7 @@ static void                         jo_point_light_dynamic_add(const jo_point_li
     lx = jo_fixed2int(l->position.x);
     ly = jo_fixed2int(l->position.y);
     lz = jo_fixed2int(l->position.z);
-    for (m = 0; m < __jo_point_light_mesh_count; ++m)
+    for (m = first; m <= last; ++m)
     {
         if (!__jo_point_light_mesh_seen[m])
             continue;
@@ -2212,48 +2310,134 @@ static void                         jo_point_light_dynamic_add(const jo_point_li
                     {
                         p->dynamic_lit = true;
                         __jo_point_light_dynamic[__jo_point_light_dynamic_count++] = (unsigned short)index;
-                        jo_point_light_touch(index);
                     }
+                    jo_point_light_touch(index);
+                    if (__jo_point_light_dynamic_turns == 1 || (l->dynamic_count >= l->dynamic_capacity && !jo_point_light_dynamic_grow(l)))
+                        continue;
+                    l->dynamic_polygons[l->dynamic_count] = (unsigned short)index;
+                    record = l->dynamic_values[l->dynamic_count++];
+                    record[0] = values[0];
+                    record[1] = values[1];
+                    record[2] = values[2];
+                    record[3] = values[3];
                 }
             }
     }
 }
 
-/** @brief A number that changes when a dynamic light or a mesh seen changes: the same as at the last update, nothing to do */
-static unsigned int                 jo_point_light_dynamic_signature(void)
+/** @brief A number that changes when the place, the color or the intensity of a dynamic light changes, 0: not a dynamic
+ *  light now */
+static unsigned int                 jo_point_light_dynamic_signature(const jo_point_light * const l, const int k)
 {
-    const jo_point_light            *l;
+    if (!l->used || !l->dynamic)
+        return (0);
+    return (((unsigned int)l->position.x ^ (((unsigned int)l->position.y << 16) | ((unsigned int)l->position.y >> 16)) ^ ((unsigned int)l->position.z << 8) ^
+             (unsigned int)(l->r + (l->g << 8) + (l->b << 16)) ^ (unsigned int)(l->radius * l->strength + jo_point_light_intensity(l) + k)) | 1);
+}
+
+/** @brief A number that changes when the lights are switched on or off, a mesh is added or (in one turn) a mesh seen
+ *  changes */
+static unsigned int                 jo_point_light_dynamic_meshes_signature(void)
+{
     unsigned int                    signature;
     int                             k;
 
-    signature = (unsigned int)__jo_point_lights_on;
-    for (k = 0, l = __jo_point_lights; k < JO_MAX_POINT_LIGHTS; ++k, ++l)
-        if (l->used && l->dynamic)
-            signature = signature * JO_POINT_LIGHT_SIGNATURE_STEP +
-                        ((unsigned int)l->position.x ^ (((unsigned int)l->position.y << 16) | ((unsigned int)l->position.y >> 16)) ^ ((unsigned int)l->position.z << 8) ^
-                         (unsigned int)(l->r + (l->g << 8) + (l->b << 16)) ^ (unsigned int)(l->radius * l->strength + jo_point_light_intensity(l) + k));
-    for (k = 0; k < __jo_point_light_mesh_count; ++k)
-        signature = signature * JO_POINT_LIGHT_SIGNATURE_STEP + (__jo_point_light_mesh_seen[k] ? 1 : 0);
+    signature = (unsigned int)__jo_point_lights_on * JO_POINT_LIGHT_SIGNATURE_STEP + (unsigned int)__jo_point_light_mesh_count;
+    if (__jo_point_light_dynamic_turns == 1)
+        for (k = 0; k < __jo_point_light_mesh_count; ++k)
+            signature = signature * JO_POINT_LIGHT_SIGNATURE_STEP + (__jo_point_light_mesh_seen[k] ? 1 : 0);
     return (signature);
 }
 
-/** @brief The dynamic lights (see jo_3d_point_light_set_dynamic()): their light of the last update cleared, their light now
- *  added. Nothing when none of them and no mesh seen changed */
-static void                         jo_point_light_dynamic_update(void)
+/** @brief The meshes seen again since the last update (in turns): the light of the dynamic lights on them computed now */
+static void                         jo_point_light_dynamic_seen_again(void)
 {
-    const jo_point_light            *l;
-    unsigned int                    signature;
+    jo_point_light                  *l;
+    int                             m;
     int                             k;
 
-    signature = jo_point_light_dynamic_signature();
-    if (signature == __jo_point_light_dynamic_last && !__jo_point_light_dynamic_stale)
+    for (m = 0; m < __jo_point_light_mesh_count; ++m)
+    {
+        if (__jo_point_light_mesh_seen[m] && !__jo_point_light_dynamic_seen[m])
+            for (k = 0, l = __jo_point_lights; k < JO_MAX_POINT_LIGHTS; ++k, ++l)
+            {
+                jo_point_light_dynamic_remove_mesh(l, m);
+                if (l->dynamic_signature != 0)
+                    jo_point_light_dynamic_add(l, m, m);
+            }
+        __jo_point_light_dynamic_seen[m] = __jo_point_light_mesh_seen[m];
+    }
+}
+
+/** @brief A dynamic light computed again: its light of the last time taken off, its light now added */
+static void                         jo_point_light_dynamic_compute(jo_point_light * const l, const unsigned int signature)
+{
+    jo_point_light_dynamic_remove(l);
+    l->dynamic_signature = signature;
+    l->dynamic_wait = 0;
+    if (signature != 0)
+        jo_point_light_dynamic_add(l, 0, __jo_point_light_mesh_count - 1);
+}
+
+/** @brief The dynamic lights (see jo_3d_point_light_set_dynamic()) that changed computed again, about one of them in
+ *  __jo_point_light_dynamic_turns at each update (the ones that waited the most). In one turn: all of them when one of
+ *  them or a mesh seen changed */
+static void                         jo_point_light_dynamic_update(void)
+{
+    jo_point_light                  *l;
+    jo_point_light                  *best;
+    unsigned int                    signature;
+    int                             changed;
+    int                             computed;
+    int                             k;
+
+    signature = jo_point_light_dynamic_meshes_signature();
+    // (in one turn: a change of any of them, all of them computed again without their records)
+    if (__jo_point_light_dynamic_turns == 1)
+        for (k = 0, l = __jo_point_lights; k < JO_MAX_POINT_LIGHTS; ++k, ++l)
+            signature = signature * JO_POINT_LIGHT_SIGNATURE_STEP + jo_point_light_dynamic_signature(l, k);
+    if (signature != __jo_point_light_dynamic_last || __jo_point_light_dynamic_stale)
+    {
+        __jo_point_light_dynamic_last = signature;
+        __jo_point_light_dynamic_stale = false;
+        jo_point_light_dynamic_clear();
+        for (k = 0, l = __jo_point_lights; k < JO_MAX_POINT_LIGHTS; ++k, ++l)
+        {
+            l->dynamic_count = 0;
+            jo_point_light_dynamic_compute(l, jo_point_light_dynamic_signature(l, k));
+        }
+        jo_memcpy(__jo_point_light_dynamic_seen, __jo_point_light_mesh_seen, (unsigned int)__jo_point_light_mesh_count * sizeof(bool));
         return;
-    __jo_point_light_dynamic_last = signature;
-    __jo_point_light_dynamic_stale = false;
-    jo_point_light_dynamic_clear();
+    }
+    if (__jo_point_light_dynamic_turns == 1)
+        return;
+    jo_point_light_dynamic_seen_again();
+    changed = 0;
     for (k = 0, l = __jo_point_lights; k < JO_MAX_POINT_LIGHTS; ++k, ++l)
-        if (l->used && l->dynamic)
-            jo_point_light_dynamic_add(l);
+        if (jo_point_light_dynamic_signature(l, k) != l->dynamic_signature)
+            ++changed;
+    for (computed = 0; changed > 0; changed -= __jo_point_light_dynamic_turns)
+    {
+        best = JO_NULL;
+        for (k = 0, l = __jo_point_lights; k < JO_MAX_POINT_LIGHTS; ++k, ++l)
+            if (jo_point_light_dynamic_signature(l, k) != l->dynamic_signature && (best == JO_NULL || l->dynamic_wait > best->dynamic_wait))
+            {
+                best = l;
+                computed = k;
+            }
+        jo_point_light_dynamic_compute(best, jo_point_light_dynamic_signature(best, computed));
+    }
+    for (k = 0, l = __jo_point_lights; k < JO_MAX_POINT_LIGHTS; ++k, ++l)
+        if (jo_point_light_dynamic_signature(l, k) != l->dynamic_signature)
+            ++l->dynamic_wait;
+}
+
+void                                jo_3d_point_lights_set_dynamic_turns(const int turns)
+{
+    if (JO_MAX(turns, 1) == __jo_point_light_dynamic_turns)
+        return;
+    __jo_point_light_dynamic_turns = JO_MAX(turns, 1);
+    __jo_point_light_dynamic_stale = true;
 }
 
 void                                jo_3d_point_light_set_dynamic(const int id, const bool dynamic)
@@ -2939,6 +3123,15 @@ void                                jo_3d_point_lights_clear(void)
             jo_free(__jo_point_lights[k].ahead.entries);
         if (__jo_point_lights[k].ahead.details != JO_NULL)
             jo_free(__jo_point_lights[k].ahead.details);
+        if (__jo_point_lights[k].dynamic_polygons != JO_NULL)
+            jo_free(__jo_point_lights[k].dynamic_polygons);
+        if (__jo_point_lights[k].dynamic_values != JO_NULL)
+            jo_free(__jo_point_lights[k].dynamic_values);
+        __jo_point_lights[k].dynamic_polygons = JO_NULL;
+        __jo_point_lights[k].dynamic_values = JO_NULL;
+        __jo_point_lights[k].dynamic_capacity = 0;
+        __jo_point_lights[k].dynamic_count = 0;
+        __jo_point_lights[k].dynamic_signature = 0;
         jo_memset(&__jo_point_lights[k].ahead, 0, sizeof(__jo_point_lights[k].ahead));
         __jo_point_lights[k].prepared = false;
         __jo_point_lights[k].used = false;

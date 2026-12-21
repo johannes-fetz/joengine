@@ -255,6 +255,16 @@ void                                jo_3d_point_lights_start_update(void);
  */
 void                                jo_3d_point_lights_prepare(void);
 
+/** @brief The dynamic lights that move or change (see jo_3d_point_light_set_dynamic()) computed in turns: each update
+ *  computes about one of them in turns (the ones that waited the most), the others keep their light of the last time.
+ *  With 3 lights that move and 3 turns, each update computes one of them: the time of the dynamic lights is divided by 3
+ *  at each frame, each light follows its place with up to 2 frames of delay
+ *  @param turns 1 (the default): all of them at each update
+ *  @remarks A dynamic light that does not change is never computed again (whatever the turns); all of them are computed
+ *  at once when a mesh is seen again or hidden (see jo_3d_point_lights_set_mesh_seen())
+ */
+void                                jo_3d_point_lights_set_dynamic_turns(const int turns);
+
 /** @brief The work of jo_3d_point_lights_update() in a frame by default (see jo_3d_point_lights_set_update_work()) */
 # define JO_POINT_LIGHT_UPDATE_WORK         (300)
 

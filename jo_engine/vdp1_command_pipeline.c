@@ -230,6 +230,16 @@ static void                             jo_vdp1_update_pre_clip_areas(void)
                                       (unsigned short)jo_vdp1_window_clip_bottom(i, __jo_vdp1_system_clip_bottom);
 }
 
+short                                   __jo_vdp1_window_area_right(const int window)
+{
+    return (jo_vdp1_window_clip_right(window, __jo_vdp1_system_clip_right));
+}
+
+short                                   __jo_vdp1_window_area_bottom(const int window)
+{
+    return (jo_vdp1_window_clip_bottom(window, __jo_vdp1_system_clip_bottom));
+}
+
 void                                    __jo_vdp1_set_off_screen_window(const bool only)
 {
     __jo_vdp1_off_screen_window_only = only;
@@ -807,12 +817,17 @@ static void                             jo_vdp1_make_header(jo_vdp1_command * co
     c[2].ya = w->origin_y;
 }
 
-/** @brief Prepare a polygon of the transparent color on the whole frame buffer (manual change mode)
+/** @brief Prepare a polygon of the transparent color on the area of the window 0 in the frame buffer (manual change mode):
+ *  the screen when only the off screen window draws beyond it (see __jo_vdp1_set_off_screen_window(): the transparency layer
+ *  and the render to image clear their own rectangle; cleared too, the 160 columns of the frame buffer beyond a screen of
+ *  352 pixels cost the VDP1 about 20 000 pixels per frame)
  *  @param c Command
  *  @param frame Frame (its system clipping)
  */
 static void                             jo_vdp1_make_clear(jo_vdp1_command * const c, const jo_vdp1_frame * const frame)
 {
+    const short                         right = jo_vdp1_window_clip_right(0, frame->system_clip_right);
+    const short                         bottom = jo_vdp1_window_clip_bottom(0, frame->system_clip_bottom);
     int                                 ox;
     int                                 oy;
 
@@ -821,12 +836,12 @@ static void                             jo_vdp1_make_clear(jo_vdp1_command * con
     oy = frame->windows[0].origin_y;
     c->xa = (short)-ox;
     c->ya = (short)-oy;
-    c->xb = (short)(frame->system_clip_right - ox);
+    c->xb = (short)(right - ox);
     c->yb = (short)-oy;
-    c->xc = (short)(frame->system_clip_right - ox);
-    c->yc = (short)(frame->system_clip_bottom - oy);
+    c->xc = (short)(right - ox);
+    c->yc = (short)(bottom - oy);
     c->xd = (short)-ox;
-    c->yd = (short)(frame->system_clip_bottom - oy);
+    c->yd = (short)(bottom - oy);
 }
 
 /*

@@ -23,7 +23,7 @@ works.
 The same hall of 10 m with 7 colored lamps, a floor that reflects and the halos, measured in Mednafen at 30 images per
 second (33.4 ms per frame), in the 2 samples of the engine:
 
-| | `demo - 3D lights` (point lights, 3 of them move) | `demo - 3D baked lights` (baked, tables) |
+| | `demo - 3D dynamic lights` (point lights, 3 of them move) | `demo - 3D baked lights` (baked, tables) |
 |---|---|---|
 | Master CPU | 28 to 29 ms | 13 to 14.5 ms |
 | Slave CPU | 30 to 30.6 ms | 12.9 to 13.1 ms |
@@ -45,13 +45,13 @@ CPU.
 | Light in bands | Cel shading | As the light of the engine | `jo_3d_set_light_bands()`; `demo - 3D cel shading` |
 | Tint of an object | A character or a weapon that takes the light of the lamps around it | One sample of the lights per object, then free | `jo_3d_point_lights_sample()`, `jo_3d_set_tint()`; `demo - first person shooter` |
 | Fog | Distance, night, a short draw distance | A gouraud table per polygon in the fog | `jo_3d_set_fog()`; `demo - 3D fog` |
-| Glow | The halo of a lamp, a neon, a window, a lens flare | Little (up to 15 on the screen, drawn by the VDP2 or in the transparency layer) | `glow.h`; `demo - 3D lights` |
+| Glow | The halo of a lamp, a neon, a window, a lens flare | Little (up to 15 on the screen, drawn by the VDP2 or in the transparency layer) | `glow.h`; `demo - 3D dynamic lights` |
 | Light trail | The lights of a car at night, a missile, a sword | The pixels of its ribbon (VDP1) | `light_trails.h`; `demo - 3D racing effects` |
 | Shadow of an object | A car, a crate, a character on flat ground | 1 or 2 polygons | `box_shadow.h` |
 | Environment map | Chrome, the paint of a car | As a texture | `jo_3d_set_mesh_environment()`; `demo - environment mapping`, `demo - 3D chrome` |
 | Bump mapping | The relief of a texture under the light of the engine | The colors of a bank per polygon, not its pixels | `bump.h`; `demo - 3D bump mapping` |
 | Point light that stays where it is | A lamp of a level that is not baked: switched, flickering, pulsing, with shadows | Computed once; then about 20 microseconds per polygon whose light changes | `light.h` |
-| **Point light that moves** | A torch, headlights, a fireball | **All the polygons in its reach, at each frame** | `jo_3d_point_light_set_dynamic()`; `demo - 3D lights` |
+| **Point light that moves** | A torch, headlights, a fireball | **All the polygons in its reach, at each frame** | `jo_3d_point_light_set_dynamic()`; `demo - 3D dynamic lights` |
 
 ## Baked light
 
@@ -152,11 +152,16 @@ Never move at each frame a light that has its shadows on: a ray is cast to every
 This is where a frame is lost. The rules:
 
 - **One or two on the screen, not seven.** Each one adds its own cost at each frame where it moves. The 3 lamps that move
-  of `demo - 3D lights` and its 4 others take the whole frame of both CPUs; the same hall baked takes half of it.
+  of `demo - 3D dynamic lights` computed at each frame and its 4 others took the whole frame of both CPUs; the same hall
+  baked takes half of it.
 - **A small radius.** The cost is the number of polygons in the box of its reach (2 times its radius, walls, floor and
   ceiling together): half the radius is about a quarter of the floor under it. A lamp of 2.5 m in a room of 10 m reaches
   most of the room.
 - **Move it only when it has to.** A lamp carried by a player who stands still costs nothing.
+- **Several of them: in turns.** `jo_3d_point_lights_set_dynamic_turns(3)` computes one of 3 lights that move at each
+  update, the others keep their light of the last time (each light follows its place with up to 2 frames of delay, the
+  cost is the same at each frame). Measured in Mednafen on the 3 lamps that move of `demo - 3D dynamic lights`, along a
+  wall: master CPU 28.2 to 19.1 ms, slave CPU 28.0 to 23.4 ms. A mesh seen again gets the light of all of them at once.
 - **Not for a light that only looks like it moves.** A flame, an alarm, a neon that dies, a lamp that swings a little:
   the light on the walls can pulse and flicker where it is (cheap) while its glow moves.
 - **Not for a flash.** A shot, an explosion: `jo_effect_flash()`.
@@ -166,7 +171,7 @@ This is where a frame is lost. The rules:
 - **Small polygons under it.** The light is at the corners: rooms built as cells of 1 to 2 m. Turn the light in detail
   off for these meshes (`jo_3d_point_lights_set_mesh_detail()`, `jo_3d_scene_set_light_detail()`,
   `jo_cells_set_point_light_detail()`): it is on by default, made for big polygons under lamps that don't move, and it
-  costs polygons drawn in parts. In `demo - 3D lights`, leaving it on loses the frame rate.
+  costs polygons drawn in parts. In `demo - 3D dynamic lights`, leaving it on loses the frame rate.
 - **Share its time with the drawing.** `jo_3d_point_lights_start_update()` before the slave CPU starts to draw, then
   `jo_3d_point_lights_update()` right after: the master CPU computes the lights while the slave CPU draws. Give more
   objects to the slave CPU (`jo_core_balance_share()`); the scene of a level does both.
