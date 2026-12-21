@@ -37,6 +37,10 @@
 #ifndef __JO_INTERNAL_SPRITES_H__
 # define __JO_INTERNAL_SPRITES_H__
 
+/** @brief (internal engine usage) The size word of a texture for the VDP1 (jo_texture_definition.size): its width / 8, its
+ *  height */
+# define JO_SPRITE_SIZE_WORD(WIDTH, HEIGHT) (JO_MULT_BY_32((WIDTH) & 0x1f8) | (HEIGHT))
+
 /** @brief (internal engine usage) Color lookup table of a 16 colors texture (VRAM address / 8), 0: none */
 extern unsigned short           __jo_sprite_lut[JO_MAX_SPRITE];
 

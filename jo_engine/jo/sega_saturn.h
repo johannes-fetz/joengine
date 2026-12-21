@@ -627,18 +627,18 @@ extern unsigned int                             _jo_work_start;
 /** @brief A-bus refresh for the extended RAM cartridge (JO_SCU_AREF) */
 # define JO_RAM_CARTRIDGE_AREF                  (0x00000013)
 
-/** @brief A function read rarely (the loading, the creation of the objects, the menus) run from the low work RAM when the
- *  makefile has JO_COMPILE_WITH_LOW_WORK_RAM_CODE = 1 (off by default): the high work RAM it leaves goes to jo_malloc()
- *  (the data read at each frame: a read from the low work RAM takes about twice the time); else nothing changes
+/** @brief A function read rarely (the loading, the creation of the objects, the menus), compiled for its size, and run from
+ *  the low work RAM when the makefile has JO_COMPILE_WITH_LOW_WORK_RAM_CODE = 1 (off by default): the high work RAM it
+ *  leaves goes to jo_malloc() (the data read at each frame: a read from the low work RAM takes about twice the time)
  *  @remarks Example: JO_LOW_WORK_RAM_CODE void load_level(int k) { ... }. Not for a function called at each frame: the
  *  instructions read from the low work RAM are slower too (the cache of the CPU keeps a small loop)
  *  @remarks The low work RAM free starts at JO_LOW_WORK_RAM_FREE, not at JO_WORK_RAM_LOW: jo_add_memory_zone() skips the
  *  functions there by itself, a program that writes in the low work RAM by itself must start at JO_LOW_WORK_RAM_FREE
  */
 #ifdef JO_COMPILE_WITH_LOW_WORK_RAM_CODE
-# define JO_LOW_WORK_RAM_CODE                   __attribute__((section("JO_LOW_WORK_RAM"), noinline))
+# define JO_LOW_WORK_RAM_CODE                   __attribute__((section("JO_LOW_WORK_RAM"), noinline, cold))
 #else
-# define JO_LOW_WORK_RAM_CODE
+# define JO_LOW_WORK_RAM_CODE                   __attribute__((cold))
 #endif
 /** @brief Symbol of the linker at the end of the functions JO_LOW_WORK_RAM_CODE in the low work RAM (see JO_LOW_WORK_RAM_FREE) */
 extern unsigned char                            __jo_low_work_ram_end[];
@@ -700,7 +700,10 @@ extern unsigned char                            __jo_low_work_ram_end[];
 # define JO_SCU_DMA_ENABLE_START    (0x101)
 /** @brief SCU DMA mode: direct mode, started by JO_SCU_DMA_ENABLE_START */
 # define JO_SCU_DMA_MODE_DIRECT     (0x00000007)
-/** @brief SCU DMA mode: indirect mode (table of transfers: byte count, write address, read address | 0x80000000 for the last one) */
+/** @brief SCU DMA mode: indirect mode (table of transfers: byte count, write address, read address | 0x80000000 for the last one)
+ *  @warning Never to the B-bus (VDP1, VDP2, sound): the console freezes (the reset button too), the emulators don't show it.
+ *           To the B-bus: the direct mode, one transfer at a time (see JO_SCU_INT_DMA2_END)
+ */
 # define JO_SCU_DMA_MODE_INDIRECT   (0x01000007)
 /** @brief SCU DMA indirect table: end of the table (read address of the last transfer) */
 # define JO_SCU_DMA_INDIRECT_END    (0x80000000)
@@ -729,6 +732,8 @@ extern unsigned char                            __jo_low_work_ram_end[];
 # define JO_SCU_INT_SOUND           (1 << 6)
 /** @brief SCU interrupt mask bit: SMPC (system manager) */
 # define JO_SCU_INT_SMPC            (1 << 7)
+/** @brief SCU interrupt mask bit: end of the level 2 of the SCU DMA */
+# define JO_SCU_INT_DMA2_END        (1 << 9)
 /** @brief SCU interrupt mask bit: VDP1 end of drawing */
 # define JO_SCU_INT_SPRITE_END      (1 << 13)
 /** @brief SCU interrupt mask: all the interrupts */
@@ -748,6 +753,8 @@ extern unsigned char                            __jo_low_work_ram_end[];
 # define JO_VECTOR_SOUND            (0x46)
 /** @brief SH-2 interrupt vector of the SCU: SMPC (system manager) */
 # define JO_VECTOR_SMPC             (0x47)
+/** @brief SH-2 interrupt vector of the SCU: end of the level 2 of the SCU DMA */
+# define JO_VECTOR_DMA2_END         (0x49)
 /** @brief SH-2 interrupt vector of the SCU: VDP1 end of drawing */
 # define JO_VECTOR_SPRITE_END       (0x4D)
 

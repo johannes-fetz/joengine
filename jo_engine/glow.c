@@ -150,6 +150,9 @@ typedef struct
     short                           placed_y;       // jo_glow_sticky_cell())
     bool                            placed;
     bool                            always_seen;    // Not hidden by the occlusion (see jo_3d_glow_set_always_seen())
+    unsigned char                   reflection;     // Id + 1 of its reflection in a floor, 0: none (see
+    short                           reflection_intensity;   // jo_3d_glow_add_reflection()): its share of the intensity
+    jo_fixed                        reflection_y;   // Height of the floor
 }                                   jo_glow;
 
 /** @brief A glow in the cells of a frame: a box of cells (screen cells, the grid moved by the scroll of the frame) */
@@ -1502,16 +1505,66 @@ void                                jo_3d_glow_set_anchor(const int id, const bo
         __jo_glows[id].anchor = anchor;
 }
 
+/** @brief The full intensity of a glow */
+#define JO_GLOW_INTENSITY_ONE               (256)
+
+/** @brief Give to the reflection of a glow its place, its color, its radius and its intensity */
+static void                         jo_glow_update_reflection(const jo_glow * const glow)
+{
+    jo_glow                         *reflection;
+
+    if (glow->reflection == 0)
+        return;
+    reflection = &__jo_glows[glow->reflection - 1];
+    if (reflection->position.x != glow->position.x || reflection->position.z != glow->position.z ||
+        reflection->position.y != JO_MULT_BY_2(glow->reflection_y) - glow->position.y)
+    {
+        reflection->position.x = glow->position.x;
+        reflection->position.y = JO_MULT_BY_2(glow->reflection_y) - glow->position.y;
+        reflection->position.z = glow->position.z;
+        reflection->tested = false;
+    }
+    reflection->r = glow->r;
+    reflection->g = glow->g;
+    reflection->b = glow->b;
+    reflection->radius = glow->radius;
+    reflection->intensity = (short)(glow->intensity * glow->reflection_intensity / JO_GLOW_INTENSITY_ONE);
+}
+
+int                                 jo_3d_glow_add_reflection(const int id, const jo_fixed floor_y, const int intensity)
+{
+    jo_glow                         *glow;
+    int                             reflection;
+
+    if (id < 0 || id >= JO_3D_GLOW_MAX || !__jo_glows[id].used)
+        return (-1);
+    glow = &__jo_glows[id];
+    reflection = glow->reflection != 0 ? glow->reflection - 1 :
+        jo_3d_glow_add(&glow->position, glow->r, glow->g, glow->b, glow->radius, 0);
+    if (reflection < 0)
+        return (-1);
+    glow->reflection = (unsigned char)(reflection + 1);
+    glow->reflection_intensity = (short)JO_MIN(JO_MAX(intensity, 0), JO_GLOW_INTENSITY_ONE);
+    glow->reflection_y = floor_y;
+    __jo_glows[reflection].tested = false;
+    jo_glow_update_reflection(glow);
+    return (reflection);
+}
+
 void                                jo_3d_glow_set_radius(const int id, const int radius)
 {
-    if (id >= 0 && id < JO_3D_GLOW_MAX)
-        __jo_glows[id].radius = (short)radius;
+    if (id < 0 || id >= JO_3D_GLOW_MAX)
+        return;
+    __jo_glows[id].radius = (short)radius;
+    jo_glow_update_reflection(&__jo_glows[id]);
 }
 
 void                                jo_3d_glow_set_intensity(const int id, const int intensity)
 {
-    if (id >= 0 && id < JO_3D_GLOW_MAX)
-        __jo_glows[id].intensity = (short)JO_MIN(JO_MAX(intensity, 0), 256);
+    if (id < 0 || id >= JO_3D_GLOW_MAX)
+        return;
+    __jo_glows[id].intensity = (short)JO_MIN(JO_MAX(intensity, 0), JO_GLOW_INTENSITY_ONE);
+    jo_glow_update_reflection(&__jo_glows[id]);
 }
 
 void                                jo_3d_glow_set_position(const int id, const jo_pos3D_fixed * const position)
@@ -1520,6 +1573,7 @@ void                                jo_3d_glow_set_position(const int id, const 
         return;
     __jo_glows[id].position = *position;
     __jo_glows[id].tested = false;
+    jo_glow_update_reflection(&__jo_glows[id]);
 }
 
 void                                jo_3d_glow_set_color(const int id, const unsigned char r, const unsigned char g, const unsigned char b)
@@ -1529,6 +1583,7 @@ void                                jo_3d_glow_set_color(const int id, const uns
     __jo_glows[id].r = r;
     __jo_glows[id].g = g;
     __jo_glows[id].b = b;
+    jo_glow_update_reflection(&__jo_glows[id]);
 }
 
 void                                jo_3d_glows_clear(void)

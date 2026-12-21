@@ -86,6 +86,7 @@ typedef struct
     jo_fixed                                tail_half_width;
     jo_fixed                                (*weights)[JO_3D_TRAIL_CURVE_POINTS];      // Catmull-Rom weights of each step (steps x 4)
     unsigned short                          *kept;              // The points of the curve kept on the screen at the last draw (along)
+    jo_color                                *colors;            // The color of each polygon (see jo_3d_trail_set_colors())
 }                                           jo_3d_trail;
 
 /** @brief Create a light trail

@@ -43,16 +43,18 @@
  *  - The opaque objects that can be in front of a transparent object are drawn again in the layer as masks
  *    (jo_3d_transparency_mask()): they erase it there
  *  - The copy is done by the SCU DMA (levels 1 and 2): into the work RAM as soon as the VDP1 has finished the frame,
- *    then into the VDP2 at the VBLANK where the frame is displayed (faster than the beam). The CPUs don't wait. A frame
- *    without transparent object: the layer is emptied, nothing is drawn
+ *    then into the VDP2 from the VBLANK where the frame is displayed (faster than the beam), one row at a time, the next
+ *    row started by the interrupt of the end of the level 2 (JO_VECTOR_DMA2_END: an indirect table of the SCU DMA that
+ *    writes to the VDP2 freezes the console). The CPUs don't wait. A frame without transparent object: the layer is
+ *    emptied, nothing is drawn
  *  - Resolution: the layer is 160 pixels wide (steps of 2 pixels on its edges in 320 x 240) or up to 192 (the whole width
  *    free in the frame buffer beside a screen of 320 pixels: steps of 1.7 pixels), see jo_3d_transparency_init(). Screens
  *    of 320 or 352 pixels, 224 to 256 lines (not the high resolution, not interlaced)
  *  - Needs the manual change of the frame buffers: a frame rate of 2 or more (JO_FRAMERATE > 1 in the makefile, or
  *    jo_core_set_framerate(2) while the program runs) or JO_FRAMERATE_DYNAMIC in the makefile. Uses a
  *    VDP2 screen (NBG1 or NBG0: see jo_3d_transparency_init()) with a 32768 colors bitmap at the start of a
- *    free bank of the VRAM (NBG1: its bitmap of the banks A0 and A1 if free), its color calculation, and the levels 1 and
- *    2 of the SCU DMA
+ *    free bank of the VRAM (NBG1: its bitmap of the banks A0 and A1 if free), its color calculation, the levels 1 and
+ *    2 of the SCU DMA and the interrupt of the end of the level 2
  *  - The blend mode (ratio or additive) is the same for all the VDP2 screens (see jo_vdp2_set_blend_mode())
  *  - The color offset of the sprites (a tint: jo_effect_tint(), jo_set_screen_color_filter_b()) is set on the layer too:
  *    the VDP2 applies the offset of the top screen to the mix. The mix saturates before the offset: with a tint of -52,
@@ -105,9 +107,9 @@ extern "C" {
  *  the width 160)
  *  @return false if it can't run (an error in JO_DEBUG): automatic change of the frame buffers (a frame rate of 1), a
  *  resolution that is not compatible (640 or 704 pixels: the frame buffer has 8 bits per pixel; interlaced, more than 256
- *  lines), screen not available (it shows an image, or no free bank of the VRAM), out of high work RAM (one block: the
- *  copy of the layer and the tables of the SCU DMA, 41 KB at 160 x 120, 59 KB at 192 x 144; given back by
- *  jo_3d_transparency_stop())
+ *  lines), screen not available (it shows an image, or no free bank of the VRAM: none with the rotation screen RBG0,
+ *  that reads A0, A1 and B0), out of high work RAM (one block: the copy of the layer and the tables of the SCU DMA, 41 KB
+ *  at 160 x 120, 59 KB at 192 x 144; given back by jo_3d_transparency_stop())
  *  @remarks Resolutions: 320 or 352 x 224, 240 or 256. Default blend: JO_VDP2_BLEND_RATIO,
  *  JO_3D_TRANSPARENCY_DEFAULT_RATIO. The screen of the layer is set above the sprites. After a change of the resolution
  *  of the screen, the layer follows it at the next jo_3d_transparency_begin() (it stops if the new resolution is not

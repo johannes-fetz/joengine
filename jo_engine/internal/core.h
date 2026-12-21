@@ -165,6 +165,11 @@ void                                __jo_core_set_interrupt_handler(const unsign
  */
 void                                __jo_core_enable_scu_interrupts(const unsigned int mask);
 
+/** @brief Mask SCU interrupts (Internal usage)
+ *  @param mask Interrupts (JO_SCU_INT_VBLANK_IN, etc)
+ */
+void                                __jo_core_disable_scu_interrupts(const unsigned int mask);
+
 /** @brief Write the SCU interrupt mask again at the end of a SCU interrupt handler (Internal usage)
  *  @remarks When the CPU takes a SCU interrupt, the SCU masks all its interrupts (JO_SCU_IMS = JO_SCU_INT_ALL):
  *           without this call, no other SCU interrupt happens (the BIOS handlers do the same)

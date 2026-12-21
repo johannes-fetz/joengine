@@ -149,6 +149,7 @@ def make_header():
            '** Made by Compiler/COMMON/jo_level/gen.py from Compiler/COMMON/jo_level/schema.py: change the schema, not this file.',
            '** Documentation: Documentation/level_format.md', '*/', '',
            '#ifndef __JO_LEVEL_FORMAT_H__', '# define __JO_LEVEL_FORMAT_H__', '',
+           '#ifdef __cplusplus', 'extern "C" {', '#endif', '',
            '/** @brief File magic */', "# define JO_LEVEL_MAGIC                     (0x%08X)" % int.from_bytes(schema.MAGIC, 'big'),
            '/** @brief Version of the file format (header and directory) */',
            '# define JO_LEVEL_FORMAT_VERSION            (%d)' % schema.FORMAT_VERSION,
@@ -185,7 +186,7 @@ def make_header():
     for name, value, doc in schema.ENTITY_FLAGS:
         out.append('# define %-34s (0x%04X)' % ('JO_LEVEL_ENTITY_FLAG_%s' % name, value))
     out.append('')
-    out += ['#endif /* !__JO_LEVEL_FORMAT_H__ */', '', '/*', '** END OF FILE', '*/', '']
+    out += ['#ifdef __cplusplus', '}', '#endif', '', '#endif /* !__JO_LEVEL_FORMAT_H__ */', '', '/*', '** END OF FILE', '*/', '']
     return '\n'.join(out)
 
 

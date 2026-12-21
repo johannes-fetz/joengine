@@ -124,6 +124,22 @@ static  __jo_force_inline char*             jo_fs_read_file(const char *const fi
  */
 bool                                        jo_fs_read_file_async_ptr(const char *const filename, jo_fs_async_read_callback callback, int optional_token, void *buf);
 
+/** @brief Read a part of a file on the CD asynchronously (a pack of the pieces of a big world: the piece of a place read
+ *  when the player comes near, without a file of its own for each piece), like jo_fs_read_file_async_ptr()
+ *  @param filename Filename (upper case and shorter as possible like "A.TXT")
+ *  @param sector First sector of the part (2048 bytes each from the start of the file: a part starts on a sector)
+ *  @param size Bytes of the part (its end cut at the end of the file)
+ *  @param callback Callback called when the part is read (its contents, its length)
+ *  @param optional_token User value to identify the part
+ *  @param buf Output buffer: size + 1 bytes at least (the part and a null character after it, like
+ *  jo_fs_read_file_async_ptr()), 4 bytes aligned
+ *  @return false if the file is not found, the part is beyond its end, or too many reads are waiting
+ *  @remarks Parts read one after the other near on the disc cost no seek: the drive reads ahead (keep the parts of
+ *  nearby places together in the file)
+ */
+bool                                        jo_fs_read_part_async_ptr(const char *const filename, const unsigned int sector, const unsigned int size,
+                                                                      jo_fs_async_read_callback callback, int optional_token, void *buf);
+
 /** @brief Wait for the end of the reads of jo_fs_read_file_async() (their callbacks called, the files they start too)
  *  @remarks The music (jo_audio_play_music()) goes on meanwhile
  */

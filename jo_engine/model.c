@@ -41,6 +41,8 @@
 #include "jo/tools.h"
 #include "jo/malloc.h"
 #include "jo/colors.h"
+
+#include "jo/palette.h"
 #include "jo/vdp1_command_pipeline.h"
 #include "jo/sprites.h"
 #include "jo/fs.h"
@@ -54,6 +56,12 @@
 #include "internal/model.h"
 #include "internal/tools.h"
 
+/** @brief Colors of the table of a 16 colors texture (see jo_3d_model_make_livery()) */
+# define JO_3D_LIVERY_LUT_COLORS                (16)
+/** @brief Pixels of the tiny texture that holds a table of a livery */
+# define JO_3D_LIVERY_LUT_WIDTH                 (8)
+/** @brief The brightest level of a channel of a color */
+# define JO_3D_LIVERY_LEVELS                    (31)
 /** @brief Size of the header of a JOM file */
 # define JO_3D_MODEL_HEADER_SIZE                (24)
 /** @brief Textures of the models loaded once (see jo_3d_model_texture()): a big model has parts of its texture
@@ -555,31 +563,44 @@ static bool                                 __jo_3d_model_unique_gouraud_tables 
  *  jo_3d_set_neutral_gouraud_skipped()), 2 those whose 4 colors are the same too (see jo_3d_set_uniform_gouraud_skipped(),
  *  the default) */
 static unsigned char                        __jo_3d_model_skip_gouraud = 2;
-/** @brief The copies of the color lookup tables with a light (see jo_3d_set_uniform_gouraud_skipped()): the table, the
- *  light (a gouraud color), the copy (VRAM / 8, 0: free entry) */
+static const jo_palette                     *__jo_3d_model_palette = JO_NULL;
+/** @brief A material without a palette color in the "MPAL" chunk */
+#define JO_3D_MODEL_NO_PALETTE_CODE         (0xFFFF)
+/** @brief The copies of the color lookup tables with a light (see jo_3d_set_uniform_gouraud_skipped()): a hash of the 16
+ *  colors of the table, the light (a gouraud color), the copy (VRAM / 8). Found by the colors of the table, not by its
+ *  address: a model freed, the next one can get its table at the same address with other colors (found by the address,
+ *  it got the copy of the old table: wrong colors) */
 #define JO_3D_MODEL_LIT_LUTS                (256)
 /** @brief The hash of the copies: 2 x JO_3D_MODEL_LIT_LUTS entries (bits of the index) */
 #define JO_3D_MODEL_LIT_HASH_BITS           (9)
 typedef struct
 {
-    unsigned short                          lut;
+    unsigned int                            colors;
     unsigned short                          light;
     unsigned short                          copy;
 }                                           jo_3d_model_lit_lut;
-/** @brief The copies, a hash of them (entry + 1, 0: free), the copies to make for a model (2.5 KB): forgotten by
- *  jo_3d_set_uniform_gouraud_skipped(), when sprites are freed (their copies may be among them) and when half of them are
- *  used at the start of a model (the next ones make their copies again) */
+/** @brief The copies and a hash of them (entry + 1, 0: free) (2 KB). The copies in a block of the VRAM of their own (one
+ *  sprite, JO_3D_MODEL_LIT_LUTS tables), shared by all the models, kept as long as this sprite: in the gouraud tables of
+ *  the model that made them, a streamed world freed a model and wrote other tables there while the models that shared its
+ *  copies still drew with them (the textures in the colors of gouraud tables, or transparent). Full: the next polygons
+ *  keep their gouraud */
 typedef struct
 {
     jo_3d_model_lit_lut                     entries[JO_3D_MODEL_LIT_LUTS];
     unsigned short                          hash[JO_3D_MODEL_LIT_LUTS * 2];
-    unsigned short                          pending[JO_3D_MODEL_LIT_LUTS];
 }                                           jo_3d_model_lit_lut_set;
 static jo_3d_model_lit_lut_set              __jo_3d_model_lit_set;
 static unsigned int                         __jo_3d_model_lit_lut_count = 0;
 #define __jo_3d_model_lit_luts              (__jo_3d_model_lit_set.entries)
 #define __jo_3d_model_lit_lut_hash          (__jo_3d_model_lit_set.hash)
-#define __jo_3d_model_lit_pending           (__jo_3d_model_lit_set.pending)
+/** @brief The block of the copies (VRAM / 8, a multiple of 4: 32 bytes, as the VDP1 reads a table; 0: not made yet) and
+ *  its sprite */
+static unsigned short                       __jo_3d_model_lit_pool = 0;
+static int                                  __jo_3d_model_lit_pool_sprite = -1;
+/** @brief A color lookup table: 4 x 8 bytes of the VRAM */
+#define JO_3D_MODEL_LUT_UNITS               (4)
+/** @brief Colors of a color lookup table */
+#define JO_3D_MODEL_LUT_COLORS              (16)
 /** @brief A gouraud color that leaves the texel as it is (16, 16, 16) */
 #define JO_3D_MODEL_NEUTRAL_GOURAUD         (0xC210)
 
@@ -613,63 +634,140 @@ static  __jo_force_inline unsigned short    jo_3d_model_lit_color(const unsigned
                              jo_3d_model_lit_component((int)JO_COLOR_SATURN_GET_R(color) + (int)JO_COLOR_SATURN_GET_R(light))));
 }
 
-/** @brief The copy of a color lookup table with a light (see jo_3d_set_uniform_gouraud_skipped())
+/** @brief The block of the copies of the color lookup tables (see __jo_3d_model_lit_pool), made at the first copy
+ *  @return false if out of VRAM
+ */
+JO_LOW_WORK_RAM_CODE
+static bool                                 jo_3d_model_lit_pool(void)
+{
+    unsigned short                          adr;
+
+    if (__jo_3d_model_lit_pool != 0)
+        return (true);
+    // (gouraud tables of 8 bytes: a table every JO_3D_MODEL_LUT_UNITS of them, aligned)
+    adr = jo_3d_add_gouraud_tables(JO_NULL, (JO_3D_MODEL_LIT_LUTS + 1) * JO_3D_MODEL_LUT_UNITS);
+    if (adr == 0)
+        return (false);
+    __jo_3d_model_lit_pool_sprite = jo_get_last_sprite_id();
+    __jo_3d_model_lit_pool = (unsigned short)((adr + JO_3D_MODEL_LUT_UNITS - 1) & ~(JO_3D_MODEL_LUT_UNITS - 1));
+    return (true);
+}
+
+/** @brief The colors of a color lookup table with a light: the same as a copy (see jo_3d_model_find_lit_lut())
  *  @param lut Color lookup table (VRAM / 8)
  *  @param light Gouraud color
- *  @return Its entry (copy: 0 if not made yet), JO_NULL if the list is full
+ *  @param copy The copy (VRAM / 8)
+ */
+JO_LOW_WORK_RAM_CODE
+static bool                                 jo_3d_model_is_lit_lut(const unsigned short lut, const unsigned short light, const unsigned short copy)
+{
+    const volatile unsigned short           *src;
+    const volatile unsigned short           *dst;
+    unsigned int                            i;
+
+    src = (const volatile unsigned short *)(JO_VDP1_VRAM + JO_MULT_BY_8(lut));
+    dst = (const volatile unsigned short *)(JO_VDP1_VRAM + JO_MULT_BY_8(copy));
+    for (JO_ZERO(i); i < JO_3D_MODEL_LUT_COLORS; ++i)
+        if (dst[i] != jo_3d_model_lit_color(src[i], light))
+            return (false);
+    return (true);
+}
+
+/** @brief The copy of a color lookup table with a light (see jo_3d_set_uniform_gouraud_skipped()): found by its colors (the
+ *  copy checked: the same colors once lit), or made in the block of the copies
+ *  @param lut Color lookup table (VRAM / 8)
+ *  @param light Gouraud color
+ *  @return Its entry, JO_NULL if the block is full or out of VRAM
  */
 JO_LOW_WORK_RAM_CODE
 static jo_3d_model_lit_lut                  *jo_3d_model_find_lit_lut(const unsigned short lut, const unsigned short light)
 {
     jo_3d_model_lit_lut                     *entry;
+    const volatile unsigned short           *src;
+    volatile unsigned short                 *dst;
+    unsigned int                            colors;
     unsigned int                            slot;
+    unsigned int                            i;
 
     // (a hash of the entries + 1, 0: free; thousands of polygons in a track, the list in one loop took 0.4 s)
     if (__jo_3d_model_lit_lut_count == 0)
         jo_memset(__jo_3d_model_lit_lut_hash, 0, sizeof(__jo_3d_model_lit_lut_hash));
-    for (slot = ((unsigned int)lut * 31u + light) * 0x9E3779B1u >> (32 - JO_3D_MODEL_LIT_HASH_BITS);;
+    src = (const volatile unsigned short *)(JO_VDP1_VRAM + JO_MULT_BY_8(lut));
+    JO_ZERO(colors);
+    for (JO_ZERO(i); i < JO_3D_MODEL_LUT_COLORS; ++i)
+        colors = (colors + src[i]) * 0x9E3779B1u;
+    for (slot = (colors * 31u + light) * 0x9E3779B1u >> (32 - JO_3D_MODEL_LIT_HASH_BITS);;
          slot = (slot + 1) & (JO_3D_MODEL_LIT_LUTS * 2 - 1))
     {
         if (__jo_3d_model_lit_lut_hash[slot] == 0)
             break;
         entry = &__jo_3d_model_lit_luts[__jo_3d_model_lit_lut_hash[slot] - 1];
-        if (entry->lut == lut && entry->light == light)
+        if (entry->colors == colors && entry->light == light && jo_3d_model_is_lit_lut(lut, light, entry->copy))
             return (entry);
     }
-    if (__jo_3d_model_lit_lut_count >= JO_3D_MODEL_LIT_LUTS)
+    if (__jo_3d_model_lit_lut_count >= JO_3D_MODEL_LIT_LUTS || !jo_3d_model_lit_pool())
         return (JO_NULL);
-    entry = &__jo_3d_model_lit_luts[__jo_3d_model_lit_lut_count++];
-    __jo_3d_model_lit_lut_hash[slot] = (unsigned short)__jo_3d_model_lit_lut_count;
-    entry->lut = lut;
+    entry = &__jo_3d_model_lit_luts[__jo_3d_model_lit_lut_count];
+    entry->colors = colors;
     entry->light = light;
-    entry->copy = 0;
+    entry->copy = (unsigned short)(__jo_3d_model_lit_pool + __jo_3d_model_lit_lut_count * JO_3D_MODEL_LUT_UNITS);
+    dst = (volatile unsigned short *)(JO_VDP1_VRAM + JO_MULT_BY_8(entry->copy));
+    for (JO_ZERO(i); i < JO_3D_MODEL_LUT_COLORS; ++i)
+        dst[i] = jo_3d_model_lit_color(src[i], light);
+    ++__jo_3d_model_lit_lut_count;
+    __jo_3d_model_lit_lut_hash[slot] = (unsigned short)__jo_3d_model_lit_lut_count;
     return (entry);
+}
+
+/** @brief The copies found for the color lookup tables of the model being read (its tables stay at their address while it
+ *  is read: the colors of a table are not read again for each of its polygons): the table (VRAM / 8), the light, the
+ *  copy; one entry for 2^JO_3D_MODEL_LIT_MEMO_BITS of the tables and lights */
+#define JO_3D_MODEL_LIT_MEMO_BITS           (6)
+typedef struct
+{
+    unsigned short                          lut;
+    unsigned short                          light;
+    jo_3d_model_lit_lut                     *entry;
+}                                           jo_3d_model_lit_memo;
+static jo_3d_model_lit_memo                 __jo_3d_model_lit_memo[1 << JO_3D_MODEL_LIT_MEMO_BITS];
+
+/** @brief The copy of a color lookup table of the model being read with a light (see jo_3d_model_find_lit_lut())
+ *  @param lut Color lookup table (VRAM / 8)
+ *  @param light Gouraud color
+ *  @return Its entry, JO_NULL if the block is full or out of VRAM
+ */
+JO_LOW_WORK_RAM_CODE
+static jo_3d_model_lit_lut                  *jo_3d_model_lit_lut_of(const unsigned short lut, const unsigned short light)
+{
+    jo_3d_model_lit_memo                    *m;
+
+    m = &__jo_3d_model_lit_memo[((unsigned int)lut * 31u + light) * 0x9E3779B1u >> (32 - JO_3D_MODEL_LIT_MEMO_BITS)];
+    if (m->entry == JO_NULL || m->lut != lut || m->light != light)
+    {
+        m->lut = lut;
+        m->light = light;
+        m->entry = jo_3d_model_find_lit_lut(lut, light);
+    }
+    return (m->entry);
 }
 
 /** @brief The polygons whose 4 gouraud colors are the same: without gouraud, the light in their color (see
  *  jo_3d_set_uniform_gouraud_skipped())
  *  @param model Model (gouraud_table of an attribute: the index of the polygon + 1 when it uses its table)
  *  @param gouraud The table of each polygon (4 colors)
- *  @param pending The copies of color lookup tables to make for this model (output: indexes in __jo_3d_model_lit_luts)
- *  @param pending_count Their count (output)
- *  @remarks The polygons of a texture whose copy is to make keep their color lookup table and their gouraud flag, without
- *           table (0), until the copy is made: see jo_3d_model_set_lit_luts(). Not a mark in their color: a table in the
- *           upper half of the VRAM (address / 8 >= 0x8000) looked like one, it got the copy of another texture
  */
 JO_LOW_WORK_RAM_CODE
-static void                                 jo_3d_model_skip_uniform_gouraud(jo_3d_model * const model, const unsigned short * const gouraud,
-                                                                             unsigned short * const pending, unsigned int * const pending_count)
+static void                                 jo_3d_model_skip_uniform_gouraud(jo_3d_model * const model, const unsigned short * const gouraud)
 {
     jo_3d_polygon_attribute                 *a;
     jo_3d_model_lit_lut                     *entry;
     const unsigned short                    *t;
     unsigned int                            n;
     unsigned int                            k;
-    unsigned int                            i;
-    unsigned int                            j;
     unsigned short                          light;
 
     n = model->mesh->data.polygon_count;
+    jo_memset(__jo_3d_model_lit_memo, 0, sizeof(__jo_3d_model_lit_memo));
     for (JO_ZERO(k); k < n; ++k)
     {
         a = &model->mesh->data.attributes[k];
@@ -685,87 +783,13 @@ static void                                 jo_3d_model_skip_uniform_gouraud(jo_
             a->color = jo_3d_model_lit_color(a->color, light);
         }
         else if ((a->draw_mode & JO_VDP1_COLOR_MODE_MASK) == JO_VDP1_COLOR_MODE_16_LOOKUP && a->color != 0 &&
-                 (entry = jo_3d_model_find_lit_lut(a->color, light)) != JO_NULL)
-        {
-            if (entry->copy != 0)
-                a->color = entry->copy;
-            else
-            {
-                // (a copy to make: once per model; the polygon waits for it, gouraud flag kept, no table)
-                i = (unsigned int)(entry - __jo_3d_model_lit_luts);
-                for (JO_ZERO(j); j < *pending_count && pending[j] != i; ++j)
-                    ;
-                if (j >= *pending_count)
-                    pending[(*pending_count)++] = (unsigned short)i;
-                a->gouraud_table = 0;
-                continue;
-            }
-        }
+                 (entry = jo_3d_model_lit_lut_of(a->color, light)) != JO_NULL)
+            a->color = entry->copy;
         else
             continue;
         a->gouraud_table = 0;
         a->draw_mode &= ~JO_VDP1_COLOR_CALC_GOURAUD;
     }
-}
-
-/** @brief The copies of the color lookup tables with their light (see jo_3d_model_skip_uniform_gouraud())
- *  @param compact Where to write them (16 colors each: the VRAM)
- *  @param pending Their entries
- *  @param count Their count
- */
-JO_LOW_WORK_RAM_CODE
-static void                                 jo_3d_model_write_lit_luts(volatile unsigned short * const compact, const unsigned short * const pending,
-                                                                       const unsigned int count)
-{
-    const volatile unsigned short           *src;
-    const jo_3d_model_lit_lut               *entry;
-    unsigned int                            k;
-    unsigned int                            i;
-
-    for (JO_ZERO(k); k < count; ++k)
-    {
-        entry = &__jo_3d_model_lit_luts[pending[k]];
-        src = (const volatile unsigned short *)(JO_VDP1_VRAM + JO_MULT_BY_8(entry->lut));
-        for (JO_ZERO(i); i < 16; ++i)
-            compact[k * 16 + i] = jo_3d_model_lit_color(src[i], entry->light);
-    }
-}
-
-/** @brief The polygons that wait for a copy of their color lookup table (gouraud flag without table, see
- *  jo_3d_model_skip_uniform_gouraud()): the copy, or their table without the light (base 0: out of VRAM)
- *  @param model Model
- *  @param gouraud The table of each polygon (4 colors): the light of a polygon, to find its copy
- *  @param pending The entries of the copies made
- *  @param count Their count
- *  @param base The first copy (VRAM / 8, a multiple of 4, the next ones 4 tables after), 0: not made
- */
-JO_LOW_WORK_RAM_CODE
-static void                                 jo_3d_model_set_lit_luts(jo_3d_model * const model, const unsigned short * const gouraud,
-                                                                     const unsigned short * const pending, const unsigned int count,
-                                                                     const unsigned short base)
-{
-    jo_3d_polygon_attribute                 *a;
-    jo_3d_model_lit_lut                     *entry;
-    unsigned int                            k;
-    unsigned int                            i;
-
-    for (JO_ZERO(i); i < count; ++i)
-        __jo_3d_model_lit_luts[pending[i]].copy = base != 0 ? (unsigned short)(base + i * 4) : 0;
-    for (JO_ZERO(k); k < model->mesh->data.polygon_count; ++k)
-    {
-        a = &model->mesh->data.attributes[k];
-        if (a->gouraud_table != 0 || !(a->draw_mode & JO_VDP1_COLOR_CALC_GOURAUD))
-            continue;
-        // (no copy: the table of the texture, without the light; the entry forgotten for the next models)
-        if (base != 0 && (a->sort & JO_3D_USE_TEXTURE) &&
-            (a->draw_mode & JO_VDP1_COLOR_MODE_MASK) == JO_VDP1_COLOR_MODE_16_LOOKUP &&
-            (entry = jo_3d_model_find_lit_lut(a->color, (unsigned short)(gouraud[k * 4] | JO_COLOR_SATURN_MSB))) != JO_NULL &&
-            entry->copy != 0)
-            a->color = entry->copy;
-        a->draw_mode &= ~JO_VDP1_COLOR_CALC_GOURAUD;
-    }
-    if (base == 0)
-        __jo_3d_model_lit_lut_count = 0;
 }
 
 /** @brief The gouraud tables of the polygons of a model in the VRAM: the polygons with the same 4 colors share one table
@@ -795,20 +819,14 @@ static void                                 jo_3d_model_add_gouraud_tables(jo_3d
     unsigned int                            count;
     unsigned int                            first;
     unsigned int                            k;
-    unsigned int                            luts;
-    unsigned int                            reserved;
     unsigned short                          base;
 
     attributes = model->mesh->data.attributes;
     n = model->mesh->data.polygon_count;
-    JO_ZERO(luts);
     // (the polygons whose 4 colors leave the texels as they are: without gouraud, the same picture; Mednafen emulates a
     // pixel of gouraud slower: the gouraud of all the polygons of a split screen cost 6 % of its time)
-    // (half of the copies of the color lookup tables known: forgotten, room for those of this model)
-    if (__jo_3d_model_lit_lut_count >= JO_3D_MODEL_LIT_LUTS / 2)
-        __jo_3d_model_lit_lut_count = 0;
     if (__jo_3d_model_skip_gouraud == 2 && !__jo_3d_model_unique_gouraud_tables)
-        jo_3d_model_skip_uniform_gouraud(model, gouraud, __jo_3d_model_lit_pending, &luts);
+        jo_3d_model_skip_uniform_gouraud(model, gouraud);
     else if (__jo_3d_model_skip_gouraud && !__jo_3d_model_unique_gouraud_tables)
         for (JO_ZERO(k); k < n; ++k)
             if (attributes[k].gouraud_table != 0 &&
@@ -823,7 +841,7 @@ static void                                 jo_3d_model_add_gouraud_tables(jo_3d
     for (JO_ZERO(k), JO_ZERO(used); k < n; ++k)
         if (attributes[k].gouraud_table != 0)
             ++used;
-    if (used == 0 && luts == 0)
+    if (used == 0)
         return;
     hash = JO_NULL;
     if (!__jo_3d_model_unique_gouraud_tables && n < 0xFFFF)
@@ -836,11 +854,6 @@ static void                                 jo_3d_model_add_gouraud_tables(jo_3d
     }
     if (hash == JO_NULL)
     {
-        // (the copies of the color lookup tables not made: the tables of the textures, without the light)
-        if (luts != 0)
-            jo_3d_model_set_lit_luts(model, gouraud, __jo_3d_model_lit_pending, luts, 0);
-        if (used == 0)
-            return;
         // A table per polygon (the tables of a room lit by the point lights, see __jo_3d_load_model_for_lights())
         base = jo_3d_add_gouraud_tables((const jo_color *)gouraud, n);
         model->gouraud_tables = base;
@@ -877,15 +890,10 @@ static void                                 jo_3d_model_add_gouraud_tables(jo_3d
     }
     if (hash != __jo_3d_model_gouraud_hash)
         jo_free(hash);
-    // (the copies of the color lookup tables first: 4 tables each, at an address multiple of 32 bytes (the VDP1 reads a
-    // table there: the 2 low bits of the color ignored), then the gouraud tables)
-    reserved = luts != 0 ? luts * 4 + 4 : 0;
-    compact = ((reserved + count + 1) & ~1u) <= JO_3D_MODEL_GOURAUD_COMPACT ? __jo_3d_model_gouraud_compact :
-              (unsigned short *)jo_malloc(((reserved + count + 1) & ~1u) * 4 * sizeof(unsigned short));
+    compact = ((count + 1) & ~1u) <= JO_3D_MODEL_GOURAUD_COMPACT ? __jo_3d_model_gouraud_compact :
+              (unsigned short *)jo_malloc(((count + 1) & ~1u) * 4 * sizeof(unsigned short));
     if (compact == JO_NULL)
     {
-        if (luts != 0)
-            jo_3d_model_set_lit_luts(model, gouraud, __jo_3d_model_lit_pending, luts, 0);
         // (the first polygon of each table: its own table)
         base = jo_3d_add_gouraud_tables((const jo_color *)gouraud, n);
         model->gouraud_tables = base;
@@ -898,10 +906,9 @@ static void                                 jo_3d_model_add_gouraud_tables(jo_3d
                 attributes[k].draw_mode &= ~JO_VDP1_COLOR_CALC_GOURAUD;
         return;
     }
-    jo_memset(compact, 0, reserved * 4 * sizeof(unsigned short));
     // The different tables in the order of their first polygon: the index of the table of a polygon (the polygons before
     // it already have theirs, its first polygon too)
-    for (JO_ZERO(k), count = reserved; k < n; ++k)
+    for (JO_ZERO(k), JO_ZERO(count); k < n; ++k)
     {
         if (attributes[k].gouraud_table == 0)
             continue;
@@ -920,14 +927,6 @@ static void                                 jo_3d_model_add_gouraud_tables(jo_3d
     base = jo_3d_add_gouraud_tables((const jo_color *)compact, count);
     if (compact != __jo_3d_model_gouraud_compact)
         jo_free(compact);
-    if (base != 0 && luts != 0)
-    {
-        first = (base + 3u) & ~3u;
-        jo_3d_model_write_lit_luts((unsigned short *)(JO_VDP1_VRAM + JO_MULT_BY_8(first)), __jo_3d_model_lit_pending, luts);
-        jo_3d_model_set_lit_luts(model, gouraud, __jo_3d_model_lit_pending, luts, (unsigned short)first);
-    }
-    else if (luts != 0)
-        jo_3d_model_set_lit_luts(model, gouraud, __jo_3d_model_lit_pending, luts, 0);
     model->gouraud_tables = base;
     model->gouraud_table_count = base != 0 ? (unsigned short)count : 0;
     for (JO_ZERO(k); k < n; ++k)
@@ -949,21 +948,30 @@ void                                        jo_3d_set_unique_gouraud_tables(cons
     __jo_3d_model_unique_gouraud_tables = unique;
 }
 
-void                                        __jo_3d_model_forget_lit_luts(void)
+void                                        jo_3d_set_model_palette(const jo_palette * const palette)
 {
-    // (the copies stay with the models that made them: not shared with the next ones)
-    __jo_3d_model_lit_lut_count = 0;
+    __jo_3d_model_palette = palette;
+}
+
+void                                        __jo_3d_model_forget_lit_luts(const int sprite_id)
+{
+    // (the block of the copies among the sprites freed (it was made by a model, after the textures): the copies are made
+    // again in a new block. Else they stay, the next models share them)
+    if (__jo_3d_model_lit_pool_sprite >= sprite_id)
+    {
+        __jo_3d_model_lit_pool = 0;
+        __jo_3d_model_lit_pool_sprite = -1;
+        __jo_3d_model_lit_lut_count = 0;
+    }
 }
 
 void                                        jo_3d_set_neutral_gouraud_skipped(const bool skipped)
 {
-    __jo_3d_model_forget_lit_luts();
     __jo_3d_model_skip_gouraud = skipped ? 1 : 0;
 }
 
 void                                        jo_3d_set_uniform_gouraud_skipped(const bool skipped)
 {
-    __jo_3d_model_forget_lit_luts();
     __jo_3d_model_skip_gouraud = skipped ? 2 : 0;
 }
 
@@ -1039,13 +1047,15 @@ static void                                 jo_3d_model_set_material_lut(const j
 
 /** @brief Set the attributes of the polygons from their materials */
 JO_LOW_WORK_RAM_CODE
-static void                                 jo_3d_model_set_attributes(jo_3d_model * const model, const unsigned short * const gouraud)
+static void                                 jo_3d_model_set_attributes(jo_3d_model * const model, const unsigned short * const gouraud,
+                                                                       const unsigned short * const palette_codes)
 {
     register unsigned int                   k;
     const jo_3d_material                    *m;
     jo_3d_polygon_attribute                 *a;
     jo_3d_mesh                              *mesh;
     int                                     texture;
+    unsigned short                          code;
 
     mesh = model->mesh;
     for (JO_ZERO(k); k < mesh->data.polygon_count; ++k)
@@ -1053,9 +1063,15 @@ static void                                 jo_3d_model_set_attributes(jo_3d_mod
         m = model->polygon_materials != JO_NULL && model->polygon_materials[k] < model->material_count ?
             &model->materials[model->polygon_materials[k]] : JO_NULL;
         texture = m != JO_NULL && m->texture >= 0 && (unsigned int)m->texture < model->texture_count ? model->textures[m->texture] : -1;
+        code = m != JO_NULL && palette_codes != JO_NULL && __jo_3d_model_palette != JO_NULL ?
+               palette_codes[model->polygon_materials[k]] : JO_3D_MODEL_NO_PALETTE_CODE;
         if (m != JO_NULL && (m->flags & JO_3D_MATERIAL_LIGHT))
             jo_3d_set_mesh_polygon_light(mesh, true, k);
-        if (texture >= 0)
+        if (code != JO_3D_MODEL_NO_PALETTE_CODE && texture >= 0)
+            jo_3d_set_mesh_polygon_texture_bank(mesh, texture, __jo_3d_model_palette, JO_DIV_BY_16(code), k);
+        else if (code != JO_3D_MODEL_NO_PALETTE_CODE)
+            jo_3d_set_mesh_polygon_color(mesh, jo_palette_color(__jo_3d_model_palette, code), k);
+        else if (texture >= 0)
             jo_3d_set_mesh_polygon_texture(mesh, texture, k);
         else
             jo_3d_set_mesh_polygon_color(mesh, m != JO_NULL ? JO_COLOR_RGB(m->r, m->g, m->b) : JO_COLOR_White, k);
@@ -1068,11 +1084,11 @@ static void                                 jo_3d_model_set_attributes(jo_3d_mod
         a->plane = (m->flags & JO_3D_MATERIAL_DUAL_PLANE) ? JO_3D_DUAL_PLANE : JO_3D_SINGLE_PLANE;
         // (both: the depth of the previous polygon, a decal on the face drawn just before it)
         if ((m->flags & JO_3D_MATERIAL_SORT_PREVIOUS) == JO_3D_MATERIAL_SORT_PREVIOUS)
-            a->sort = (a->sort & ~JO_3D_SORT_MASK) | JO_3D_SORT_PREVIOUS;
+            jo_3d_set_attribute_sort(a, JO_3D_SORT_PREVIOUS);
         else if (m->flags & JO_3D_MATERIAL_SORT_MIN)
-            a->sort = (a->sort & ~JO_3D_SORT_MASK) | JO_3D_SORT_MIN;
+            jo_3d_set_attribute_sort(a, JO_3D_SORT_MIN);
         else if (m->flags & JO_3D_MATERIAL_SORT_MAX)
-            a->sort = (a->sort & ~JO_3D_SORT_MASK) | JO_3D_SORT_MAX;
+            jo_3d_set_attribute_sort(a, JO_3D_SORT_MAX);
         if (m->flags & JO_3D_MATERIAL_HALF_TRANSPARENT)
             jo_3d_set_mesh_polygon_transparency(mesh, true, k);
         if (m->flags & JO_3D_MATERIAL_SCREEN_DOORS)
@@ -1899,7 +1915,7 @@ bool                                        jo_3d_slave_model_draw_morph(const j
  */
 static bool                                 jo_3d_model_chunk_seen(const unsigned char * const p, unsigned int * const seen)
 {
-    static const char                       tags[] = "PNTSQUADQMATMATLTIMGTEXTNTABCNRMVCOLGOURGRUPBONEANIMMRPHSKINMLUT";
+    static const char                       tags[] = "PNTSQUADQMATMATLTIMGTEXTNTABCNRMVCOLGOURGRUPBONEANIMMRPHSKINMLUTMPAL";
     unsigned int                            k;
 
     for (JO_ZERO(k); k < sizeof(tags) / 4; ++k)
@@ -1953,6 +1969,7 @@ static jo_3d_model                          *jo_3d_create_model(const unsigned c
     const unsigned char                     *points;
     const unsigned char                     *polygons;
     const unsigned short                    *gouraud;
+    const unsigned short                    *palette_codes;
     unsigned int                            point_count;
     unsigned int                            polygon_count;
     unsigned int                            chunk;
@@ -1961,6 +1978,7 @@ static jo_3d_model                          *jo_3d_create_model(const unsigned c
     unsigned int                            storage_textures;
     unsigned int                            qmat_count;
     unsigned int                            mlut_count;
+    unsigned int                            mpal_count;
     unsigned int                            cnrm_count;
     unsigned int                            vcol_count;
     unsigned int                            gouraud_size;
@@ -1973,6 +1991,7 @@ static jo_3d_model                          *jo_3d_create_model(const unsigned c
     wrong = false;
     JO_ZERO(qmat_count);
     JO_ZERO(mlut_count);
+    JO_ZERO(mpal_count);
     JO_ZERO(cnrm_count);
     JO_ZERO(vcol_count);
     JO_ZERO(gouraud_size);
@@ -2006,6 +2025,7 @@ static jo_3d_model                          *jo_3d_create_model(const unsigned c
     points = JO_NULL;
     polygons = JO_NULL;
     gouraud = JO_NULL;
+    palette_codes = JO_NULL;
     JO_ZERO(point_count);
     JO_ZERO(polygon_count);
     JO_ZERO(seen);
@@ -2090,6 +2110,9 @@ static jo_3d_model                          *jo_3d_create_model(const unsigned c
                 // Only the embedded textures ("TIMG" chunk)
                 model->textures[k] = jo_3d_model_find_texture((const char *)(p + 12 + k * 16));
 #endif
+                // (drawn in bands of their lines when they are spread in depth: no fans, see jo_3d_set_texture_bands())
+                if (model->textures[k] >= 0)
+                    jo_3d_set_texture_bands(model->textures[k], true);
             }
         }
         else if (jo_3d_model_is_tag(p, "NTAB"))
@@ -2106,6 +2129,11 @@ static jo_3d_model                          *jo_3d_create_model(const unsigned c
         {
             vcol_count = count;
             model->vertex_colors = (jo_pos3D_fixed *)jo_3d_model_copy(model, p + 12, count * sizeof(jo_pos3D_fixed));
+        }
+        else if (jo_3d_model_is_tag(p, "MPAL"))
+        {
+            mpal_count = count;
+            palette_codes = (const unsigned short *)(p + 12);
         }
         else if (jo_3d_model_is_tag(p, "GOUR"))
         {
@@ -2166,7 +2194,8 @@ static jo_3d_model                          *jo_3d_create_model(const unsigned c
     }
     // (a "QMAT" chunk of 0 materials: its table was read for each polygon, after its end)
     // (a table of the color lookup tables shorter than the materials: read after its end)
-    if (model->material_luts != JO_NULL && mlut_count < model->material_count)
+    if ((model->material_luts != JO_NULL && mlut_count < model->material_count) ||
+        (palette_codes != JO_NULL && mpal_count < model->material_count))
         wrong = true;
     if ((model->polygon_materials != JO_NULL && qmat_count < polygon_count) ||
         (gouraud != JO_NULL && gouraud_size < polygon_count * 4 * sizeof(unsigned short)))
@@ -2241,7 +2270,7 @@ static jo_3d_model                          *jo_3d_create_model(const unsigned c
         return (JO_NULL);
     }
     jo_3d_model_set_texture_options(model);
-    jo_3d_model_set_attributes(model, gouraud);
+    jo_3d_model_set_attributes(model, gouraud, palette_codes);
     if ((model->morph_count > 0 || model->skin_count > 0) && !jo_3d_model_create_morph_draw(model))
     {
 #ifdef JO_DEBUG
@@ -2428,6 +2457,143 @@ const unsigned short                        *jo_3d_model_file_gouraud_colors(con
     if (p == JO_NULL || *(const unsigned int *)p != JO_MULT_BY_4(polygon_count))
         return (JO_NULL);
     return ((const unsigned short *)(p + 4));
+}
+
+/** @brief A color of a livery: a tint as bright as a color of the model (its brightest channel) */
+static jo_color                             jo_3d_model_livery_tint(const jo_color color, const jo_color tint)
+{
+    int                                     level;
+
+    level = JO_MAX(JO_MAX(JO_COLOR_SATURN_GET_R(color), JO_COLOR_SATURN_GET_G(color)), JO_COLOR_SATURN_GET_B(color));
+    return (JO_COLOR_SATURN_RGB(JO_COLOR_SATURN_GET_R(tint) * level / JO_3D_LIVERY_LEVELS,
+                                JO_COLOR_SATURN_GET_G(tint) * level / JO_3D_LIVERY_LEVELS,
+                                JO_COLOR_SATURN_GET_B(tint) * level / JO_3D_LIVERY_LEVELS));
+}
+
+/** @brief The color (or the table) of a polygon in a livery, its own one when the livery doesn't change it */
+static unsigned short                       jo_3d_model_livery_value(const jo_3d_model * const model,
+                                                                     const jo_3d_polygon_attribute * const attribute,
+                                                                     const unsigned short * const tables, const jo_color tint,
+                                                                     const jo_3d_model_livery_color is_livery_color)
+{
+    unsigned int                            t;
+
+    if ((attribute->draw_mode & JO_VDP1_COLOR_MODE_MASK) == JO_VDP1_COLOR_MODE_16_LOOKUP)
+    {
+        for (JO_ZERO(t); t < model->texture_count; ++t)
+            if (model->textures[t] == attribute->texture_id)
+                return (tables[t]);
+        return (attribute->color);
+    }
+    if ((attribute->draw_mode & JO_VDP1_COLOR_MODE_MASK) == JO_VDP1_COLOR_MODE_RGB && !(attribute->sort & JO_3D_USE_TEXTURE) &&
+        is_livery_color(attribute->color))
+        return (jo_3d_model_livery_tint(attribute->color, tint));
+    return (attribute->color);
+}
+
+bool                                        jo_3d_model_make_livery(const jo_3d_model * const model, jo_3d_model_livery * const livery,
+                                                                    const jo_color tint, const jo_3d_model_livery_color is_livery_color)
+{
+    static const unsigned char              pixels[JO_DIV_BY_2(JO_3D_LIVERY_LUT_WIDTH)];
+    const jo_color                          *own;
+    jo_color                                lut[JO_3D_LIVERY_LUT_COLORS];
+    const jo_3d_polygon_attribute           *attribute;
+    unsigned short                          *tables;
+    unsigned short                          color;
+    unsigned int                            i;
+    unsigned int                            count;
+    int                                     k;
+    int                                     id;
+    bool                                    swapped;
+
+    JO_ZERO(livery->polygon_count);
+    livery->polygons = JO_NULL;
+    livery->own_colors = JO_NULL;
+    livery->colors = JO_NULL;
+    // (the tables of the textures in the livery: a tinted copy in a tiny texture of its own, see jo_3d_set_mesh_texture_lut())
+    if ((tables = (unsigned short *)jo_malloc(JO_MAX(model->texture_count, 1) * sizeof(*tables))) == JO_NULL)
+        return (false);
+    for (JO_ZERO(i); i < model->texture_count; ++i)
+    {
+        tables[i] = __jo_sprite_lut[model->textures[i]];
+        if ((own = jo_sprite_get_lut(model->textures[i])) == JO_NULL)
+            continue;
+        swapped = false;
+        for (JO_ZERO(k); k < JO_3D_LIVERY_LUT_COLORS; ++k)
+        {
+            lut[k] = own[k];
+            if (k > 0 && is_livery_color(own[k]))
+            {
+                lut[k] = jo_3d_model_livery_tint(own[k], tint);
+                swapped = true;
+            }
+        }
+        if (!swapped)
+            continue;
+        if ((id = jo_sprite_add_4bits_lut(pixels, JO_3D_LIVERY_LUT_WIDTH, 1, lut)) < 0)
+        {
+            jo_free(tables);
+            return (false);
+        }
+        own = jo_sprite_get_lut(id);
+        tables[i] = (unsigned short)JO_DIV_BY_8((unsigned int)own - JO_VDP1_VRAM);
+    }
+    // (the polygons that change: the wear of a livery writes only them)
+    JO_ZERO(count);
+    for (JO_ZERO(i), attribute = model->mesh->data.attributes; i < model->mesh->data.polygon_count; ++i, ++attribute)
+        if (jo_3d_model_livery_value(model, attribute, tables, tint, is_livery_color) != attribute->color)
+            ++count;
+    if (count > 0)
+    {
+        livery->polygons = (unsigned short *)jo_malloc(count * sizeof(*livery->polygons));
+        livery->own_colors = (unsigned short *)jo_malloc(count * sizeof(*livery->own_colors));
+        livery->colors = (unsigned short *)jo_malloc(count * sizeof(*livery->colors));
+    }
+    if (count > 0 && (livery->polygons == JO_NULL || livery->own_colors == JO_NULL || livery->colors == JO_NULL))
+    {
+        jo_free(tables);
+        jo_3d_model_free_livery(livery);
+        return (false);
+    }
+    for (JO_ZERO(i), attribute = model->mesh->data.attributes; i < model->mesh->data.polygon_count; ++i, ++attribute)
+        if ((color = jo_3d_model_livery_value(model, attribute, tables, tint, is_livery_color)) != attribute->color)
+        {
+            livery->polygons[livery->polygon_count] = (unsigned short)i;
+            livery->own_colors[livery->polygon_count] = attribute->color;
+            livery->colors[livery->polygon_count++] = color;
+        }
+    jo_free(tables);
+    return (true);
+}
+
+void                                        jo_3d_model_wear_livery(jo_3d_model * const model, const jo_3d_model_livery * const livery)
+{
+    unsigned int                            i;
+
+    for (JO_ZERO(i); i < livery->polygon_count; ++i)
+        model->mesh->data.attributes[livery->polygons[i]].color = livery->colors[i];
+}
+
+void                                        jo_3d_model_take_off_livery(jo_3d_model * const model, const jo_3d_model_livery * const livery)
+{
+    unsigned int                            i;
+
+    for (JO_ZERO(i); i < livery->polygon_count; ++i)
+        model->mesh->data.attributes[livery->polygons[i]].color = livery->own_colors[i];
+}
+
+void                                        jo_3d_model_free_livery(jo_3d_model_livery * const livery)
+{
+    if (livery->polygons != JO_NULL)
+        jo_free(livery->polygons);
+    if (livery->own_colors != JO_NULL)
+        jo_free(livery->own_colors);
+    if (livery->colors != JO_NULL)
+        jo_free(livery->colors);
+    livery->polygons = JO_NULL;
+    livery->own_colors = JO_NULL;
+    livery->colors = JO_NULL;
+    JO_ZERO(livery->polygon_count);
 }
 
 bool                                        jo_3d_model_set_environment(jo_3d_model * const model, const int sprite_id, const int tiles,

@@ -1355,6 +1355,22 @@ unsigned short                      __jo_vdp2_get_priority(const jo_scroll_scree
     }
 }
 
+void                                __jo_vdp2_get_sprite_priorities(unsigned short * const registers)
+{
+    registers[0] = JO_VDP2_GET(JO_VDP2_PRISA);
+    registers[1] = JO_VDP2_GET(JO_VDP2_PRISB);
+    registers[2] = JO_VDP2_GET(JO_VDP2_PRISC);
+    registers[3] = JO_VDP2_GET(JO_VDP2_PRISD);
+}
+
+void                                __jo_vdp2_set_sprite_priorities(const unsigned short * const registers)
+{
+    JO_VDP2_SET(JO_VDP2_PRISA, registers[0]);
+    JO_VDP2_SET(JO_VDP2_PRISB, registers[1]);
+    JO_VDP2_SET(JO_VDP2_PRISC, registers[2]);
+    JO_VDP2_SET(JO_VDP2_PRISD, registers[3]);
+}
+
 /*
 ████████╗██╗   ██╗
 ╚══██╔══╝██║   ██║
@@ -1787,6 +1803,7 @@ static void                         jo_vdp2_rotation_vblank(void)
 /** @brief Initialize the rotation parameter table
  *  @param addr Address of the table in VRAM (0x80 bytes per parameter)
  */
+JO_LOW_WORK_RAM_CODE
 static void                         jo_vdp2_init_rotation_parameters(void *addr)
 {
     unsigned int                    offset;
@@ -2086,6 +2103,7 @@ void                                __jo_vdp2_vblank(void)
 /** @brief Initialize the VDP2: clear the VRAM and the color RAM, set the default registers (Internal usage)
  *  @remarks The display is off after this call
  */
+JO_LOW_WORK_RAM_CODE
 void                                __jo_vdp2_init_registers(void)
 {
     register unsigned int           i;
@@ -2468,6 +2486,7 @@ void                                jo_set_printf_outline(const bool enabled, co
 }
 
 /** @brief Load the printf font and set NBG0 for jo_printf() */
+JO_LOW_WORK_RAM_CODE
 static void                         jo_vdp2_init_printf_font(void)
 {
     register unsigned int           c;
@@ -2712,6 +2731,52 @@ void                                jo_vdp2_set_border_uses_background_color(con
 /** @brief Fraction bits of the weight of jo_color_mix() stepped along a gradient */
 #define JO_GRADIENT_FRACTION_BITS           (16)
 
+/** @brief Steps of a sector of the color wheel (from a color to the next, see JO_COLOR_HUE_TURN) */
+#define JO_COLOR_HUE_SECTOR                 (256)
+#define JO_COLOR_HUE_FULL                   (255)
+
+/** @brief The sectors of the color wheel */
+typedef enum
+{
+    JO_COLOR_HUE_RED_TO_YELLOW = 0,
+    JO_COLOR_HUE_YELLOW_TO_GREEN,
+    JO_COLOR_HUE_GREEN_TO_CYAN,
+    JO_COLOR_HUE_CYAN_TO_BLUE,
+    JO_COLOR_HUE_BLUE_TO_MAGENTA,
+    JO_COLOR_HUE_MAGENTA_TO_RED
+}                                   jo_color_hue_sector;
+
+void                                jo_color_hue_rgb(const int hue, unsigned char * const r, unsigned char * const g, unsigned char * const b)
+{
+    int                             wrapped;
+    int                             sector;
+    int                             up;
+    int                             down;
+
+    wrapped = hue % JO_COLOR_HUE_TURN;
+    if (wrapped < 0)
+        wrapped += JO_COLOR_HUE_TURN;
+    sector = wrapped / JO_COLOR_HUE_SECTOR;
+    up = wrapped % JO_COLOR_HUE_SECTOR;
+    down = JO_COLOR_HUE_FULL - up;
+    *r = (unsigned char)(sector == JO_COLOR_HUE_RED_TO_YELLOW || sector == JO_COLOR_HUE_MAGENTA_TO_RED ? JO_COLOR_HUE_FULL :
+                         sector == JO_COLOR_HUE_YELLOW_TO_GREEN ? down : sector == JO_COLOR_HUE_BLUE_TO_MAGENTA ? up : 0);
+    *g = (unsigned char)(sector == JO_COLOR_HUE_YELLOW_TO_GREEN || sector == JO_COLOR_HUE_GREEN_TO_CYAN ? JO_COLOR_HUE_FULL :
+                         sector == JO_COLOR_HUE_RED_TO_YELLOW ? up : sector == JO_COLOR_HUE_CYAN_TO_BLUE ? down : 0);
+    *b = (unsigned char)(sector == JO_COLOR_HUE_CYAN_TO_BLUE || sector == JO_COLOR_HUE_BLUE_TO_MAGENTA ? JO_COLOR_HUE_FULL :
+                         sector == JO_COLOR_HUE_GREEN_TO_CYAN ? up : sector == JO_COLOR_HUE_MAGENTA_TO_RED ? down : 0);
+}
+
+jo_color                            jo_color_hue(const int hue)
+{
+    unsigned char                   r;
+    unsigned char                   g;
+    unsigned char                   b;
+
+    jo_color_hue_rgb(hue, &r, &g, &b);
+    return (JO_COLOR_RGB(r, g, b));
+}
+
 void                                jo_color_gradient(const jo_color_stop * const stops, const int count, jo_color * const colors, const int length)
 {
     int                             stop;
@@ -2782,6 +2847,7 @@ void                                jo_set_background_line_colors(const jo_color
     JO_VDP2_SET(JO_VDP2_BKTAL, offset & JO_VDP2_TABLE_ADDRESS_LOW_16BITS_MASK);
 }
 
+JO_LOW_WORK_RAM_CODE
 void                            __jo_init_vdp2(const jo_color background_color)
 {
     jo_vdp2_malloc_init();
@@ -3306,6 +3372,7 @@ void                            jo_vdp2_disable_rbg0(void)
 */
 
 #ifdef JO_COMPILE_WITH_PRINTF_SUPPORT
+JO_LOW_WORK_RAM_CODE
 void                     jo_init_nbg0_printf(void)
 {
     jo_vdp2_init_printf_font();
@@ -5724,17 +5791,15 @@ void                                    jo_vdp2_set_sprite_fine_blend(const bool
 
 void                                    jo_vdp2_set_sprite_blend_ratio(const int index, const unsigned char ratio)
 {
-    volatile unsigned short             *reg;
-    unsigned short                      r;
+    const unsigned short                r = (unsigned short)JO_MIN(ratio, JO_VDP2_BLEND_RATIO_MAX);
 
     if (index < 0 || index >= JO_VDP2_SPRITE_FINE_RATIOS)
         return;
-    reg = &JO_VDP2_CCRSA + JO_DIV_BY_2(index);
-    r = (unsigned short)JO_MIN(ratio, JO_VDP2_BLEND_RATIO_MAX);
+    // (through the copy of the registers: a register written directly was written over by the copy at the VBLANK)
     if (index & 1)
-        *reg = (unsigned short)((*reg & 0x00FF) | (r << 8));
+        jo_vdp2_shadow_set_bits(JO_VDP2_REG_INDEX(JO_VDP2_CCRSA) + JO_DIV_BY_2(index), JO_VDP2_COLOR_RATE_HIGH_MASK, r << 8);
     else
-        *reg = (unsigned short)((*reg & 0xFF00) | r);
+        jo_vdp2_shadow_set_bits(JO_VDP2_REG_INDEX(JO_VDP2_CCRSA) + JO_DIV_BY_2(index), JO_VDP2_COLOR_RATE_LOW_MASK, r);
 }
 
 void                                    jo_vdp2_set_sprite_blend_ratios(const unsigned char r0, const unsigned char r1,

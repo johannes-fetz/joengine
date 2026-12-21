@@ -61,6 +61,7 @@
 #include "internal/list.h"
 #include "internal/vdp1_command_pipeline.h"
 #include "internal/profile.h"
+#include "internal/vdp2.h"
 
 /*
 ** DEFINITIONS
@@ -117,7 +118,6 @@ void                                        __jo_vdp2_vblank(void);
 void                                        __jo_vdp2_end_frame(void);
 void                                        __jo_time_vblank(void);
 void                                        __jo_vdp2_set_tv_display(const bool on);
-void                                        __jo_vdp2_set_priority(const jo_scroll_screen screen, const unsigned short priority);
 #ifdef JO_COMPILE_WITH_3D_SUPPORT
 void                                        __jo_3d_end_frame(void);
 void                                        __jo_3d_reset_matrix(void);
@@ -151,6 +151,9 @@ __jo_screen_mode                            __jo_screen =
     JO_TV_WIDTH > 352, JO_TV_HEIGHT > 256, JO_TV_WIDTH == 352 || JO_TV_WIDTH == 704, false
 };
 void                                        __jo_vdp1_set_screen_mode(void);
+/** @brief Empty both frame buffers of the VDP1 (transparent): after the Boot ROM they hold an old image that the screen
+ *  showed until the first frame of the game (a white rectangle in the black). The display on (2 VBLANK) */
+void                                        __jo_vdp1_clear_frame_buffers(void);
 void                                        __jo_vdp1_set_framerate_mode(void);
 void                                        __jo_vdp2_set_screen_mode(void);
 void                                        __jo_vdp2_update_tv_mode(void);
@@ -168,6 +171,11 @@ static jo_event_callback                   __jo_cd_tray_open_callback = JO_NULL;
 /** @brief The last log lines on the error screens (see jo/log.h): their first line of the screen, and on the screens that
  *  stop the program (a CPU exception, the watchdog) the number of lines under their text */
 # define JO_CORE_ERROR_LOG_Y                (2)
+/** @brief The version of the engine on the error screens: its column (under the name of the engine in their title) */
+# define JO_CORE_ERROR_VERSION_X            (7)
+/** @brief The mark of the version of the engine in the program (see JO_ENGINE_VERSION_MARK): read by
+ *  jo_core_get_engine_version() and by jo_core_init() (the linker drops what nothing reads) */
+const char                                  __jo_engine_version_mark[] __attribute__((used, externally_visible)) = JO_ENGINE_VERSION_MARK;
 /** @brief The message of an error: its first line, the characters of a line (a longer message goes on the next lines, cut
  *  at a space), its last line (the line of [START] is under it) */
 # define JO_CORE_ERROR_MESSAGE_Y            (23)
@@ -258,6 +266,7 @@ static void                                 jo_core_watchdog_screen(const void *
 #endif
 
 /** @brief Start the NULL pointer trap of the master CPU */
+JO_LOW_WORK_RAM_CODE
 static void                                 jo_core_init_null_trap(void)
 {
     __jo_core_set_interrupt_handler(JO_VECTOR_USER_BREAK, (jo_interrupt_handler)__jo_core_user_break_handler);
@@ -345,6 +354,7 @@ static void                 jo_add_free_high_work_ram_zone(unsigned int begin, c
         jo_add_memory_zone((unsigned char *)begin, end - begin);
 }
 
+JO_LOW_WORK_RAM_CODE
 static bool                 jo_init_memory_zones(void)
 {
     static unsigned char    global_memory[JO_GLOBAL_MEMORY_SIZE_FOR_MALLOC];
@@ -446,6 +456,18 @@ void                                        __jo_core_enable_scu_interrupts(cons
     __jo_core_restore_interrupts(sr);
 }
 
+void                                        __jo_core_disable_scu_interrupts(const unsigned int mask)
+{
+    unsigned int                            sr;
+    unsigned int                            ims;
+
+    sr = __jo_core_disable_interrupts();
+    ims = (JO_BIOS_SCU_IMS | mask) & JO_SCU_INT_ALL;
+    JO_BIOS_SCU_IMS = ims;
+    JO_SCU_IMS = ims;
+    __jo_core_restore_interrupts(sr);
+}
+
 void                                        __jo_core_restore_scu_mask(void)
 {
     JO_SCU_IMS = JO_BIOS_SCU_IMS;
@@ -518,8 +540,11 @@ static void __attribute__((interrupt_handler)) jo_core_vblank_out_handler(void)
 /** @brief Initialize the hardware (VDP1, VDP2, SMPC) and the interrupts
  *  @remarks The display stays off (see jo_core_tv_on())
  */
+JO_LOW_WORK_RAM_CODE
 static void                                 jo_core_init_system(void)
 {
+    // (the mark of the version of the engine stays in the program of every game)
+    __asm__ volatile ("" : : "r" (__jo_engine_version_mark));
     __jo_core_set_sr(JO_SH2_SR_INTERRUPT_MASK);
     JO_BIOS_SCU_IMS = JO_SCU_INT_ALL;
     JO_SCU_IMS = JO_SCU_INT_ALL;
@@ -631,6 +656,7 @@ void                                        jo_core_tv_on(void)
     __jo_vdp2_set_tv_display(true);
 }
 
+JO_LOW_WORK_RAM_CODE
 static void         jo_core_init_vdp(const jo_color back_color)
 {
     jo_core_init_system();
@@ -731,12 +757,14 @@ void                    __jo_core_set_screens_order(jo_scroll_screen screen1, ..
     va_end(va);
 }
 
+JO_LOW_WORK_RAM_CODE
 void			    jo_core_init(const jo_color back_color)
 {
 #ifdef JO_DEBUG
     bool            is_memory_ok;
 #endif
     jo_datetime     dt;
+    unsigned short  sprites[JO_VDP2_SPRITE_PRIORITY_REGISTERS];
 
 #ifdef JO_DEBUG
     JO_ZERO(__jo_last_error[0]);
@@ -775,7 +803,13 @@ void			    jo_core_init(const jo_color back_color)
 #ifdef JO_COMPILE_WITH_STORYBOARD_SUPPORT
     jo_init_storyboards();
 #endif
+    // (the sprites hidden while the frame buffers of the VDP1 are emptied: some emulators change them only while the
+    // display is on, the old image of the Boot ROM was shown)
+    __jo_vdp2_get_sprite_priorities(sprites);
+    __jo_vdp2_set_priority(JO_SPRITE_SCREEN, 0);
     jo_core_tv_on();
+    __jo_vdp1_clear_frame_buffers();
+    __jo_vdp2_set_sprite_priorities(sprites);
 #ifdef JO_DEBUG
     if (!is_memory_ok)
         jo_core_error("Please reduce JO_GLOBAL_MEMORY_SIZE_FOR_MALLOC");
@@ -1046,6 +1080,7 @@ void            __jo_core_error(char *message, const char *function)
     __jo_log_print_last_lines(JO_CORE_ERROR_LOG_Y, JO_LOG_LINES);
 #endif
     jo_printf(0, 13, "   >>> Jo Engine error handler <<<");
+    jo_printf(JO_CORE_ERROR_VERSION_X, 14, JO_ENGINE_VERSION_MARK);
     jo_core_error_show_usage(17);
     jo_printf_with_color(0, 21, JO_COLOR_INDEX_Red, "In %s():", function);
     jo_core_error_show_message(message);
@@ -1242,6 +1277,7 @@ void                                        __jo_core_slave_exception_10(void);
 #endif
 
 /** @brief The handlers of the CPU exceptions of the master CPU, in its vector table */
+JO_LOW_WORK_RAM_CODE
 static void                                 jo_core_init_exceptions(void)
 {
     __jo_core_set_interrupt_handler(JO_VECTOR_ILLEGAL_INSTRUCTION, __jo_core_master_exception_4);
@@ -1301,6 +1337,7 @@ void __attribute__((used, externally_visible, noreturn, noinline, cold))
     jo_clear_screen();
     jo_set_printf_color_index(JO_COLOR_INDEX_White);
     jo_printf(0, 1, "   >>> Jo Engine error handler <<<");
+    jo_printf(JO_CORE_ERROR_VERSION_X, 2, JO_ENGINE_VERSION_MARK);
     jo_printf_with_color(0, 3, JO_COLOR_INDEX_Red, "CPU exception of the %s CPU:",
                          (unsigned int)registers == JO_CACHE_THROUGH(&__jo_core_slave_exception) ? "slave" : "master");
     jo_printf_with_color(0, 4, JO_COLOR_INDEX_Red, "%s", registers->vector >= 4 && registers->vector <= 10 ?
@@ -1525,7 +1562,24 @@ static void                                 jo_core_watchdog_screen(const void *
 
 #endif
 
+int                                 jo_core_get_steps(const int most)
+{
+    static unsigned int             last;
+    unsigned int                    now;
+    int                             steps;
+
+    now = __jo_core_vblank_count;
+    steps = JO_MIN(JO_MAX((int)(now - last), 1), most);
+    last = now;
+    return (steps);
+}
+
 #ifdef JO_DEBUG
+const char      *jo_core_get_engine_version(void)
+{
+    return (__jo_engine_version_mark + sizeof(JO_ENGINE_VERSION_MARK) - sizeof(JO_ENGINE_VERSION_STRING));
+}
+
 void            jo_core_suspend(void)
 {
     int         wait_cursor;

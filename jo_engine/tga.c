@@ -447,6 +447,7 @@ t_tga_error_code		    __jo_tga_any_loader(jo_raw_img *img, const char * const su
     return (code);
 }
 
+JO_LOW_WORK_RAM_CODE
 t_tga_error_code		    jo_tga_8bits_loader(jo_img_8bits *img, const char * const sub_dir, const char * const filename, const int transparent_color_index_in_palette)
 {
     int                     bits;
@@ -454,6 +455,7 @@ t_tga_error_code		    jo_tga_8bits_loader(jo_img_8bits *img, const char * const 
     return (__jo_tga_any_loader((jo_raw_img *)img, sub_dir, filename, transparent_color_index_in_palette, &bits));
 }
 
+JO_LOW_WORK_RAM_CODE
 t_tga_error_code		    jo_tga_loader(jo_img *img, const char * const sub_dir, const char * const filename, const jo_color transparent_color)
 {
     int                     bits;
@@ -579,6 +581,7 @@ t_tga_error_code            jo_tga_8bits_tileset_loader(const char * const sub_d
     return (JO_TGA_OK);
 }
 
+JO_LOW_WORK_RAM_CODE
 int		                    jo_sprite_add_tga_tileset(const char * const sub_dir, const char * const filename, const jo_color transparent_color, const jo_tile * const tileset, const unsigned int tile_count)
 {
     char                    *stream;
@@ -699,6 +702,7 @@ int						jo_sprite_add_tga_from_stream(char *stream, const jo_color transparent_
 
 #ifdef JO_COMPILE_WITH_FS_SUPPORT
 
+JO_LOW_WORK_RAM_CODE
 int						jo_sprite_add_tga(const char * const sub_dir, const char * const filename, const jo_color transparent_color)
 {
     jo_raw_img          img;

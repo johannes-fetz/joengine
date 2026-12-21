@@ -26,6 +26,7 @@
 ** SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 */
 #include "jo/jo.h"
+#include "internal/core.h"
 #include "internal/vdp1_command_pipeline.h"
 #include "internal/vdp2.h"
 #include "internal/3d.h"
@@ -46,7 +47,7 @@
 /** @brief Depth of the polygon that clears the off screen part: behind everything (the far limit of its window) */
 # define CLEAR_DEPTH            (JO_3D_TRANSPARENCY_BACK_DEPTH + 1)
 
-/** @brief A transfer of an indirect table of the SCU DMA (a row of the off screen part) */
+/** @brief A transfer of the SCU DMA (a row of the off screen part): an entry of an indirect table, or a direct transfer */
 typedef struct
 {
     unsigned int                count;          // Bytes
@@ -314,6 +315,10 @@ void                            jo_3d_render_to_image_stop(void)
 ** buffers, the frame buffer read by the SCU is the one just drawn). The level 2 copies it into the bitmap during
 ** the display: row 0 first, faster than the beam (a row of the layer: 2 lines of the screen at the scale 1/2). A frame
 ** that did not use the layer: the level 2 copies a row of zeros (transparent) into each row of the bitmap, once.
+**
+** The level 2 copies one row at a time in direct mode, the next row started by the interrupt of its end: an indirect
+** table of the SCU DMA that writes to the B-bus (the VRAM of the VDP2) freezes the console, the reset button too
+** (the emulators don't show it). The level 1 writes to the work RAM: its indirect table is safe.
 */
 
 /** @brief SCU DMA level that writes the bitmap of the screen of the layer */
@@ -366,14 +371,17 @@ static int                      saved_window;
 static unsigned short           saved_sprite_clipping;
 /** @brief One block of high work RAM (the SCU DMA does not reach the low work RAM), allocated by
  *  jo_3d_transparency_init() for the size of the layer: the copy of the layer, a row of zeros (each row of the bitmap is
- *  emptied with a copy of it: a fill that reads the same word, read add 0, writes nothing in Mednafen), the indirect tables
- *  of the SCU DMA (aligned on their size rounded up to a power of 2) */
+ *  emptied with a copy of it: a fill that reads the same word, read add 0, writes nothing in Mednafen), the indirect table
+ *  of the level 1 of the SCU DMA (aligned on its size rounded up to a power of 2) and the rows copied by the level 2 */
 static unsigned char            *block = JO_NULL;
 static unsigned int             block_size = 0;
 static jo_color                 *layer_copy;
 static jo_color                 *zero_row;
 static dma_transfer             *read_table;
 static dma_transfer             *write_table;
+/** @brief The rows of the write table not copied yet: the next one, their count (started by write_end_handler()) */
+static const dma_transfer       *write_next;
+static volatile int             write_rows_left = 0;
 /** @brief The frames that use the layer: their numbers (+ 1, 0: none), by frame number modulo FRAME_SLOTS */
 static volatile unsigned int    frame_used[FRAME_SLOTS];
 /** @brief Number of the frame whose layer is cleared */
@@ -390,9 +398,56 @@ static jo_3d_polygon_data       mask_data;
 static int                      mask_lut_sprite = -1;
 static bool                     in_masks = false;
 
+/** @brief Start the level 2 in direct mode: a row of the write table into the bitmap */
+static void                     start_write_row(const dma_transfer * const row)
+{
+    JO_SCU_DMA_ENABLE(WRITE_LEVEL) = 0;
+    JO_SCU_DMA_READ(WRITE_LEVEL) = row->read;
+    JO_SCU_DMA_WRITE(WRITE_LEVEL) = row->write;
+    JO_SCU_DMA_COUNT(WRITE_LEVEL) = row->count;
+    JO_SCU_DMA_ADD(WRITE_LEVEL) = JO_SCU_DMA_ADD_READ4_WRITE2;
+    JO_SCU_DMA_MODE(WRITE_LEVEL) = JO_SCU_DMA_MODE_DIRECT;
+    JO_SCU_DMA_ENABLE(WRITE_LEVEL) = JO_SCU_DMA_ENABLE_START;
+}
+
+/** @brief End of the level 2: the next row */
+static void __attribute__((interrupt_handler)) write_end_handler(void)
+{
+    if (write_rows_left > 0)
+    {
+        --write_rows_left;
+        start_write_row(write_next++);
+    }
+    __jo_core_restore_scu_mask();
+}
+
+/** @brief Copy the write table into the bitmap (interrupts masked: the VBLANK)
+ *  @remarks A copy not finished (a frame shorter than the copy) is finished first, row by row
+ */
+static void                     start_write(void)
+{
+    while (write_rows_left > 0)
+    {
+        while (scu_dma_busy(WRITE_LEVEL))
+            ;
+        --write_rows_left;
+        start_write_row(write_next++);
+    }
+    while (scu_dma_busy(WRITE_LEVEL))
+        ;
+    write_next = &write_table[1];
+    write_rows_left = layer_height - 1;
+    start_write_row(write_table);
+}
+
 static void                     scu_dma_stop(void)
 {
+    unsigned int                sr;
+
     JO_SCU_DMA_ENABLE(READ_LEVEL) = 0;
+    sr = __jo_core_disable_interrupts();
+    write_rows_left = 0;
+    __jo_core_restore_interrupts(sr);
     while (scu_dma_busy(READ_LEVEL) || scu_dma_busy(WRITE_LEVEL))
         ;
     JO_SCU_DMA_ENABLE(WRITE_LEVEL) = 0;
@@ -411,7 +466,6 @@ static void                     set_write_source(const bool zeros)
 
     for (JO_ZERO(y); y < layer_height; ++y)
         write_table[y].read = JO_SCU_ADDRESS(zeros ? zero_row : &layer_copy[y * layer_width]);
-    write_table[layer_height - 1].read |= JO_SCU_DMA_INDIRECT_END;
     table_empties = zeros;
 }
 
@@ -432,14 +486,14 @@ static void                     jo_3d_transparency_vblank(void)
         *used = 0;
         if (table_empties)
             set_write_source(false);
-        scu_dma_start(WRITE_LEVEL, write_table, JO_SCU_DMA_ADD_READ4_WRITE2, JO_SCU_DMA_MODE_INDIRECT, JO_SCU_DMA_ENABLE_START);
+        start_write();
         bitmap_empty = false;
     }
     else if (!bitmap_empty)
     {
         // (the bitmap emptied once: the write table reads the row of zeros; the level 2 ended long ago)
         set_write_source(true);
-        scu_dma_start(WRITE_LEVEL, write_table, JO_SCU_DMA_ADD_READ4_WRITE2, JO_SCU_DMA_MODE_INDIRECT, JO_SCU_DMA_ENABLE_START);
+        start_write();
         bitmap_empty = true;
     }
     arm_read();
@@ -669,7 +723,11 @@ bool                            jo_3d_transparency_init(const int width, const j
     cleared_frame = NO_FRAME;
     bitmap_empty = true;
     if (vblank_event < 0)
+    {
         vblank_event = jo_core_add_vblank_callback(jo_3d_transparency_vblank);
+        __jo_core_set_interrupt_handler(JO_VECTOR_DMA2_END, write_end_handler);
+        __jo_core_enable_scu_interrupts(JO_SCU_INT_DMA2_END);
+    }
     arm_read();
     __jo_vdp2_set_sprite_followers(layer_screen);
     running = true;
@@ -682,6 +740,8 @@ void                            jo_3d_transparency_stop(void)
     {
         jo_core_remove_vblank_callback(vblank_event);
         vblank_event = -1;
+        scu_dma_stop();
+        __jo_core_disable_scu_interrupts(JO_SCU_INT_DMA2_END);
     }
     if (system_clip_widened)
     {

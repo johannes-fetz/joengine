@@ -175,7 +175,8 @@ void                                        jo_3d_trail_set_colors(jo_3d_trail *
                 }
                 base[k] = (unsigned char)((lo + hi + 1) >> 1);
             }
-            trail->mesh->data.attributes[polygon].color = JO_COLOR_SATURN_RGB(base[0], base[1], base[2]);
+            trail->colors[polygon] = JO_COLOR_SATURN_RGB(base[0], base[1], base[2]);
+            trail->mesh->data.attributes[polygon].color = trail->colors[polygon];
             for (JO_ZERO(j); j < JO_3D_QUAD_VERTEX_COUNT; ++j)
                 *table++ = JO_COLOR_SATURN_RGB(JO_3D_TRAIL_GOURAUD_NEUTRAL + v[j].c[0] - base[0],
                                                JO_3D_TRAIL_GOURAUD_NEUTRAL + v[j].c[1] - base[1],
@@ -197,6 +198,8 @@ void                                        jo_3d_free_trail(jo_3d_trail * const
         jo_free(trail->weights);
     if (trail->kept != JO_NULL)
         jo_free(trail->kept);
+    if (trail->colors != JO_NULL)
+        jo_free(trail->colors);
     if (trail->history != JO_NULL)
         jo_free(trail->history);
     if (trail->world != JO_NULL)
@@ -254,6 +257,7 @@ jo_3d_trail                                 *jo_3d_create_trail(const unsigned i
         (trail->world = (jo_pos3D_fixed *)jo_malloc(point_count * sizeof(*trail->world))) == JO_NULL ||
         (trail->weights = (jo_fixed (*)[JO_3D_TRAIL_CURVE_POINTS])jo_malloc(steps * sizeof(*trail->weights))) == JO_NULL ||
         (trail->kept = (unsigned short *)jo_malloc((length + 1) * sizeof(*trail->kept))) == JO_NULL ||
+        (trail->colors = (jo_color *)jo_malloc(polygons * sizeof(*trail->colors))) == JO_NULL ||
         (trail->mesh = jo_3d_create_indexed_mesh((length + 1) * rows, polygons)) == JO_NULL ||
         (trail->gouraud = jo_3d_add_gouraud_tables(JO_NULL, polygons)) == 0)
     {
@@ -273,7 +277,7 @@ jo_3d_trail                                 *jo_3d_create_trail(const unsigned i
             p->vertices[3] = (unsigned short)(along * rows + row + 1);
             jo_3d_set_mesh_polygon_color(trail->mesh, JO_COLOR_White, i);
             trail->mesh->data.attributes[i].plane = JO_3D_DUAL_PLANE;
-            trail->mesh->data.attributes[i].sort = (unsigned char)((trail->mesh->data.attributes[i].sort & ~JO_3D_SORT_MASK) | JO_3D_SORT_MIN);
+            jo_3d_set_attribute_sort(&trail->mesh->data.attributes[i], JO_3D_SORT_MIN);
             jo_3d_set_mesh_polygon_transparency(trail->mesh, true, i);
             jo_3d_set_mesh_polygon_gouraud(trail->mesh, (unsigned short)(trail->gouraud + i), i);
             ++i;
@@ -386,8 +390,10 @@ static  __jo_force_inline const jo_pos3D_fixed *jo_3d_trail_position(const jo_3d
     return (trail->seen ? &trail->world[i] : &trail->history[i]);
 }
 
-/** @brief The colors of the segments kept: the segment between 2 points kept takes the gouraud tables of the first segment it
- *  covers (its colors from the head to the tail)
+/** @brief The colors of the segments kept: the segment between 2 points kept takes the gouraud tables of the segment in the
+ *  middle of those it covers, the last one those of the last segment it covers (the ribbon fades as far as its tail: with
+ *  the tables of the first segment covered and the colors of the first polygons of the mesh, a trail seen small or in the
+ *  transparency layer, most of its points skipped, kept the colors of its head and stopped short)
  *  @param trail Trail
  *  @param kept Points kept along the ribbon
  */
@@ -396,11 +402,20 @@ static void                                 jo_3d_trail_keep_colors(jo_3d_trail 
     jo_3d_polygon_attribute                 *a;
     int                                     along;
     int                                     row;
+    int                                     segment;
 
     a = trail->mesh->data.attributes;
     for (JO_ZERO(along); along < kept - 1; ++along)
+    {
+        segment = trail->kept[along + 1] - 1;
+        if (along < kept - 2)
+            segment = JO_DIV_BY_2(trail->kept[along] + segment);
         for (JO_ZERO(row); row < trail->rows - 1; ++row, ++a)
-            a->gouraud_table = (unsigned short)(trail->gouraud + trail->kept[along] * (trail->rows - 1) + row);
+        {
+            a->gouraud_table = (unsigned short)(trail->gouraud + segment * (trail->rows - 1) + row);
+            a->color = trail->colors[segment * (trail->rows - 1) + row];
+        }
+    }
 }
 
 /** @brief The center line: the curve through the positions kept, until the first point near the camera; the depth of
@@ -528,7 +543,6 @@ static int                                  jo_3d_trail_build(jo_3d_trail * cons
         return (n);
     mid = trail->rows / 2;
     step = jo_fixed_div(trail->tail_half_width - trail->head_half_width, jo_int2fixed(jo_3d_trail_length(trail)));
-    half_width = trail->head_half_width;
     side.x = JO_FIXED_0;
     side.y = JO_FIXED_1;
     side.z = JO_FIXED_0;
@@ -553,6 +567,9 @@ static int                                  jo_3d_trail_build(jo_3d_trail * cons
     for (JO_ZERO(a); a < n; ++a)
     {
         p = &out[mid];
+        // (the width of the point kept from its place along the trail: the points skipped between 2 points kept narrow
+        // the ribbon too, it ends in a point whatever its size on the screen)
+        half_width = trail->head_half_width + step * trail->kept[a];
         seen = jo_fixed_mult(half_width, jo_fixed_mult(out[0].z, head_depth));
         before = (a + 1 < n ? p + trail->rows : p);
         after = (a > 0 ? p - trail->rows : p);
@@ -597,7 +614,6 @@ static int                                  jo_3d_trail_build(jo_3d_trail * cons
             out[3].z = p->z - inner.z;
         }
         out += trail->rows;
-        half_width += step;
     }
     return (n);
 }

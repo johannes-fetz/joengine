@@ -226,6 +226,7 @@ typedef struct
 struct                      s_jo_water
 {
     jo_water_config         config;
+    jo_fixed                fade_step;
     jo_water_level          level_sizes[JO_WATER_MAX_LEVELS];
     jo_water_wave           wave_list[JO_WATER_MAX_WAVES];
     int                     level_count;
@@ -1734,6 +1735,7 @@ jo_water                    *jo_water_create(const jo_water_config * const confi
     first_sprite = jo_sprite_count();
     current = w;
     w->config = *config;
+    w->fade_step = config->fade > 0 ? JO_FIXED_1 / config->fade : 0;
     w->level_count = JO_MAX(0, JO_MIN(config->level_count, JO_WATER_MAX_LEVELS));
     jo_memcpy(w->level_sizes, config->levels, (unsigned int)w->level_count * sizeof(jo_water_level));
     w->config.levels = w->level_sizes;
@@ -1895,7 +1897,10 @@ static void                 level_heights(const int k, const int first, const in
     level_data              *g;
     jo_fixed                rows[JO_WATER_MAX_LEVELS][JO_WATER_MAX_CELLS + 1];
     bool                    used[JO_WATER_MAX_LEVELS];
-    int                     phases[JO_WATER_MAX_WAVES];
+    unsigned int            phases[JO_WATER_MAX_WAVES];
+    unsigned int            increments[JO_WATER_MAX_WAVES];
+    unsigned char           active[JO_WATER_MAX_WAVES];
+    int                     count;
     int                     vertices;
     int                     i;
     int                     j;
@@ -1918,10 +1923,19 @@ static void                 level_heights(const int k, const int first, const in
     w = current;
     g = &w->levels[k];
     vertices = g->cells + 1;
+    // A wave's last level is fixed for all rows in this job.
+    JO_ZERO(count);
+    fade = w->config.fade;
+    fade_step = w->fade_step;
     for (JO_ZERO(i); i < w->wave_count; ++i)
     {
         d = &w->waves[i];
-        phases[i] = g->origin_x * d->kx + (g->origin_z + first * g->cell) * d->kz + w->frame * d->w;
+        if (d->last_level < k)
+            continue;
+        active[count] = (unsigned char)i;
+        increments[count] = (unsigned int)d->kz * g->cell;
+        phases[count++] = (unsigned int)g->origin_x * d->kx + (unsigned int)(g->origin_z + first * g->cell) * d->kz +
+                          (unsigned int)w->frame * d->w;
     }
     // The events (splashes, fronts): with the waves of their last level
     events = JO_MAX(w->live_splash_count > 0 ? w->splash_level : -1, w->live_front_count > 0 ? w->front_level : -1);
@@ -1943,22 +1957,25 @@ static void                 level_heights(const int k, const int first, const in
         lo = g->span_first[j];
         hi = g->span_end[j];
         // The waves, one row per group (the waves with the same last level: the same fade)
-        for (JO_ZERO(l); l < w->level_count; ++l)
-            used[l] = false;
-        for (JO_ZERO(i); i < w->wave_count; ++i)
+        if (lo >= hi)
         {
-            d = &w->waves[i];
-            if (d->last_level < k)
-                continue;
-            step = (unsigned int)(d->kx * g->cell);
-            wave_span(rows[d->last_level], !used[d->last_level], d->table, (unsigned int)phases[i], step, lo, JO_MIN(end, hi));
-            wave_span(rows[d->last_level], !used[d->last_level], d->table, (unsigned int)phases[i], step, JO_MAX(start, lo), hi);
-            used[d->last_level] = true;
-            phases[i] += d->kz * g->cell;
+            for (JO_ZERO(i); i < count; ++i)
+                phases[i] += increments[i];
+            continue;
         }
-        for (JO_ZERO(i); i < w->wave_count; ++i)
-            if (w->waves[i].last_level < k)
-                phases[i] += w->waves[i].kz * g->cell;
+        for (l = k; l < w->level_count; ++l)
+            used[l] = false;
+        for (JO_ZERO(i); i < count; ++i)
+        {
+            d = &w->waves[active[i]];
+            step = (unsigned int)d->kx * g->cell;
+            if (lo < end)
+                wave_span(rows[d->last_level], !used[d->last_level], d->table, phases[i], step, lo, JO_MIN(end, hi));
+            if (start < hi)
+                wave_span(rows[d->last_level], !used[d->last_level], d->table, phases[i], step, JO_MAX(start, lo), hi);
+            used[d->last_level] = true;
+            phases[i] += increments[i];
+        }
         if (events >= k)
         {
             if (!used[events])
@@ -1975,7 +1992,7 @@ static void                 level_heights(const int k, const int first, const in
         // The sum of the groups, each one faded toward the edge of its last level (not the last level: the skirt)
         for (i = lo; i < hi; ++i)
             JO_ZERO(row[i]);
-        for (JO_ZERO(l); l < w->level_count; ++l)
+        for (l = k; l < w->level_count; ++l)
         {
             if (!used[l])
                 continue;
@@ -1986,10 +2003,6 @@ static void                 level_heights(const int k, const int first, const in
                 continue;
             }
             edge_z = JO_MIN(z - w->bound_z[l], w->bound_z[l] + w->bound_side[l] - z);
-            // (the step of the fade divided once per row, not per vertex (a call of the library); inside, the wave as it
-            // is: the same as x 1, without a product)
-            fade = w->config.fade;
-            fade_step = fade > 0 ? JO_FIXED_1 / fade : 0;
             for (i = lo; i < hi; ++i)
             {
                 if (i == end)
@@ -2577,7 +2590,7 @@ static void                 level_tables(jo_water * const w, const int k)
             a->gouraud_table = (unsigned short)(g->gouraud[g->set] + q);
         }
         // The shallow water half transparent (see config.see_through): the VDP1 mixes it with the RGB pixels drawn behind
-        // it (the island under the water), not with the others (the frame buffer cleared, the palette pixels)
+        // it (the ground under the water), not with the others (the frame buffer cleared, the palette pixels)
         if (see_through > 0)
         {
             d = JO_MIN(JO_MIN(g->depth[v[0]], g->depth[v[1]]), JO_MIN(g->depth[v[2]], g->depth[v[3]]));

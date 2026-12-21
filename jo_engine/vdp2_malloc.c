@@ -103,6 +103,7 @@ static jo_vdp2_memory_segment   __jo_b0_segments[6];
 static unsigned char            *__jo_b1 = JO_VDP2_B1_START;
 static jo_vdp2_memory_segment   __jo_b1_segments[12];
 
+JO_LOW_WORK_RAM_CODE
 void                            jo_vdp2_malloc_init(void)
 {
     jo_memset(__jo_a0_segments, 0, sizeof(__jo_a0_segments));
@@ -502,7 +503,10 @@ void                            *__jo_vdp2_malloc_bank(const unsigned int n)
 {
     void                        *ptr;
 
-    // The banks A0 and A1 (the pool of the bitmaps), then B0 (the pool of the maps of NBG1 and RBG0); not B1 (the text)
+    // The banks A0 and A1 (the pool of the bitmaps), then B0 (the pool of the maps of NBG1 and RBG0); not B1 (the text).
+    // None with the rotation screen: it reads A0, A1 and B0 only (see RAMCTL in jo_vdp2_init())
+    if (__jo_vdp2_displayed_screens & JO_RBG0_SCREEN)
+        return (JO_NULL);
     if ((ptr = jo_vdp2_malloc_bank_in(__jo_a0_segments, A0_SEGMENT_COUNT, &__jo_a0, (unsigned char *)JO_VDP2_VRAM_B0, n)) != JO_NULL)
         return (ptr);
     return (jo_vdp2_malloc_bank_in(__jo_b0_segments, B0_SEGMENT_COUNT, &__jo_b0, (unsigned char *)JO_VDP2_VRAM_B1, n));

@@ -68,6 +68,11 @@ void                        __jo_vdp1_vblank_out(void);
  */
 unsigned int                __jo_vdp1_frame_tag(void);
 
+/** @brief Wait until the VDP1 has taken the preceding command table before reusing double-buffered data.
+ *  @param frame Number of the frame being built when the update was scheduled
+ */
+void                        __jo_vdp1_wait_previous_table(const unsigned int frame);
+
 /** @brief Called during the VBLANK, after __jo_vdp1_vblank() (internal usage, a VBLANK callback): the image of an other
  *  frame is displayed from this field
  *  @param tag Output: number of the frame displayed (see __jo_vdp1_frame_tag())

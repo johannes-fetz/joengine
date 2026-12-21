@@ -274,6 +274,9 @@ static  __jo_force_inline void	jo_sprite_disable_screen_doors_filter(void)
 */
 
 /** @brief Activate half transparency for every sprite displayed after this call
+ *  @remarks The VDP1 mixes RGB colors only: a palette pixel (a 16 colors table holding palette color codes, a palette
+ *  sprite) is mixed as a number with the pixel under it, a mess of colors. Its table in RGB colors for a half transparent
+ *  sprite
  */
 static  __jo_force_inline void	jo_sprite_enable_half_transparency(void)
 {
@@ -435,7 +438,8 @@ static  __jo_force_inline void	jo_sprite_disable_horizontal_flip(void)
  *  @remarks A sprite drawn smaller than it is (jo_sprite_change_sprite_scale_fixed(), jo_sprite_draw_anchored_scaled_fixed()):
  *  the VDP1 reads every other pixel of a line (the even ones) instead of all of them, the line takes about half the time
  *  on a console. No change for the sprites drawn at their size or bigger. The cost: a detail of one pixel (a thin line, a
- *  small text) can flicker or vanish when the sprite shrinks (see jo_3d_set_high_speed_shrink())
+ *  small text) can flicker or vanish when the sprite shrinks (see jo_3d_set_high_speed_shrink()). The standing sprites of
+ *  the 3D (jo_3d_draw_standing_sprite()) follow this setting too. Guide: \ref performance_guide
  *  @remarks Mednafen draws the picture of the high speed shrink but not its gain: measure on a console
  */
 static  __jo_force_inline void	jo_sprite_enable_high_speed_shrink(void)
@@ -1028,6 +1032,17 @@ static  __jo_force_inline void          jo_sprite_set_lut(const int sprite_id, c
 #endif
     __jo_sprite_lut[sprite_id] = (lut == (const jo_color *)0 ? 0 : (unsigned short)JO_DIV_BY_8((unsigned int)lut - JO_VDP1_VRAM));
 }
+
+/** @brief Write a color lookup table as other colors plus a light (a lamp that flickers, an alarm, a flash: all the polygons
+ *  drawn with the table change at once, whatever their number)
+ *  @param lut The table to write: 16 entries, in the VRAM (jo_sprite_get_lut()) or not
+ *  @param colors The 16 colors without the light (a copy of the table made before the first call)
+ *  @param r Red added to each color (color levels, 0 to 31; negative: darker)
+ *  @param g Green added
+ *  @param b Blue added
+ *  @remarks Its first entry (the see-through pixels) and its last one are not written; a channel stays between 0 and 31
+ */
+void                                    jo_lut_add_light(jo_color * const lut, const jo_color * const colors, const int r, const int g, const int b);
 
 /*
 ███████╗████████╗ █████╗ ████████╗██╗███████╗████████╗██╗ ██████╗███████╗

@@ -426,6 +426,15 @@ bool                                jo_cells_is_line_clear(const jo_pos3D_fixed 
  */
 int                                 jo_cells_add_point_light_meshes(const bool shadows);
 
+/** @brief The light in detail on the models of the cells (see jo_3d_point_lights_set_mesh_detail(), on by default)
+ *  @param detail false: the light at the corners of their polygons only. For rooms built as a grid of small quads (1 to 2
+ *  m, a cell of the texture on each quad): the same light, less CPU time, and no polygon is cut in parts for its light
+ *  (the texture of a polygon cut in parts is up to half a texel away from where it is on the whole polygon: it moves
+ *  when a lamp comes on it)
+ *  @remarks After jo_cells_add_point_light_meshes() and before the lights are added (the lights are computed again)
+ */
+void                                jo_cells_set_point_light_detail(const bool detail);
+
 #endif /* !JO_COMPILE_WITH_FS_SUPPORT && JO_COMPILE_WITH_3D_SUPPORT */
 
 #ifdef __cplusplus

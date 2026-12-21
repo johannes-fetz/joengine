@@ -2329,6 +2329,44 @@ static __jo_force_inline jo_fixed           jo_lerp(const jo_fixed v0, const jo_
     return (v0 + jo_fixed_mult(t, v1 - v0));
 }
 
+/** @brief Linear interpolation of two vectors (see jo_lerp())
+ *  @param a Vector at t = 0
+ *  @param b Vector at t = 1
+ *  @param t Position between them (0 to JO_FIXED_1)
+ *  @param result The vector (can be a or b)
+ */
+static __jo_force_inline void               jo_vector_fixed_lerp(const jo_vector_fixed * const a, const jo_vector_fixed * const b,
+                                                                 const jo_fixed t, jo_vector_fixed * const result)
+{
+    result->x = jo_lerp(a->x, b->x, t);
+    result->y = jo_lerp(a->y, b->y, t);
+    result->z = jo_lerp(a->z, b->z, t);
+}
+
+/** @brief Turn 2 axes of a frame by an angle in their plane (a heading on a track: its forward and its right turned by the
+ *  heading): a' = a cos + b sin, b' = b cos - a sin
+ *  @param a First axis (the forward)
+ *  @param b Second axis (the right)
+ *  @param angle Angle (from a toward b)
+ *  @param out_a The first axis turned (not a or b)
+ *  @param out_b The second axis turned (not a or b)
+ */
+static __jo_force_inline void               jo_vector_fixed_turn_axes(const jo_vector_fixed * const a, const jo_vector_fixed * const b,
+                                                                      const jo_angle angle, jo_vector_fixed * const out_a,
+                                                                      jo_vector_fixed * const out_b)
+{
+    jo_fixed                                sn;
+    jo_fixed                                cs;
+
+    jo_sincos_angle(angle, &sn, &cs);
+    out_a->x = jo_fixed_mult(a->x, cs) + jo_fixed_mult(b->x, sn);
+    out_a->y = jo_fixed_mult(a->y, cs) + jo_fixed_mult(b->y, sn);
+    out_a->z = jo_fixed_mult(a->z, cs) + jo_fixed_mult(b->z, sn);
+    out_b->x = jo_fixed_mult(b->x, cs) - jo_fixed_mult(a->x, sn);
+    out_b->y = jo_fixed_mult(b->y, cs) - jo_fixed_mult(a->y, sn);
+    out_b->z = jo_fixed_mult(b->z, cs) - jo_fixed_mult(a->z, sn);
+}
+
 /** @brief Check if float almost equals 0
  *  @param f floating point number
  *  @return true if the float almost equals 0 otherwise false

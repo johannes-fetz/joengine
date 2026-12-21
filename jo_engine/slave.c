@@ -180,6 +180,7 @@ __asm__(
 extern void                         __jo_slave_wake_up_handler(void);
 
 /** @brief Slave CPU: its vectors, the wake-up interrupt (called once by jo_slave_main()) */
+JO_LOW_WORK_RAM_CODE
 static void                         jo_slave_sleep_init(void)
 {
     const unsigned int              *bios;
@@ -354,6 +355,7 @@ static void                         jo_slave_main(void)
     }
 }
 
+JO_LOW_WORK_RAM_CODE
 void                                jo_core_slave_init(void)
 {
     register unsigned int           timeout;
@@ -488,6 +490,31 @@ int                                jo_core_slave_idle_time(void)
 int                                jo_core_master_wait_time(void)
 {
     return (__jo_slave_master_wait_time);
+}
+
+/** @brief jo_core_balance_share(): the share moves when the master CPU waited for the slave CPU more than JO_CORE_BALANCE_WAIT
+ *  microseconds or when the slave CPU waited for its work more than JO_CORE_BALANCE_IDLE microseconds, then stays for
+ *  JO_CORE_BALANCE_FRAMES frames */
+#define JO_CORE_BALANCE_WAIT            (3000)
+#define JO_CORE_BALANCE_IDLE            (9000)
+#define JO_CORE_BALANCE_FRAMES          (4)
+
+int                                jo_core_balance_share(jo_core_balance * const balance, const int max)
+{
+    balance->share = JO_MIN(JO_MAX(balance->share, 0), max);
+    if (++balance->calm < JO_CORE_BALANCE_FRAMES)
+        return (balance->share);
+    if (__jo_slave_master_wait_time > JO_CORE_BALANCE_WAIT && balance->share > 0)
+    {
+        --balance->share;
+        balance->calm = 0;
+    }
+    else if (__jo_slave_idle_time > JO_CORE_BALANCE_IDLE && balance->share < max)
+    {
+        ++balance->share;
+        balance->calm = 0;
+    }
+    return (balance->share);
 }
 
 /** @brief The rows of the slave CPU (jo_core_split_rows())

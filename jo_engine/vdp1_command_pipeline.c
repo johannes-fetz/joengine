@@ -122,7 +122,7 @@ typedef unsigned int                        __attribute__((may_alias)) jo_vdp1_w
  *  a frame) is taken at the first VBLANK after (one image of 3 fields), and the images go on from there, jo_core_get_framerate()
  *  fields apart. Before: the next table, ready at the VBLANK that starts its frame with the VDP1 done in a field, was
  *  taken at that VBLANK (one image of 1 field): with the CPUs near 33 ms and the VDP1 near 16.7 ms the images went 3, 1,
- *  3, 1 fields (a judder: 92 images of 1 field in 10 s of the ocean demo, 0 after) */
+ *  3, 1 fields (a judder: 92 images of 1 field in 10 s of a 3D scene, 0 after) */
 # define JO_VDP1_PACED                      (1)
 #endif
 /** @brief PMOD of the clear polygon: replace, no end code and no transparent pixel check, no pre-clipping (it is the
@@ -341,7 +341,9 @@ static jo_vdp1_command                  __jo_vdp1_dma_commands[JO_VDP1_DMA_END_C
 /** @brief Alignment of the indirect table (bigger command tables: a bigger alignment, the SCU DMA reads wrong entries else) */
 # define JO_VDP1_DMA_TABLE_ALIGNMENT        (JO_VDP1_DMA_TABLE_SIZE <= 8192 ? 8192 : (JO_VDP1_DMA_TABLE_SIZE <= 16384 ? 16384 : 32768))
 _Static_assert(JO_VDP1_DMA_TABLE_SIZE <= 32768, "Indirect table of the SCU DMA too big");
-static unsigned int                     __jo_vdp1_dma_table[JO_VDP1_DMA_ENTRIES * 3] __attribute__((aligned(JO_VDP1_DMA_TABLE_ALIGNMENT))) JO_WORK_RAM_ENGINE_WORK_ALIGNED_SECTION;
+/** @brief The indirect table, in the memory of jo_malloc() (see __jo_vdp1_init()): in the program, its alignment moved the
+ *  end of the engine work area by up to 16 KB at once (a program a few bytes bigger did not fit any more) */
+static unsigned int                     *__jo_vdp1_dma_table = JO_NULL;
 /* Radix sort counters (not on the stack: the stack of the slave CPU is small) */
 /* (16 bits: after the prefix sum a counter holds a byte offset, up to JO_VDP1_MAX_COMMANDS x 2, read by mov.w with its
    sign: under 32768) */
@@ -530,6 +532,31 @@ static void                             jo_vdp1_measure_vblank_erase(void)
 #endif
 }
 
+JO_LOW_WORK_RAM_CODE
+/** @brief Bytes of a frame buffer of the VDP1 (512 x 256 x 16 bits, 1024 x 256 x 8 bits) */
+# define JO_VDP1_FRAME_BUFFER_SIZE          (0x40000)
+/** @brief The 2 frame buffers of the VDP1 */
+# define JO_VDP1_HARDWARE_FRAME_BUFFERS     (2)
+
+void                                    __jo_vdp1_clear_frame_buffers(void)
+{
+    volatile unsigned int               *p;
+    unsigned int                        n;
+    unsigned int                        vblanks;
+    int                                 k;
+
+    for (JO_ZERO(k); k < JO_VDP1_HARDWARE_FRAME_BUFFERS; ++k)
+    {
+        for (p = (volatile unsigned int *)JO_VDP1_FB, n = JO_VDP1_FRAME_BUFFER_SIZE / sizeof(*p); n > 0; --n)
+            *p++ = 0;
+        JO_VDP1_FBCR = JO_VDP1_FBCR_MANUAL_CHANGE;
+        vblanks = jo_core_get_vblank_count();
+        while (jo_core_get_vblank_count() == vblanks)
+            ;
+    }
+    JO_VDP1_FBCR = JO_VDP1_INTERLACE ? JO_VDP1_FBCR_DOUBLE_INTERLACE : (JO_VDP1_MANUAL_CHANGE ? JO_VDP1_FBCR_MANUAL : 0);
+}
+
 void                                    __jo_vdp1_init(void)
 {
     jo_vdp1_command                     *header;
@@ -547,6 +574,13 @@ void                                    __jo_vdp1_init(void)
         table[2] = g;
         table[3] = g;
     }
+    // (the high work RAM: the SCU DMA can't read the low work RAM; the bytes skipped for the alignment stay free)
+    if (__jo_vdp1_dma_table == JO_NULL)
+        __jo_vdp1_dma_table = (unsigned int *)jo_malloc_aligned(JO_VDP1_DMA_TABLE_SIZE, JO_VDP1_DMA_TABLE_ALIGNMENT);
+#ifdef JO_DEBUG
+    if (__jo_vdp1_dma_table == JO_NULL || !JO_IS_PTR_IN_HIGH_WORK_RAM(__jo_vdp1_dma_table))
+        jo_core_error("No high work RAM for the DMA table of the VDP1");
+#endif
     // Empty tables
     jo_vdp1_write_end(JO_VDP1_TABLE_A_OFFSET);
     jo_vdp1_write_end(JO_VDP1_TABLE_B_OFFSET);
@@ -1899,12 +1933,29 @@ void                                    __jo_vdp1_vblank(void)
         JO_SHARED(__jo_vdp1_next_shown_tag) = JO_SHARED(__jo_vdp1_pending_tag);
         JO_SHARED(__jo_vdp1_next_shown_field) = JO_SHARED(__jo_vdp1_vblank_fields) + 1;
     }
+    // Publish the field first: the slave checking the new tag must see its field too.
+    JO_SHARED(__jo_vdp1_flip_field) = JO_SHARED(__jo_vdp1_vblank_fields);
     JO_SHARED(__jo_vdp1_taken_tag) = JO_SHARED(__jo_vdp1_pending_tag);
 #ifdef JO_COMPILE_WITH_PROFILER_SUPPORT
     __jo_profile_vdp1_start();
 #endif
-    JO_SHARED(__jo_vdp1_flip_field) = JO_SHARED(__jo_vdp1_vblank_fields);
     JO_SHARED(__jo_vdp1_pending_table) = 0;
+}
+
+void                                    __jo_vdp1_wait_previous_table(const unsigned int frame)
+{
+    // A late frame can still be queued while the VDP1 reads the tables of frame - 2.
+    // Use the submission number captured by the master, even when this runs on the slave.
+    while ((int)(frame - 1u - JO_SHARED(__jo_vdp1_taken_tag)) > 0)
+    {
+        // In manual mode the VDP1 draws once per change. The colors can be reused
+        // as soon as that draw ends, even if pacing delays the next change.
+        // During the change VBLANK the end bit can still belong to the older draw.
+        if (JO_VDP1_MANUAL_CHANGE && JO_SHARED(__jo_vdp1_taken_tag) == frame - 2u &&
+            JO_SHARED(__jo_vdp1_vblank_fields) != JO_SHARED(__jo_vdp1_flip_field) &&
+            (JO_VDP1_EDSR & JO_VDP1_EDSR_CURRENT_END) != 0)
+            return;
+    }
 }
 
 unsigned int                            __jo_vdp1_frame_tag(void)
