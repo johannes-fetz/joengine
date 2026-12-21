@@ -47,6 +47,10 @@ the model is loaded). Nothing is set per polygon, and nothing in a JOL level: a 
   polygons near the camera are cut. Measured on a city of facades of 8 m (66 views):
   the same time for the scene with the facades cut for the perspective and without (18.0 ms on the master CPU both ways,
   1 command more per frame on average). The parts are not what makes a frame slow.
+- **The commands of the frame**: over 3/5 of `JO_VDP1_MAX_COMMANDS`, the polygons are not cut any more. The ones that stay
+  cut are the nearest ones: a depth adjusted at each frame (smaller after a frame that hit that limit, bigger again after
+  30 frames without), the same polygons from a frame to the next. A game that hits the limit at each frame loses the
+  correction farther away first; with more polygons than that, raise `JO_VDP1_MAX_COMMANDS` in its makefile.
 - **VDP1**: the parts cover the same pixels as the quad. No more fill time.
 - **VRAM**: the tiles kept (`jo_subdivision 1`) take about twice their texture. 16 colors textures (`jo_lut 1`) take a
   quarter of the room of the RGB ones: their tiles too.

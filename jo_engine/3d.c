@@ -367,6 +367,14 @@ typedef struct
  *  budget was spent, the ground next to the camera had its texture squeezed by up to half of it (streaks, a road
  *  marking in diagonals), in a racing game with 900 commands per frame */
 # define JO_3D_NEAR_SUBDIVISION_BUDGET      (jo_vdp1_command_max() - 64)
+/** @brief The polygons cut for the perspective: the ones nearer than a depth (see __jo_3d_subdivision_near), in 1/16 of the
+ *  projection distance, and its most. Within JO_3D_SUBDIVISION_BUDGET only, the polygons cut were the first ones to come: the
+ *  ground next to the camera was cut at a frame and not at the next one (the 2 CPUs draw at once, their share changes at
+ *  each frame), its texture trembled. The depth is smaller after a frame whose budget was spent, bigger after
+ *  JO_3D_SUBDIVISION_NEAR_CALM frames without, by 1/8: the polygons cut are the nearest ones, the same from a frame to the
+ *  next */
+# define JO_3D_SUBDIVISION_NEAR_MOST        (16 * 64)
+# define JO_3D_SUBDIVISION_NEAR_CALM        (30)
 /** @brief Size on the screen under which a texture copy of a size is used: 11/16 of the next bigger copy (see jo_3d_mipmap()) */
 # define JO_3D_MIPMAP_LIMIT(SIZE)           (JO_MULT_BY_2(SIZE) - JO_DIV_BY_2(SIZE) - JO_DIV_BY_8(SIZE))
 
@@ -484,6 +492,13 @@ static unsigned char                        __jo_3d_tile_wanted[JO_MAX_SPRITE];
 static volatile bool                        __jo_3d_tile_any_wanted = false;
 /** @brief The frames made (the stamps of use of the tiles of the cache) */
 static unsigned char                        __jo_3d_tile_frame = 0;
+/** @brief The depth beyond which the polygons are not cut for the perspective (see JO_3D_SUBDIVISION_NEAR_MOST): in 1/16 of
+ *  the projection distance, set by the master CPU at the end of each frame (read by both CPUs without the cache) */
+static int                                  __jo_3d_subdivision_near = JO_3D_SUBDIVISION_NEAR_MOST;
+/** @brief A polygon of the frame was not cut for the perspective because of JO_3D_SUBDIVISION_BUDGET (written by both CPUs
+ *  without the cache), and the frames in a row without that */
+static volatile bool                        __jo_3d_subdivision_refused = false;
+static int                                  __jo_3d_subdivision_calm = 0;
 
 /*
 ** Cells (see jo_3d_emit_cells()): a part of a subdivided polygon that crosses the near plane or goes far outside of the
@@ -1899,10 +1914,33 @@ static jo_3d_cpu_context                    __jo_3d_master = {__jo_3d_vertices, 
                                                               0, 0, JO_NULL, 0, JO_NULL, JO_NULL, false, false
                                                              };
 
+/** @brief The depth of __jo_3d_subdivision_near for the next frame: smaller when the budget of this frame was spent, bigger
+ *  after JO_3D_SUBDIVISION_NEAR_CALM frames without, by 1/8 */
+static void                                 jo_3d_subdivision_near_update(void)
+{
+    int                                     near;
+
+    near = *(volatile int *)JO_CACHE_THROUGH(&__jo_3d_subdivision_near);
+    if (*(volatile bool *)JO_CACHE_THROUGH(&__jo_3d_subdivision_refused))
+    {
+        near -= JO_MAX(1, JO_DIV_BY_8(near));
+        near = JO_MAX(0, near);
+        JO_ZERO(__jo_3d_subdivision_calm);
+    }
+    else if (++__jo_3d_subdivision_calm >= JO_3D_SUBDIVISION_NEAR_CALM)
+    {
+        near = JO_MIN(JO_3D_SUBDIVISION_NEAR_MOST, near + JO_MAX(1, JO_DIV_BY_8(near)));
+        JO_ZERO(__jo_3d_subdivision_calm);
+    }
+    *(volatile bool *)JO_CACHE_THROUGH(&__jo_3d_subdivision_refused) = false;
+    *(volatile int *)JO_CACHE_THROUGH(&__jo_3d_subdivision_near) = near;
+}
+
 /** @brief Reset the statistics of the frame (Internal usage) */
 void                                        __jo_3d_end_frame(void)
 {
     jo_3d_tile_cache_update();
+    jo_3d_subdivision_near_update();
     __jo_3d_tint_new_frame();
     __jo_3d_last_frame_polygon_count = __jo_3d_polygon_count;
     JO_ZERO(__jo_3d_polygon_count);
@@ -5292,6 +5330,27 @@ static  __jo_force_inline int               jo_3d_frame_command_total(const jo_3
             (ctx->slave ? 0 : (int)*(volatile unsigned int *)JO_CACHE_THROUGH(&__jo_3d_slave_command_count)));
 }
 
+/** @brief Check if a polygon is not cut for the perspective: beyond the depth of __jo_3d_subdivision_near, or the commands of
+ *  the frame over JO_3D_SUBDIVISION_BUDGET (the depth is smaller at the next frame)
+ *  @param ctx The CPU that draws
+ *  @param used Its commands so far
+ *  @param v The 4 corners projected
+ */
+static  __jo_force_inline bool              jo_3d_subdivision_spent(const jo_3d_cpu_context * const ctx, const unsigned int used,
+                                                                    jo_3d_vertex * const v[4])
+{
+    jo_fixed                                zmin;
+
+    zmin = JO_MIN(JO_MIN(JO_3D_VERTEX_Z(v[0]), JO_3D_VERTEX_Z(v[1])), JO_MIN(JO_3D_VERTEX_Z(v[2]), JO_3D_VERTEX_Z(v[3])));
+    if ((unsigned int)zmin > JO_DIV_BY_16((unsigned int)*ctx->projection_distance *
+                                          (unsigned int)*(volatile int *)JO_CACHE_THROUGH(&__jo_3d_subdivision_near)))
+        return (true);
+    if (jo_3d_frame_command_total(ctx, used) <= JO_3D_SUBDIVISION_BUDGET)
+        return (false);
+    *(volatile bool *)JO_CACHE_THROUGH(&__jo_3d_subdivision_refused) = true;
+    return (true);
+}
+
 #ifdef JO_TEST_PATH_COUNTS
 volatile unsigned int                       __jo_3d_sub_reason = 0;
 # define JO_SUB_REASON(R)                   (__jo_3d_sub_reason = (R))
@@ -5632,7 +5691,7 @@ static  __jo_force_inline int               jo_3d_subdivision_level(const jo_3d_
         if (!(tiles->levels & JO_3D_TILES_NO_CACHE) && jo_3d_tiles_wanted(v, any, tiles))
             jo_3d_want_tiles(a->texture_id, JO_3D_TILE_WANTED);
         level = jo_3d_band_count(v, any, a, tiles);
-        return (level != 0 && jo_3d_frame_command_total(ctx, used) > JO_3D_SUBDIVISION_BUDGET ? 0 : -level);
+        return (level != 0 && jo_3d_subdivision_spent(ctx, used, v) ? 0 : -level);
     }
     if (tiles->levels & JO_3D_TILES_CACHED)
     {
@@ -5646,7 +5705,7 @@ static  __jo_force_inline int               jo_3d_subdivision_level(const jo_3d_
     if (any & (JO_3D_CODE_NEAR | JO_3D_CODE_VIEW))
         return (JO_3D_TILE_LEVEL_COUNT(tiles) >= 2 && jo_3d_frame_command_total(ctx, used) <= JO_3D_NEAR_SUBDIVISION_BUDGET ? 4 : 2);
     level = jo_3d_subdivision_level_unbudgeted(v, any, a, tiles);
-    return (level != 0 && jo_3d_frame_command_total(ctx, used) > JO_3D_SUBDIVISION_BUDGET ? 0 : level);
+    return (level != 0 && jo_3d_subdivision_spent(ctx, used, v) ? 0 : level);
 }
 
 /** @brief Common data of the parts of a subdivided polygon (see jo_3d_emit_subdivided_polygon()) */
@@ -7248,7 +7307,7 @@ static int                                  jo_3d_fine_part(const jo_3d_subdivis
     // (the distortion along its edges, half of it (in the middle of the part, see jo_3d_slide_error()): a wide part far away
     // on the edge of a polygon whose points follow the polygon next to it (see jo_3d_edge_params()) has none across)
     if (size >= JO_MULT_BY_4(limit) && jo_3d_quad_level(corners, JO_MULT_BY_2(limit), 2) != 0 &&
-        jo_3d_frame_command_total(s->ctx, *s->used) <= JO_3D_SUBDIVISION_BUDGET)
+        !jo_3d_subdivision_spent(s->ctx, *s->used, corners))
         return (JO_3D_PART_SLIDES);
     return (pulled && jo_3d_frame_command_total(s->ctx, *s->used) <= JO_3D_NEAR_SUBDIVISION_BUDGET ? JO_3D_PART_PULLED : JO_3D_PART_WHOLE);
 }
@@ -10338,7 +10397,7 @@ static int                                  jo_3d_light_detail_level(jo_3d_cpu_c
     if (parts > JO_DIV_BY_2(JO_3D_LIGHT_DETAIL))
         parts = JO_MIN(parts, (int)ctx->light_detail[JO_3D_LIGHT_DETAIL_PARTS]);
     // (the frame nearly full: not cut more, the light of the grid where it is cut)
-    if (jo_3d_frame_command_total(ctx, used) > JO_3D_SUBDIVISION_BUDGET)
+    if (jo_3d_subdivision_spent(ctx, used, v))
         return (level);
     tiles = __jo_3d_tiles[a->texture_id];
     // (a texture that repeats: its grid takes the light of the grid, see jo_3d_emit_grid())
@@ -12643,8 +12702,8 @@ static bool                                 jo_3d_draw_polygons(jo_3d_cpu_contex
     near_z = *ctx->near_z;
     zlimit = w->zlimit;
     // (a clipped window of windows apart is a screen of its own: its rectangle, see jo_3d_window_clip())
-    right = w->screen ? w->right - w->left : __jo_vdp1_system_clip_right;
-    bottom = w->screen ? w->bottom - w->top : __jo_vdp1_system_clip_bottom;
+    right = w->screen ? w->right - w->left : __jo_vdp1_window_area_right(window);
+    bottom = w->screen ? w->bottom - w->top : __jo_vdp1_window_area_bottom(window);
     if (ranges == JO_NULL)
     {
         all_polygons.first = 0;
@@ -12819,11 +12878,12 @@ static bool                                 jo_3d_draw_polygons(jo_3d_cpu_contex
     if (ctx->gouraud_offset == 0 && __jo_3d_gouraud_frame_offset != JO_NULL)
         ctx->gouraud_offset = __jo_3d_gouraud_frame_offset(pdata);
     loop.gouraud_offset = ctx->gouraud_offset;
-    // (the budget of the subdivisions spent (a room with many polygons near the camera, characters): the polygons that may
-    // need parts for the perspective stay in the assembly loop, drawn as one (the C code of the slow path found that for
-    // each one of them, see jo_3d_subdivision_level()))
+    // (the frame nearly full (a room with many polygons near the camera, characters): the polygons that may need parts for
+    // the perspective stay in the assembly loop, drawn as one (the C code of the slow path found that for each one of them,
+    // see jo_3d_subdivision_level()). Over JO_3D_SUBDIVISION_BUDGET before that, the C code chooses by their depth: see
+    // jo_3d_subdivision_spent())
     loop.no_subdivision = *(volatile bool *)JO_CACHE_THROUGH(&__jo_3d_whole_polygons) ||
-                          jo_3d_frame_command_total(ctx, *used) > JO_3D_SUBDIVISION_BUDGET ? 1 : 0;
+                          jo_3d_frame_command_total(ctx, *used) > JO_3D_NEAR_SUBDIVISION_BUDGET ? 1 : 0;
     // (a clipped window (a room seen through a door): the assembly loop drops the polygons out of its rectangle itself.
     // All the polygons of such a window whose depths are spread went through the slow path, drawn as one polygon by the
     // C code: 24 per frame from the walkway over a big room, 33 in a laboratory seen through its door; the master CPU
@@ -16381,8 +16441,8 @@ static bool                                 jo_3d_is_bounding_sphere_seen_in(con
         return (false);
     // The sides: the screen of the window around the center of its projection, as jo_3d_draw_polygons() (the rectangle of a
     // clipped window is in it: a sphere out of it is drawn, its polygons are dropped)
-    right = w->screen ? w->right - w->left : __jo_vdp1_system_clip_right;
-    bottom = w->screen ? w->bottom - w->top : __jo_vdp1_system_clip_bottom;
+    right = w->screen ? w->right - w->left : __jo_vdp1_window_area_right(window);
+    bottom = w->screen ? w->bottom - w->top : __jo_vdp1_window_area_bottom(window);
     cx = JO_3D_WINDOW_CX(w);
     cy = JO_3D_WINDOW_CY(w);
     half_x = JO_MAX(cx, right - cx);
@@ -16526,8 +16586,8 @@ static bool                                 jo_3d_is_bounding_box_seen_in(const 
     w = &__jo_vdp1_windows[window];
     if ((long long)v.z + ez < *ctx->near_z || (long long)v.z - ez > w->zlimit)
         return (false);
-    right = w->screen ? w->right - w->left : __jo_vdp1_system_clip_right;
-    bottom = w->screen ? w->bottom - w->top : __jo_vdp1_system_clip_bottom;
+    right = w->screen ? w->right - w->left : __jo_vdp1_window_area_right(window);
+    bottom = w->screen ? w->bottom - w->top : __jo_vdp1_window_area_bottom(window);
     cx = JO_3D_WINDOW_CX(w);
     cy = JO_3D_WINDOW_CY(w);
     spread = 0;
