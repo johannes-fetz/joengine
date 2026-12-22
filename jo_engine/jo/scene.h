@@ -126,6 +126,13 @@ bool                                jo_3d_scene_push_out(jo_pos3D_fixed * const 
  *  @param enabled true: in detail
  */
 void                                jo_3d_scene_set_light_detail(const bool enabled);
+
+/** @brief The shadows of the lamps that move (LGHT.moving), off by default: the boxes with MBOX.occluder stop their light (see
+ *  jo_3d_point_light_set_dynamic_shadows())
+ *  @param enabled true: with shadows
+ */
+void                                jo_3d_scene_set_moving_shadows(const bool enabled);
+
 /** @brief The mesh of an instance of the scene (to change it: its textures, its screen doors...)
  *  @param instance Index of the instance (INST)
  *  @return Mesh, JO_NULL: no such instance

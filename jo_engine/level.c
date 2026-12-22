@@ -890,13 +890,6 @@ typedef struct
     unsigned char                   fade;           // The fade level of its mesh (jo_3d_scene_set_fade())
 }                                   jo_scene_item;
 
-/** @brief A box that stops the light of the lamps (world, Q16.16) */
-typedef struct
-{
-    jo_pos3D_fixed                  center;
-    jo_pos3D_fixed                  half_size;
-}                                   jo_scene_occluder;
-
 typedef struct
 {
     jo_level                        *level;
@@ -910,7 +903,7 @@ typedef struct
     int                             plain_count;
     int                             draw_count;
     int                             slave_count;    // The first draws: the slave CPU, in this frame
-    jo_scene_occluder               *occluders;
+    jo_3d_light_box                 *occluders;
     int                             occluder_count;
 #ifdef JO_COMPILE_WITH_DUAL_CPU_SUPPORT
     jo_core_balance                 balance;
@@ -1001,7 +994,7 @@ static void                         jo_scene_add_item(const jo_level_inst_record
 static bool                         jo_scene_ray_hits(const jo_pos3D_fixed * const origin, const jo_pos3D_fixed * const dir,
                                                       const jo_fixed max_t)
 {
-    const jo_scene_occluder         *occluder;
+    const jo_3d_light_box           *occluder;
     int                             i;
 
     for (JO_ZERO(i), occluder = __jo_scene.occluders; i < __jo_scene.occluder_count; ++i, ++occluder)
@@ -1013,7 +1006,7 @@ static bool                         jo_scene_ray_hits(const jo_pos3D_fixed * con
 /** @brief The occluder boxes of the models of an instance (out: JO_NULL to count them)
  *  @return Their number
  */
-static int                          jo_scene_place_occluders(const jo_scene_item * const item, jo_scene_occluder *out)
+static int                          jo_scene_place_occluders(const jo_scene_item * const item, jo_3d_light_box *out)
 {
     const jo_level_modl_record      *model = &__jo_scene.models[item->model];
     const jo_level_mbox_record      *box;
@@ -1052,11 +1045,21 @@ static void                         jo_scene_add_lights(void)
             jo_3d_point_lights_add_mesh(item->mesh);
         count += jo_scene_place_occluders(item, JO_NULL);
     }
-    if (count == 0 || (__jo_scene.occluders = (jo_scene_occluder *)jo_malloc(count * sizeof(*__jo_scene.occluders))) == JO_NULL)
+    if (count == 0 || (__jo_scene.occluders = (jo_3d_light_box *)jo_malloc(count * sizeof(*__jo_scene.occluders))) == JO_NULL)
         return;
     for (JO_ZERO(i), item = __jo_scene.items; i < __jo_scene.item_count; ++i, ++item)
         __jo_scene.occluder_count += jo_scene_place_occluders(item, &__jo_scene.occluders[__jo_scene.occluder_count]);
     jo_3d_point_lights_set_occlusion(jo_scene_ray_hits);
+    jo_3d_point_lights_set_shadow_boxes(__jo_scene.occluders, __jo_scene.occluder_count);
+}
+
+void                                jo_3d_scene_set_moving_shadows(const bool enabled)
+{
+    int                             i;
+
+    for (JO_ZERO(i); i < __jo_lamp_count; ++i)
+        if (__jo_lamps[i].light >= 0)
+            jo_3d_point_light_set_dynamic_shadows(__jo_lamps[i].light, enabled);
 }
 
 void                                jo_3d_scene_set_light_detail(const bool enabled)
@@ -1535,6 +1538,7 @@ void                                jo_3d_scene_clear(void)
     if (__jo_scene.occluders != JO_NULL)
     {
         jo_3d_point_lights_set_occlusion(JO_NULL);
+        jo_3d_point_lights_set_shadow_boxes(JO_NULL, 0);
         jo_free(__jo_scene.occluders);
     }
     jo_memset(&__jo_scene, 0, sizeof(__jo_scene));

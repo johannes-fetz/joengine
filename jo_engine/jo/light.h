@@ -89,11 +89,37 @@ int                                 jo_3d_point_light_add(const jo_pos3D_fixed *
  *  no more than leaving it where it is, far less than a light computed once (the default: for the lamps that don't move,
  *  free until they change)
  *  @param id Light
- *  @param dynamic true: strength x (1 - distance^2 / reach^2)^2, reach: 2 x its radius (4095 units at most); no shadow, no
- *  cone (jo_3d_point_light_set_spot()), no grazing, no light in detail: the corners of the polygons only (rooms built as a
+ *  @param dynamic true: strength x (1 - distance^2 / reach^2)^2, reach: 2 x its radius (4095 units at most); no shadow
+ *  by default (see jo_3d_point_light_set_dynamic_shadows()), no cone (jo_3d_point_light_set_spot()), no grazing, no light in detail: the corners of the polygons only (rooms built as a
  *  grid of small quads). The faces turned away from it are not lit. When no dynamic light changes, nothing is computed
  */
 void                                jo_3d_point_light_set_dynamic(const int id, const bool dynamic);
+
+/** @brief A vertical box that stops the light of the dynamic lights: a pillar, a crate, a wall (world, Q16.16) */
+typedef struct
+{
+    jo_pos3D_fixed                  center;
+    jo_pos3D_fixed                  half_size;
+}                                   jo_3d_light_box;
+
+/** @brief The boxes that cast the shadows of the dynamic lights (see jo_3d_point_light_set_dynamic_shadows()). A level drawn by
+ *  jo/scene.h: its occluder boxes, already given
+ *  @param boxes Boxes: kept by the game while the lights use them (not copied); a little smaller than the model (2 units:
+ *  its own faces are not in its shadow)
+ *  @param count Number of boxes (at most 16 in the reach of a light: the first ones)
+ *  @remarks Boxes that moved: call it again
+ */
+void                                jo_3d_point_lights_set_shadow_boxes(const jo_3d_light_box * const boxes, const int count);
+
+/** @brief The shadows of a dynamic light (off by default, see jo_3d_point_light_set_dynamic()): the boxes of
+ *  jo_3d_point_lights_set_shadow_boxes() stop its light
+ *  @param id Id of the light
+ *  @param shadows true: with shadows
+ *  @remarks Their edges are soft (about 1.4 meters at 40 units per meter): the light is known at the corners of the polygons
+ *  only, a box thinner than the quads around it casts a shadow that comes and goes. Each point in the reach of the light is
+ *  tested against each box in its reach: a few boxes, not all the walls of a level
+ */
+void                                jo_3d_point_light_set_dynamic_shadows(const int id, const bool shadows);
 
 /** @brief Intensity of a light (a flicker, a pulse: cheap)
  *  @param id Id of the light

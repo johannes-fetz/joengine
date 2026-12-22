@@ -35,8 +35,8 @@
 **   world coordinates: the colors of their corners are the light without the lamps). The hall is made of cells of 1 m: the
 **   lamps light their corners, the polygons are never cut for a light that comes by (their texture stays where it is). C
 **   turns the light in detail on (jo_3d_scene_set_light_detail(): for big polygons under lamps that don't move). The
-**   pillars cast the shadows of the lights that don't move (MBOX.occluder). The lights are computed while the slave CPU
-**   draws; the 3 lamps that move are computed in turns, one of them at each frame
+**   pillars cast the shadows of all the lights (MBOX.occluder, jo_3d_scene_set_moving_shadows()). The lights are computed
+**   while the slave CPU draws; the 3 lamps that move are computed in turns, one of them at each frame
 ** - The halos: a glow for each lamp and for its reflection in the floor, added to the image by the VDP2 through the
 **   transparency layer (JO_3D_GLOW_LAYER: each one placed in the layer, the pillars drawn again in it as masks, INST.mask,
 **   hide the halos behind them pixel by pixel)
@@ -253,6 +253,7 @@ void                            jo_main(void)
     jo_3d_scene_load(jo_level_load(LEVEL_FILE));
     jo_3d_scene_set_light_detail(detail);
     jo_3d_point_lights_set_dynamic_turns(MOVING_LAMP_TURNS);
+    jo_3d_scene_set_moving_shadows(true);
     jo_3d_free_camera_init(&camera, WALK_SPEED);
     // (the near plane at the projection distance / 16, 25 cm here: nearer than the camera can come to a pillar. At 50 cm,
     // the pillars next to the camera were cut by it in the middle of the screen: seen through, their polygons clipped at

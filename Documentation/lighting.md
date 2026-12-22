@@ -137,15 +137,21 @@ shadows (`jo_3d_point_lights_set_occlusion()`: a ray to each corner). After that
 **A light that moves at each frame** is a dynamic light: `jo_3d_point_light_set_dynamic(id, true)`, with
 `jo_3d_point_light_set_shadows(id, false)` and `jo_3d_point_light_set_sampled(id, false)` (the lamps of a level:
 `LGHT.moving = 1`). Nothing is kept from a frame to the next: each time it moves or changes, all the polygons in its reach
-are read and written again; when it doesn't change, nothing is computed. It has no shadow, no cone, no light in detail,
-and its reach stops at 2 times its radius. It is the cheapest way to move a light, far cheaper than moving a light that
+are read and written again; when it doesn't change, nothing is computed. Its shadows are off by default (see below), it has
+no cone, no light in detail, and its reach stops at 2 times its radius. It is the cheapest way to move a light, far cheaper than moving a light that
 is computed once, and still the most expensive light of a frame.
 
 A moving light that needs a cone (the headlights of a car, a torch) stays an ordinary light with its shadows off and
 not sampled, moved with `jo_3d_point_light_set_position()` and `jo_3d_point_light_set_spot()` at each frame: only the
 polygons in its reach are computed (about 1 ms for a circuit of 500 polygons).
 
-Never move at each frame a light that has its shadows on: a ray is cast to every corner in its reach.
+Its shadows: `jo_3d_point_light_set_dynamic_shadows(id, true)`, with the boxes that stop the light
+(`jo_3d_point_lights_set_shadow_boxes()`). In a scene, `jo_3d_scene_set_moving_shadows(true)` does it for all the lamps that
+move, with the `MBOX.occluder` boxes of the level. Each corner in the reach of the light is tested against each box in its
+reach: about 0.5 ms per frame for the 4 pillars of `demo - 3D dynamic lights`, one lamp computed at each frame. The edges
+are soft, as wide as a quad of a room: use it for pillars and crates wider than the quads around them.
+
+Never move at each frame an ordinary light that has its shadows on: a ray is cast to every corner in its reach.
 
 ## Dynamic lights that move: sparingly
 
@@ -212,7 +218,8 @@ When a moving light is too much, the usual trades:
 - The shadows of the point lights that stay where they are: `jo_3d_point_lights_set_occlusion()` (the walls of the cells:
   `jo_cells_add_point_light_meshes(true)`; the boxes of a scene: `MBOX.occluder`). They are computed once, with the light.
 - The shadow of an object on the ground: `box_shadow.h` (a hard one, or a soft texture drawn half transparent).
-- A dynamic light casts no shadow.
+- The shadows of the dynamic lights: `jo_3d_point_light_set_dynamic_shadows()`, off by default; boxes only (a pillar, a
+  crate, a wall), not the walls of the cells.
 
 ## A checklist
 

@@ -95,7 +95,7 @@ The lamps of the scene are the lamps of the engine (`jo/lamp.h`), in the order o
 | `baked = 1`, `table_light = 0` | Its halo, its sphere | In the colors of the corners of the models, made with the level | None |
 | `baked = 1`, `table_light` > 0 | Flickers, pulses, changes color, can be switched or dimmed by the game | The part that changes is in color lookup tables written at each frame | A few hundred words per frame |
 | `baked = 0` | A point light (`jo/light.h`): on the instances at the origin that are not masks, with the shadows of the `occluder` boxes | Computed by the engine | Computed once, then cheap while it stays where it is |
-| `baked = 0`, `moving = 1` | A point light the game moves at each frame (`jo_3d_lamp_set_position()`): no shadow | Computed at each frame on the polygons in its reach | **High: one or two, small** |
+| `baked = 0`, `moving = 1` | A point light the game moves at each frame (`jo_3d_lamp_set_position()`): no shadow, or the ones of the `occluder` boxes with `jo_3d_scene_set_moving_shadows(true)` | Computed at each frame on the polygons in its reach | **High: one or two, small** |
 
 A lamp that is not baked lights only the instances placed at the origin without a yaw (their points are in the world).
 

@@ -214,6 +214,7 @@ typedef struct
                                                     // seen again: see jo_3d_point_lights_update())
     bool                            dynamic;        // Computed at each update on the corners in its reach, nothing kept (see
                                                     // jo_3d_point_light_set_dynamic())
+    bool                            dynamic_shadows;    // See jo_3d_point_light_set_dynamic_shadows()
     unsigned short                  *dynamic_polygons;  // The polygons it lit when it was computed (a dynamic light)
     unsigned int                    (*dynamic_values)[4];   // Its light on their corners: taken off before it is computed again
     int                             dynamic_count;
@@ -2315,9 +2316,38 @@ static void                         jo_point_light_dynamic_remove_mesh(jo_point_
     l->dynamic_count = count;
 }
 
+/** @brief The shadow of a box for a dynamic light, seen from above: behind the line between the 2 edges of the box that the
+ *  light sees at its sides, between the 2 lines from the light through these edges. Three vectors (x, z) from the light: the
+ *  product with the way to a point is how far in the shadow it is from each line (JO_POINT_LIGHT_SHADOW_SHIFT) */
+typedef struct
+{
+    int                             side[2][2];
+    int                             behind[2];
+    int                             start;          // The product of behind with the line between the 2 edges
+    int                             top;            // Heights of the box (world units, the top is the smallest)
+    int                             bottom;
+    bool                            above;          // The light over or under the box: no line at its sides
+    bool                            level;          // The light between the heights of the box
+    const jo_3d_light_box           *box;
+}                                   jo_point_light_shadow;
+
+/** @brief The edge of the shadow of a dynamic light: from lit to dark in this width (world units: about half of the size of the
+ *  quads of a room, a sharper edge jumps from a corner to the next one when the light moves) */
+#define JO_POINT_LIGHT_SHADOW_WIDTH         (2 * JO_POINT_LIGHT_SOFT_SIZE)
+/** @brief All the light stopped, and the fraction bits of the vectors of a shadow */
+#define JO_POINT_LIGHT_SHADOW_FULL          (256)
+#define JO_POINT_LIGHT_SHADOW_SHIFT         (8)
+/** @brief The boxes of the shadows of a dynamic light (the first ones in its reach) */
+#define JO_POINT_LIGHT_SHADOW_BOXES         (16)
+
+static const jo_3d_light_box        *__jo_point_light_boxes = JO_NULL;
+static int                          __jo_point_light_box_count = 0;
+static jo_point_light_shadow        __jo_point_light_shadows[JO_POINT_LIGHT_SHADOW_BOXES];
+
 /** @brief A dynamic light and the points of the mesh it is added to (see jo_point_light_dynamic_add()) */
 typedef struct
 {
+    int                             shadow_count;   // Of __jo_point_light_shadows
     const jo_pos3D_fixed            *points;
     unsigned short                  *stamps;        // The points computed for this mesh have its stamp
     unsigned int                    *lights;        // Their light
@@ -2332,6 +2362,149 @@ typedef struct
     int                             mesh;
     jo_point_light                  *light;
 }                                   jo_point_light_dynamic_source;
+
+/** @brief A vector (x, z) at the length of the vectors of a shadow: a product of JO_POINT_LIGHT_SHADOW_FULL at
+ *  JO_POINT_LIGHT_SHADOW_WIDTH from its line
+ *  @param sign 1 or -1: turned around
+ */
+static void                         jo_point_light_shadow_vector(int * const out, const int x, const int z, const int sign)
+{
+    const int                       scale = JO_POINT_LIGHT_SHADOW_FULL << JO_POINT_LIGHT_SHADOW_SHIFT;
+    const int                       length = JO_MAX(1, (int)jo_sqrt((unsigned int)(x * x + z * z)));
+
+    out[0] = sign * jo_int_div(x * (scale / JO_POINT_LIGHT_SHADOW_WIDTH), length);
+    out[1] = sign * jo_int_div(z * (scale / JO_POINT_LIGHT_SHADOW_WIDTH), length);
+}
+
+/** @brief The shadows of the boxes in the reach of a dynamic light
+ *  @param s Light (its place, its reach)
+ *  @return Number of shadows (__jo_point_light_shadows)
+ */
+static int                          jo_point_light_find_shadows(const jo_point_light_dynamic_source * const s)
+{
+    const jo_3d_light_box           *box = __jo_point_light_boxes;
+    const jo_3d_light_box * const   end = box + __jo_point_light_box_count;
+    jo_point_light_shadow           *shadow = __jo_point_light_shadows;
+    int                             left[2];
+    int                             right[2];
+    int                             x;
+    int                             y;
+    int                             z;
+    int                             half_x;
+    int                             half_z;
+    int                             half_y;
+    int                             corner_x;
+    int                             corner_z;
+    int                             k;
+
+    for (; box != end && shadow != __jo_point_light_shadows + JO_POINT_LIGHT_SHADOW_BOXES; ++box)
+    {
+        x = jo_fixed2int(box->center.x) - s->x;
+        y = jo_fixed2int(box->center.y);
+        z = jo_fixed2int(box->center.z) - s->z;
+        half_x = jo_fixed2int(box->half_size.x);
+        half_y = jo_fixed2int(box->half_size.y);
+        half_z = jo_fixed2int(box->half_size.z);
+        if (JO_ABS(x) > s->reach + half_x || JO_ABS(z) > s->reach + half_z || JO_ABS(y - s->y) > s->reach + half_y)
+            continue;
+        shadow->box = box;
+        shadow->top = y - half_y;
+        shadow->bottom = y + half_y;
+        shadow->level = s->y >= shadow->top && s->y <= shadow->bottom;
+        shadow->above = JO_ABS(x) <= half_x && JO_ABS(z) <= half_z;
+        if (shadow->above)
+        {
+            // (a light in the box: its own box, no shadow)
+            shadow += shadow->level ? 0 : 1;
+            continue;
+        }
+        // (the corners the farthest to the left and to the right, seen from the light)
+        left[0] = right[0] = x - half_x;
+        left[1] = right[1] = z - half_z;
+        for (k = 1; k < 4; ++k)
+        {
+            corner_x = (k & 1) ? x + half_x : x - half_x;
+            corner_z = (k & 2) ? z + half_z : z - half_z;
+            if (left[0] * corner_z - left[1] * corner_x > 0)
+            {
+                left[0] = corner_x;
+                left[1] = corner_z;
+            }
+            if (right[0] * corner_z - right[1] * corner_x < 0)
+            {
+                right[0] = corner_x;
+                right[1] = corner_z;
+            }
+        }
+        jo_point_light_shadow_vector(shadow->side[0], left[1], -left[0], 1);
+        jo_point_light_shadow_vector(shadow->side[1], right[1], -right[0], -1);
+        jo_point_light_shadow_vector(shadow->behind, left[1] - right[1], right[0] - left[0], 1);
+        // (dark sooner behind the box than at its sides: its foot is in its shadow)
+        shadow->behind[0] = JO_MULT_BY_2(shadow->behind[0]);
+        shadow->behind[1] = JO_MULT_BY_2(shadow->behind[1]);
+        shadow->start = shadow->behind[0] * left[0] + shadow->behind[1] * left[1];
+        if (shadow->start < 0)
+        {
+            shadow->behind[0] = -shadow->behind[0];
+            shadow->behind[1] = -shadow->behind[1];
+            shadow->start = -shadow->start;
+        }
+        ++shadow;
+    }
+    return ((int)(shadow - __jo_point_light_shadows));
+}
+
+/** @brief The part of a dynamic light that the boxes let through to a point
+ *  @param s Light
+ *  @param point Point
+ *  @param dx Its way from the light (world units)
+ *  @param dz Its way from the light
+ *  @return 0 (in the shadow) to JO_POINT_LIGHT_SHADOW_FULL
+ */
+static __attribute__((noinline)) unsigned int   jo_point_light_through(const jo_point_light_dynamic_source * const s, const jo_pos3D_fixed * const point,
+                                                                       const int dx, const int dz)
+{
+    const jo_point_light_shadow     *shadow = __jo_point_light_shadows;
+    const jo_point_light_shadow * const end = shadow + s->shadow_count;
+    const int                       y = jo_fixed2int(point->y);
+    jo_pos3D_fixed                  way;
+    int                             through = JO_POINT_LIGHT_SHADOW_FULL;
+    int                             dark;
+    int                             side;
+
+    for (; shadow != end; ++shadow)
+    {
+        dark = JO_POINT_LIGHT_SHADOW_FULL;
+        if (!shadow->above)
+        {
+            dark = shadow->behind[0] * dx + shadow->behind[1] * dz - shadow->start;
+            if (dark <= 0)
+                continue;
+            // (the middle of the edge of the shadow on its line)
+            side = shadow->side[0][0] * dx + shadow->side[0][1] * dz + ((JO_POINT_LIGHT_SHADOW_FULL / 2) << JO_POINT_LIGHT_SHADOW_SHIFT);
+            if (side <= 0)
+                continue;
+            dark = JO_MIN(dark, side);
+            side = shadow->side[1][0] * dx + shadow->side[1][1] * dz + ((JO_POINT_LIGHT_SHADOW_FULL / 2) << JO_POINT_LIGHT_SHADOW_SHIFT);
+            if (side <= 0)
+                continue;
+            dark = JO_MIN(JO_MIN(dark, side) >> JO_POINT_LIGHT_SHADOW_SHIFT, JO_POINT_LIGHT_SHADOW_FULL);
+        }
+        // (the ray may pass over or under the box)
+        if (!shadow->level || y < shadow->top || y > shadow->bottom)
+        {
+            way.x = point->x - s->light->position.x;
+            way.y = point->y - s->light->position.y;
+            way.z = point->z - s->light->position.z;
+            if (!jo_3d_ray_box_hit(&s->light->position, &way, JO_FIXED_1, &shadow->box->center, &shadow->box->half_size))
+                continue;
+        }
+        through = JO_DIV_BY_256(through * (JO_POINT_LIGHT_SHADOW_FULL - dark));
+        if (through == 0)
+            break;
+    }
+    return ((unsigned int)through);
+}
 
 /** @brief The light of a dynamic light on a point (red, green and blue packed, see JO_POINT_LIGHT_DYNAMIC_BITS)
  *  @param s Light
@@ -2349,6 +2522,8 @@ static __attribute__((noinline)) unsigned int   jo_point_light_dynamic_point(con
     // (1 - distance^2 / reach^2, x 256, squared: the high word of a 64 bits product)
     q = 256 - (unsigned int)(((unsigned long long)(q << 8) * s->inverse) >> 32);
     q = (q * q) >> 8;
+    if (s->shadow_count != 0)
+        q = (q * jo_point_light_through(s, point, dx, dz)) >> 8;
     return (JO_MIN((s->color[0] * q) >> 10, JO_POINT_LIGHT_DYNAMIC_MAX) |
             (JO_MIN((s->color[1] * q) >> 10, JO_POINT_LIGHT_DYNAMIC_MAX) << JO_POINT_LIGHT_DYNAMIC_BITS) |
             (JO_MIN((s->color[2] * q) >> 10, JO_POINT_LIGHT_DYNAMIC_MAX) << (2 * JO_POINT_LIGHT_DYNAMIC_BITS)));
@@ -2513,6 +2688,7 @@ static void                         jo_point_light_dynamic_add(jo_point_light * 
     source.y = jo_fixed2int(l->position.y);
     source.z = jo_fixed2int(l->position.z);
     source.light = l;
+    source.shadow_count = l->dynamic_shadows ? jo_point_light_find_shadows(&source) : 0;
     for (m = first; m <= last; ++m)
     {
         if (!__jo_point_light_mesh_seen[m])
@@ -2655,6 +2831,23 @@ void                                jo_3d_point_lights_set_dynamic_turns(const i
     if (JO_MAX(turns, 1) == __jo_point_light_dynamic_turns)
         return;
     __jo_point_light_dynamic_turns = JO_MAX(turns, 1);
+    __jo_point_light_dynamic_stale = true;
+}
+
+void                                jo_3d_point_lights_set_shadow_boxes(const jo_3d_light_box * const boxes, const int count)
+{
+    __jo_point_light_boxes = boxes;
+    __jo_point_light_box_count = boxes == JO_NULL ? 0 : count;
+    __jo_point_light_dynamic_stale = true;
+}
+
+void                                jo_3d_point_light_set_dynamic_shadows(const int id, const bool shadows)
+{
+    jo_point_light                  *l;
+
+    if ((l = jo_point_light_get(id)) == JO_NULL || l->dynamic_shadows == shadows)
+        return;
+    l->dynamic_shadows = shadows;
     __jo_point_light_dynamic_stale = true;
 }
 
@@ -3441,6 +3634,7 @@ void                                jo_3d_point_lights_clear(void)
     __jo_point_light_polygon_count = 0;
     __jo_point_light_polygon_capacity = 0;
     __jo_point_light_hit = JO_NULL;
+    jo_3d_point_lights_set_shadow_boxes(JO_NULL, 0);
 }
 
 #endif /* !JO_COMPILE_WITH_3D_SUPPORT */
