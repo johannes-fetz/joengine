@@ -319,6 +319,9 @@ void                            jo_3d_render_to_image_stop(void)
 ** The level 2 copies one row at a time in direct mode, the next row started by the interrupt of its end: an indirect
 ** table of the SCU DMA that writes to the B-bus (the VRAM of the VDP2) freezes the console, the reset button too
 ** (the emulators don't show it). The level 1 writes to the work RAM: its indirect table is safe.
+**
+** The SCU does not allow the start of the level 2 while the level 1 runs: when the VDP1 finishes a frame before the end of
+** the copy into the bitmap (a light frame), the next row waits for the end of the level 1 (its interrupt starts it).
 */
 
 /** @brief SCU DMA level that writes the bitmap of the screen of the layer */
@@ -379,7 +382,7 @@ static jo_color                 *layer_copy;
 static jo_color                 *zero_row;
 static dma_transfer             *read_table;
 static dma_transfer             *write_table;
-/** @brief The rows of the write table not copied yet: the next one, their count (started by write_end_handler()) */
+/** @brief The rows of the write table not copied yet: the next one, their count (started by dma_end_handler()) */
 static const dma_transfer       *write_next;
 static volatile int             write_rows_left = 0;
 /** @brief The frames that use the layer: their numbers (+ 1, 0: none), by frame number modulo FRAME_SLOTS */
@@ -398,26 +401,35 @@ static jo_3d_polygon_data       mask_data;
 static int                      mask_lut_sprite = -1;
 static bool                     in_masks = false;
 
-/** @brief Start the level 2 in direct mode: a row of the write table into the bitmap */
-static void                     start_write_row(const dma_transfer * const row)
+/** @brief Start the level 2 in direct mode (it must be free): the next row of the write table into the bitmap
+ *  @return false if the level 1 runs: not started
+ *  @remarks The level 1 is started by the VDP1 at any time: its check is the last thing done before the start
+ */
+static bool                     start_write_row(void)
 {
+    const dma_transfer * const  row = write_next;
+
+
     JO_SCU_DMA_ENABLE(WRITE_LEVEL) = 0;
     JO_SCU_DMA_READ(WRITE_LEVEL) = row->read;
     JO_SCU_DMA_WRITE(WRITE_LEVEL) = row->write;
     JO_SCU_DMA_COUNT(WRITE_LEVEL) = row->count;
     JO_SCU_DMA_ADD(WRITE_LEVEL) = JO_SCU_DMA_ADD_READ4_WRITE2;
     JO_SCU_DMA_MODE(WRITE_LEVEL) = JO_SCU_DMA_MODE_DIRECT;
+    if (scu_dma_busy(READ_LEVEL))
+        return (false);
     JO_SCU_DMA_ENABLE(WRITE_LEVEL) = JO_SCU_DMA_ENABLE_START;
+    ++write_next;
+    --write_rows_left;
+    return (true);
 }
 
-/** @brief End of the level 2: the next row */
-static void __attribute__((interrupt_handler)) write_end_handler(void)
+/** @brief End of the level 1 or of the level 2: the next row, if both are free (else the end of the one that runs starts
+ *  it) */
+static void __attribute__((interrupt_handler)) dma_end_handler(void)
 {
-    if (write_rows_left > 0)
-    {
-        --write_rows_left;
-        start_write_row(write_next++);
-    }
+    if (write_rows_left > 0 && !scu_dma_busy(WRITE_LEVEL))
+        start_write_row();
     __jo_core_restore_scu_mask();
 }
 
@@ -430,14 +442,14 @@ static void                     start_write(void)
     {
         while (scu_dma_busy(WRITE_LEVEL))
             ;
-        --write_rows_left;
-        start_write_row(write_next++);
+        start_write_row();
     }
     while (scu_dma_busy(WRITE_LEVEL))
         ;
-    write_next = &write_table[1];
-    write_rows_left = layer_height - 1;
-    start_write_row(write_table);
+    write_next = write_table;
+    write_rows_left = layer_height;
+    while (!start_write_row())
+        ;
 }
 
 static void                     scu_dma_stop(void)
@@ -725,8 +737,9 @@ bool                            jo_3d_transparency_init(const int width, const j
     if (vblank_event < 0)
     {
         vblank_event = jo_core_add_vblank_callback(jo_3d_transparency_vblank);
-        __jo_core_set_interrupt_handler(JO_VECTOR_DMA2_END, write_end_handler);
-        __jo_core_enable_scu_interrupts(JO_SCU_INT_DMA2_END);
+        __jo_core_set_interrupt_handler(JO_VECTOR_DMA1_END, dma_end_handler);
+        __jo_core_set_interrupt_handler(JO_VECTOR_DMA2_END, dma_end_handler);
+        __jo_core_enable_scu_interrupts(JO_SCU_INT_DMA1_END | JO_SCU_INT_DMA2_END);
     }
     arm_read();
     __jo_vdp2_set_sprite_followers(layer_screen);
@@ -741,7 +754,7 @@ void                            jo_3d_transparency_stop(void)
         jo_core_remove_vblank_callback(vblank_event);
         vblank_event = -1;
         scu_dma_stop();
-        __jo_core_disable_scu_interrupts(JO_SCU_INT_DMA2_END);
+        __jo_core_disable_scu_interrupts(JO_SCU_INT_DMA1_END | JO_SCU_INT_DMA2_END);
     }
     if (system_clip_widened)
     {

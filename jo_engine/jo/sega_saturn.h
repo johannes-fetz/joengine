@@ -686,7 +686,11 @@ extern unsigned char                            __jo_low_work_ram_end[];
 # define JO_SCU_DMA_COUNT(N)        (*(volatile unsigned int *)(0x25FE0008 + (N) * 0x20))
 /** @brief SCU DMA level N (0 to 2): address add (JO_SCU_DMA_ADD_READ4_WRITE2, JO_SCU_DMA_ADD_READ4_WRITE4) */
 # define JO_SCU_DMA_ADD(N)          (*(volatile unsigned int *)(0x25FE000C + (N) * 0x20))
-/** @brief SCU DMA level N (0 to 2): enable and start (JO_SCU_DMA_ENABLE_START, JO_SCU_DMA_ENABLE_ONLY) */
+/** @brief SCU DMA level N (0 to 2): enable and start (JO_SCU_DMA_ENABLE_START, JO_SCU_DMA_ENABLE_ONLY)
+ *  @warning Never start the level 2 while the level 1 runs, never write the registers of a level that runs (restrictions
+ *           of the SCU: see JO_SCU_DMA_STATUS_BUSY())
+ *           Note: I tested it on real hardware and never had any issues, so I consider it a best practice.
+ */
 # define JO_SCU_DMA_ENABLE(N)       (*(volatile unsigned int *)(0x25FE0010 + (N) * 0x20))
 /** @brief SCU DMA level N (0 to 2): mode and start factor (JO_SCU_DMA_MODE_DIRECT, JO_SCU_DMA_MODE_INDIRECT, ...) */
 # define JO_SCU_DMA_MODE(N)         (*(volatile unsigned int *)(0x25FE0014 + (N) * 0x20))
@@ -701,8 +705,9 @@ extern unsigned char                            __jo_low_work_ram_end[];
 /** @brief SCU DMA mode: direct mode, started by JO_SCU_DMA_ENABLE_START */
 # define JO_SCU_DMA_MODE_DIRECT     (0x00000007)
 /** @brief SCU DMA mode: indirect mode (table of transfers: byte count, write address, read address | 0x80000000 for the last one)
- *  @warning Never to the B-bus (VDP1, VDP2, sound): the console freezes (the reset button too), the emulators don't show it.
- *           To the B-bus: the direct mode, one transfer at a time (see JO_SCU_INT_DMA2_END)
+ *  @warning Never to the VDP2 with the level 2: the console freezes (the reset button too), the emulators don't show it. To
+ *           the VDP2: the direct mode, one transfer at a time (see JO_SCU_INT_DMA2_END). The engine copies the commands of
+ *           the VDP1 into its VRAM with the level 0 in this mode: no problem on the console
  */
 # define JO_SCU_DMA_MODE_INDIRECT   (0x01000007)
 /** @brief SCU DMA indirect table: end of the table (read address of the last transfer) */
@@ -734,6 +739,8 @@ extern unsigned char                            __jo_low_work_ram_end[];
 # define JO_SCU_INT_SMPC            (1 << 7)
 /** @brief SCU interrupt mask bit: end of the level 2 of the SCU DMA */
 # define JO_SCU_INT_DMA2_END        (1 << 9)
+/** @brief SCU interrupt mask bit: end of the level 1 of the SCU DMA */
+# define JO_SCU_INT_DMA1_END        (1 << 10)
 /** @brief SCU interrupt mask bit: VDP1 end of drawing */
 # define JO_SCU_INT_SPRITE_END      (1 << 13)
 /** @brief SCU interrupt mask: all the interrupts */
@@ -755,6 +762,8 @@ extern unsigned char                            __jo_low_work_ram_end[];
 # define JO_VECTOR_SMPC             (0x47)
 /** @brief SH-2 interrupt vector of the SCU: end of the level 2 of the SCU DMA */
 # define JO_VECTOR_DMA2_END         (0x49)
+/** @brief SH-2 interrupt vector of the SCU: end of the level 1 of the SCU DMA */
+# define JO_VECTOR_DMA1_END         (0x4A)
 /** @brief SH-2 interrupt vector of the SCU: VDP1 end of drawing */
 # define JO_VECTOR_SPRITE_END       (0x4D)
 
