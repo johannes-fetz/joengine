@@ -769,6 +769,8 @@ def _decal(mesh, a, b):
 
 # A point of a quad on an edge of another quad, between its ends (meters): a T-junction
 T_JUNCTION_DISTANCE = 0.002
+# False: write() warns about the T-junctions of a mesh and writes it (an old generator, until its meshes are cut again)
+T_JUNCTIONS_FATAL = True
 
 
 def check_t_junctions(mesh):
@@ -1642,9 +1644,12 @@ def write(mesh, embed=True, embedded_names=(), in_place=False, keep_hidden=False
     if junctions:
         i, k, e = junctions[0]
         p = mesh.points[i]
-        raise ValueError('%d T-junctions (the first: a corner at (%.2f, %.2f, %.2f) m on the edge %d of the quad %d, material %s): '
-                         'cracks along the edge, cut its quad and its neighbors the same way' %
-                         (len(junctions), p[0], p[1], p[2], e, k, mesh.quads[k][1].name))
+        text = ('%d T-junctions (the first: a corner at (%.2f, %.2f, %.2f) m on the edge %d of the quad %d, material %s): '
+                'cracks along the edge, cut its quad and its neighbors the same way' %
+                (len(junctions), p[0], p[1], p[2], e, k, mesh.quads[k][1].name))
+        if T_JUNCTIONS_FATAL:
+            raise ValueError(text)
+        sys.stderr.write('warning: %s\n' % text)
     overlaps = check_overlap(mesh)
     if overlaps:
         a, b, area = overlaps[0]
