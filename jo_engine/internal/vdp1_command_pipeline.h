@@ -93,6 +93,39 @@ void                        __jo_vdp1_wait_previous_table(const unsigned int fra
  */
 bool                        __jo_vdp1_displayed_frame_changed(unsigned int * const tag);
 
+/** @brief Number of the last frame given to the VDP1 (internal usage): at the VBLANK where the frame displayed changes (see
+ *  __jo_vdp1_displayed_frame_changed()), the frame drawn from the end of this VBLANK
+ */
+unsigned int                __jo_vdp1_drawn_frame_tag(void);
+
+/** @brief The cells of jo_vdp1_row_span: 8 pixels */
+# define JO_VDP1_SPAN_SHIFT (3)
+
+/** @brief The part of a row that the commands of the off screen window draw in (internal usage): from the cell first to the
+ *  cell before end, end 0: nothing */
+typedef struct
+{
+    unsigned char           first;
+    unsigned char           end;
+}                           jo_vdp1_row_span;
+
+/** @brief Function called when a frame is sent to the VDP1, with the parts of the rows that its off screen window draws in
+ *  (internal usage: the transparency layer copies only them)
+ *  @param tag Number of the frame (see __jo_vdp1_frame_tag())
+ *  @param rows JO_VDP1_OFF_SCREEN_ROWS rows from the top of the frame buffer (valid during the call)
+ *  @remarks Called by the slave CPU when it sends the frame
+ */
+typedef void                (*jo_vdp1_off_screen_drawn)(const unsigned int tag, const jo_vdp1_row_span * const rows);
+
+/** @brief Set the function called with the parts of the off screen window drawn by each frame (internal usage)
+ *  @param drawn Function, JO_NULL: none
+ *  @param left The left of the first cell of the rows (pixels of the frame buffer)
+ */
+void                        __jo_vdp1_set_off_screen_drawn(const jo_vdp1_off_screen_drawn drawn, const int left);
+
+/** @brief Rows of the off screen window (see jo_vdp1_off_screen_drawn) */
+# define JO_VDP1_OFF_SCREEN_ROWS    (256)
+
 /** @brief Allocate a command for the current frame (internal usage)
  *  @param z Depth used to sort the commands (bigger = farther)
  *  @return Command or JO_NULL if the table is full

@@ -117,6 +117,11 @@
 /** @brief Fresnel: N.V from NEAR_VY (deep) to NEAR_VY + 1 / NEAR_SCALE (shallow) */
 # define NEAR_VY            (JO_FIXED_1 / 50)
 # define NEAR_SCALE         (3)
+/** @brief Values of N.V (0 to 1) of the light of the sea (see prepare_colors()) */
+# define SEA_ANGLES         (256)
+/** @brief The light of a component before its knee (see gouraud_of()): from -LIGHT_OFFSET to LIGHT_VALUES - LIGHT_OFFSET - 1 */
+# define LIGHT_OFFSET       (128)
+# define LIGHT_VALUES       (256)
 /** @brief Light of the slopes: (N.S - S.y) x SLOPE_LIGHT steps */
 # define SLOPE_LIGHT        (28)
 /** @brief The reflections of the clouds: the direction reflected by the surface (R) on a plane of clouds above, R.x / R.y
@@ -149,6 +154,16 @@ typedef struct
     jo_fixed                table[256];     // Amplitude x sine
 }                           wave_data;
 
+/** @brief The light of the sea at an angle (see prepare_colors()): its color with the sky it reflects (steps), how much the
+ *  camera looks into the water (0 to 255) */
+typedef struct
+{
+    signed char             r;
+    signed char             g;
+    signed char             b;
+    unsigned char           near;
+}                           sea_light;
+
 /** @brief A level of the grid */
 typedef struct
 {
@@ -175,6 +190,7 @@ typedef struct
     unsigned char           *quad_j;
     unsigned short          gouraud[2];
     jo_3d_polygon_attribute *attributes[2]; // The attributes of the quads with the gouraud tables of each set
+    bool                    textured[2];    // Quads with a texture or half transparent in the attributes of each set
     unsigned int            *tables;        // The gouraud tables made in RAM
     // The rows of the edge where the colors go to the colors of the next level (see prepare_blend())
     unsigned short          *blend_vertex;  // Vertex of this level
@@ -277,6 +293,7 @@ struct                      s_jo_water
     jo_fixed                spot_inv_radius;
     // (1 << 24) / the shallow depth rounded up, 0 to divide (see vertex_color(): the same as the division up to 255)
     unsigned int            shallow_scale;
+    sea_light               sea[SEA_ANGLES];    // By N.V (see vertex_color())
     int                     spot_x;
     int                     spot_z;
     // The foam texture: the tiles of the pattern (the quads A-D along x, then along z: turned), the color lookup tables
@@ -340,10 +357,13 @@ static jo_fixed             sines[256];
 static unsigned short       reflection_inverses[65];
 /** @brief 65536 / (life x 4) (the fade of a cell) */
 static unsigned short       foam_inverses[256];
+/** @brief The gouraud of a light: the knee, from 2 to GOURAUD_MAX (see gouraud_of()) */
+static unsigned char        gourauds[LIGHT_VALUES];
 static bool                 tables_ready;
 
 static void                 init_tables(void)
 {
+    int                     light;
     int                     k;
 
     if (tables_ready)
@@ -358,6 +378,15 @@ static void                 init_tables(void)
         normal_inverses[k] = jo_fixed_div(JO_FIXED_1, (jo_fixed)(jo_sqrt((unsigned int)(64 + k)) * 65536 / 8));
         sines[k] = jo_sin_angle((jo_angle)(k << 8));
         foam_inverses[k] = (unsigned short)(k == 0 ? 0 : JO_MIN(65535, 16384 / k));
+    }
+    // (above GOURAUD_KNEE the light grows half as fast; no light above GOURAUD_MAX: the whites of the texture + the gouraud
+    // stay under 31)
+    for (JO_ZERO(k); k < LIGHT_VALUES; ++k)
+    {
+        light = k - LIGHT_OFFSET;
+        if (light > GOURAUD_KNEE)
+            light = GOURAUD_KNEE + ((light - GOURAUD_KNEE) >> 1);
+        gourauds[k] = (unsigned char)JO_CLAMP(light, 2, GOURAUD_MAX);
     }
     for (JO_ZERO(k); k <= 64; ++k)
         reflection_inverses[k] = (unsigned short)(2048 * 64 / REFLECTION_SPREAD / JO_MAX(2, k));
@@ -1276,6 +1305,7 @@ void                        jo_water_set_textured(jo_water * const w, const bool
 }
 
 static void                 prepare_bottom(jo_water * const w);
+static void                 prepare_colors(jo_water * const w);
 
 void                        jo_water_set_look(jo_water * const w, const jo_water_config * const look)
 {
@@ -1304,6 +1334,7 @@ void                        jo_water_set_look(jo_water * const w, const jo_water
     if (w->bottom_tiles[0][0][0] > 0)
         prepare_bottom(w);
     c->grain = look->grain;
+    prepare_colors(w);
     jo_water_set_textured(w, c->textured);
 }
 
@@ -1735,6 +1766,7 @@ jo_water                    *jo_water_create(const jo_water_config * const confi
     first_sprite = jo_sprite_count();
     current = w;
     w->config = *config;
+    prepare_colors(w);
     w->fade_step = config->fade > 0 ? JO_FIXED_1 / config->fade : 0;
     w->level_count = JO_MAX(0, JO_MIN(config->level_count, JO_WATER_MAX_LEVELS));
     jo_memcpy(w->level_sizes, config->levels, (unsigned int)w->level_count * sizeof(jo_water_level));
@@ -1878,12 +1910,56 @@ static  __jo_force_inline void  wave_span(jo_fixed * const row, const bool set, 
             row[i] += table[(phase >> 8) & 255];
 }
 
-/** @brief Distance of a point to the edge of a level (units): the waves of the level fade out from config.fade to 0
- *  @param edge_z Distance to the edge along z (units)
+/** @brief 2 waves on the vertices from to to (excluded) of a row: one loop for the 2, a third of the time less than twice
+ *  wave_span()
+ *  @param set Set the heights (else add the waves)
  */
-static  __jo_force_inline int       fade_edge(const jo_water * const w, const int level, const int x, const int edge_z)
+static __attribute__((noinline)) void   wave_span_pair(jo_fixed *row, const bool set, const jo_fixed * const table_a, unsigned int phase_a,
+                                                       const unsigned int step_a, const jo_fixed * const table_b, unsigned int phase_b,
+                                                       const unsigned int step_b, const int from, const int to)
 {
-    return (JO_MIN(edge_z, JO_MIN(x - w->bound_x[level], w->bound_x[level] + w->bound_side[level] - x)));
+    const jo_fixed * const  end = row + to;
+
+    phase_a += (unsigned int)from * step_a;
+    phase_b += (unsigned int)from * step_b;
+    row += from;
+    if (set)
+        for (; row < end; ++row, phase_a += step_a, phase_b += step_b)
+            *row = table_a[(phase_a >> 8) & 255] + table_b[(phase_b >> 8) & 255];
+    else
+        for (; row < end; ++row, phase_a += step_a, phase_b += step_b)
+            *row += table_a[(phase_a >> 8) & 255] + table_b[(phase_b >> 8) & 255];
+}
+
+/** @brief Some waves added to a row of vertices, lower toward the edge of the last level that draws them (from config.fade
+ *  units of it to 0 on it)
+ *  @param row Row
+ *  @param waves The waves on the row
+ *  @param left Distance of the first vertex to the left edge of the level (units)
+ *  @param right Distance of the first vertex to its right edge
+ *  @param nearest Distance of the row to its nearest edge along z
+ *  @param cell Units between 2 vertices
+ *  @param fade See config.fade
+ *  @param fade_step 1 / fade
+ *  @param count Vertices
+ */
+static __attribute__((noinline)) void   add_faded_waves(jo_fixed *row, const jo_fixed *waves, int left, int right, const int nearest,
+                                                        const int cell, const int fade, const jo_fixed fade_step, int count)
+{
+    int                     edge;
+
+    for (; count > 0; --count, ++row, ++waves, left += cell, right -= cell)
+    {
+        edge = nearest;
+        if (left < edge)
+            edge = left;
+        if (right < edge)
+            edge = right;
+        if (edge >= fade)
+            *row += *waves;
+        else if (edge > 0)
+            *row += jo_fixed_mult(*waves, edge * fade_step);
+    }
 }
 
 /** @brief Heights of rows of a level (on either CPU: it only writes the heights of these rows, not those inside its hole)
@@ -1910,14 +1986,15 @@ static void                 level_heights(const int k, const int first, const in
     int                     start;
     int                     end;
     int                     edge_z;
-    int                     edge;
     int                     fade;
     jo_fixed                fade_step;
     int                     events;
     int                     lo;
     int                     hi;
     unsigned int            step;
+    unsigned int            next_step;
     const wave_data         *d;
+    const wave_data         *next;
     jo_fixed                *row;
 
     w = current;
@@ -1969,6 +2046,23 @@ static void                 level_heights(const int k, const int first, const in
         {
             d = &w->waves[active[i]];
             step = (unsigned int)d->kx * g->cell;
+            // (2 waves of the same group at once)
+            if (i + 1 < count && w->waves[active[i + 1]].last_level == d->last_level)
+            {
+                next = &w->waves[active[i + 1]];
+                next_step = (unsigned int)next->kx * g->cell;
+                if (lo < end)
+                    wave_span_pair(rows[d->last_level], !used[d->last_level], d->table, phases[i], step, next->table, phases[i + 1], next_step,
+                                   lo, JO_MIN(end, hi));
+                if (start < hi)
+                    wave_span_pair(rows[d->last_level], !used[d->last_level], d->table, phases[i], step, next->table, phases[i + 1], next_step,
+                                   JO_MAX(start, lo), hi);
+                used[d->last_level] = true;
+                phases[i] += increments[i];
+                ++i;
+                phases[i] += increments[i];
+                continue;
+            }
             if (lo < end)
                 wave_span(rows[d->last_level], !used[d->last_level], d->table, phases[i], step, lo, JO_MIN(end, hi));
             if (start < hi)
@@ -2003,16 +2097,14 @@ static void                 level_heights(const int k, const int first, const in
                 continue;
             }
             edge_z = JO_MIN(z - w->bound_z[l], w->bound_z[l] + w->bound_side[l] - z);
-            for (i = lo; i < hi; ++i)
-            {
-                if (i == end)
-                    i = start;
-                if (i >= hi)
-                    break;
-                x = g->origin_x + i * g->cell;
-                edge = fade_edge(w, l, x, edge_z);
-                row[i] += edge >= fade ? rows[l][i] : jo_fixed_mult(rows[l][i], JO_MAX(0, edge) * fade_step);
-            }
+            x = g->origin_x - w->bound_x[l];
+            if (lo < end)
+                add_faded_waves(&row[lo], &rows[l][lo], x + lo * g->cell, w->bound_side[l] - x - lo * g->cell, edge_z, g->cell, fade, fade_step,
+                                JO_MIN(end, hi) - lo);
+            i = JO_MAX(start, lo);
+            if (i < hi)
+                add_faded_waves(&row[i], &rows[l][i], x + i * g->cell, w->bound_side[l] - x - i * g->cell, edge_z, g->cell, fade, fade_step,
+                                hi - i);
         }
     }
 }
@@ -2196,9 +2288,34 @@ static void                 blend_edge(jo_water * const w, const int k)
 ** - the foam: white, on the shadow side too
 */
 
-static  __jo_force_inline int  soft_top(const int light)
+/** @brief The gouraud of a component of the light of a vertex (steps) */
+static  __jo_force_inline unsigned int  gouraud_of(const int light)
 {
-    return (light > GOURAUD_KNEE ? GOURAUD_KNEE + ((light - GOURAUD_KNEE) >> 1) : light);
+    return (gourauds[JO_CLAMP(light + LIGHT_OFFSET, 0, LIGHT_VALUES - 1)]);
+}
+
+/** @brief The light of the sea by N.V, the cosine of the angle between the surface and the way to the camera (the same for
+ *  all the vertices): Fresnel, from the deep color at a low angle to the shallow one, and the sky at a low angle (pale blue) */
+static void                 prepare_colors(jo_water * const w)
+{
+    const jo_water_config * const c = &w->config;
+    sea_light               *l;
+    jo_fixed                nv;
+    jo_fixed                near;
+    int                     sky;
+    int                     k;
+
+    for (JO_ZERO(k), l = w->sea; k < SEA_ANGLES; ++k, ++l)
+    {
+        // (the middle of the values of the entry)
+        nv = (k * 2 + 1) * (JO_FIXED_1 / (2 * SEA_ANGLES));
+        near = JO_CLAMP((nv - NEAR_VY) * NEAR_SCALE, 0, JO_FIXED_1);
+        sky = shift_right((JO_FIXED_1 - nv) * c->sky, 16);
+        l->r = (signed char)(c->deep.r + shift_right(near * (c->shallow.r - c->deep.r), 16) + sky / 3);
+        l->g = (signed char)(c->deep.g + shift_right(near * (c->shallow.g - c->deep.g), 16) + sky * 2 / 3);
+        l->b = (signed char)(c->deep.b + shift_right(near * (c->shallow.b - c->deep.b), 16) + sky);
+        l->near = (unsigned char)JO_MIN(near >> 8, 255);
+    }
 }
 
 /** @brief The caustics of a level: one sine per column, row and diagonal */
@@ -2231,7 +2348,7 @@ static void                 prepare_caustics(jo_water * const w, level_data * co
  *  @param depth 0 (the shore) to 255 (deep)
  *  @param reflect The reflections of the clouds (the levels near the camera)
  */
-static jo_color             vertex_color(const jo_water * const w, const int x, const jo_fixed h, const int z, const jo_fixed nx,
+static  __jo_force_inline jo_color  vertex_color(const jo_water * const w, const int x, const jo_fixed h, const int z, const jo_fixed nx,
                                          const jo_fixed nz, const jo_fixed light, int foam, const int depth, const bool reflect)
 {
     const jo_water_config   *c;
@@ -2240,41 +2357,37 @@ static jo_color             vertex_color(const jo_water * const w, const int x, 
     int                     dz;
     jo_fixed                inv;
     jo_fixed                inv_n;
-    jo_fixed                vx;
-    jo_fixed                vy;
-    jo_fixed                vz;
+    jo_fixed                toward_sun;
     jo_fixed                nv;
     jo_fixed                ns;
     jo_fixed                glint;
     jo_fixed                spot;
     jo_fixed                ux;
     jo_fixed                uz;
-    jo_fixed                near;
+    const sea_light         *sea;
     jo_fixed                rx;
     jo_fixed                ry;
     jo_fixed                rz;
     int                     clouds;
     int                     shallow;
     int                     base;
-    int                     sky;
     int                     white;
     int                     r;
     int                     g;
     int                     b;
 
     c = &w->config;
-    // V: toward the camera (unit vector, approximate length)
+    // V: toward the camera (dx, dy, dz), its approximate length
     dx = w->cam_x - x;
     dy = w->cam_y - jo_fixed2int(h);
     dz = w->cam_z - z;
     inv = inverse_length(dx, dy, dz);
-    vx = dx * inv;
-    vy = dy * inv;
-    vz = dz * inv;
     // N.V, N.S, N made a unit vector (steep slopes: the light stays in its range)
     inv_n = normal_inverses[JO_MIN(255, (unsigned int)(jo_fixed_mult(nx, nx) + jo_fixed_mult(nz, nz)) >> 10)];
-    nv = jo_fixed_mult(vy - jo_fixed_mult(nx, vx) - jo_fixed_mult(nz, vz), inv_n);
-    ns = jo_fixed_mult(w->sun_y - jo_fixed_mult(nx, w->sun_x) - jo_fixed_mult(nz, w->sun_z), inv_n);
+    // (the products by whole units, one instruction each, then the length)
+    nv = jo_fixed_mult(jo_fixed_mult(jo_int2fixed(dy) - nx * dx - nz * dz, inv), inv_n);
+    toward_sun = -jo_fixed_mult(nx, w->sun_x) - jo_fixed_mult(nz, w->sun_z);
+    ns = jo_fixed_mult(w->sun_y + toward_sun, inv_n);
     // Spot: (1 - (d / radius)^2)^2 around its center
     JO_ZERO(spot);
     ux = (x - w->spot_x) * w->spot_inv_radius;
@@ -2285,33 +2398,31 @@ static jo_color             vertex_color(const jo_water * const w, const int x, 
         spot = spot > 0 ? jo_fixed_mult(spot, spot) : 0;
     }
     // Glints: the slopes toward the sun, more in the spot
-    glint = -jo_fixed_mult(nx, w->sun_x) - jo_fixed_mult(nz, w->sun_z);
-    glint = glint > 0 ? jo_fixed_mult(glint * c->glint, JO_FIXED_1 / 4 + spot) >> 16 : 0;
-    // Fresnel (jo_fixed x small integer: (f * n) >> 16, no 64 bits product)
-    near = JO_MAX(0, JO_MIN(JO_FIXED_1, (nv - NEAR_VY) * NEAR_SCALE));
-    r = c->deep.r + ((near * (c->shallow.r - c->deep.r)) >> 16);
-    g = c->deep.g + ((near * (c->shallow.g - c->deep.g)) >> 16);
-    b = c->deep.b + ((near * (c->shallow.b - c->deep.b)) >> 16);
+    glint = toward_sun > 0 ? jo_fixed_mult(toward_sun * c->glint, JO_FIXED_1 / 4 + spot) >> 16 : 0;
+    // Fresnel and the sky at a low angle
+    nv = JO_CLAMP(nv, 0, JO_FIXED_1 - 1);
+    sea = &w->sea[(unsigned int)nv >> 8];
     // The slopes (limited: a high wave is steep), the caustics near the camera
     base = JO_MAX(c->slope_light_min, JO_MIN(c->slope_light_max, ((ns - w->sun_y) * SLOPE_LIGHT) >> 16)) +
-           ((((int)((unsigned int)near >> 8)) * jo_shift_right8(light)) >> 16);
-    // The sky at a low angle: pale blue
-    sky = ((JO_FIXED_1 - JO_MAX(0, JO_MIN(JO_FIXED_1, nv))) * c->sky) >> 16;
+           ((sea->near * jo_shift_right8(light)) >> 16);
     // The clouds: R = 2 (N.V) N - V, on a plane above: R.x / R.y, R.z / R.y in the map of the clouds (and the position: they
     // slide under the camera); more at a low angle (Fresnel)
     JO_ZERO(clouds);
     if (reflect && c->reflection > 0)
     {
         ry = jo_fixed_mult(nv, inv_n) << 1;
-        rx = -jo_fixed_mult(ry, nx) - vx;
-        rz = -jo_fixed_mult(ry, nz) - vz;
-        ry -= vy;
+        rx = -jo_fixed_mult(ry, nx) - dx * inv;
+        rz = -jo_fixed_mult(ry, nz) - dz * inv;
+        ry -= dy * inv;
         ry = reflection_inverses[JO_MAX(0, JO_MIN(64, shift_right(ry, 10)))];
         clouds = __jo_water_sky_reflection[((((rz * ry) >> 16) + (z >> REFLECTION_DRIFT)) & (SKY_REFLECTION_SIZE - 1)) * SKY_REFLECTION_SIZE +
                                 ((((rx * ry) >> 16) + (x >> REFLECTION_DRIFT)) & (SKY_REFLECTION_SIZE - 1))];
-        clouds = shift_right(clouds * c->reflection * (JO_FIXED_1 / 4 + JO_FIXED_1 - JO_MAX(0, JO_MIN(JO_FIXED_1, nv))), 24);
+        clouds = shift_right(clouds * c->reflection * (JO_FIXED_1 / 4 + JO_FIXED_1 - nv), 24);
     }
     white = JO_MIN(WHITE_MAX, ((spot * c->spot) >> 16) + glint + clouds);
+    r = sea->r;
+    g = sea->g;
+    b = sea->b;
     // The shallow water: lighter (the sand under it), the waves break on the shore (bands of foam that come in)
     if (depth < c->shallow_depth)
     {
@@ -2334,41 +2445,71 @@ static jo_color             vertex_color(const jo_water * const w, const int x, 
         if (base < 0)
             base = jo_shift_right8(base * (256 - foam));
     }
-    r = soft_top(r + base + sky / 3 + white);
-    g = soft_top(g + base + sky * 2 / 3 + white);
-    b = soft_top(b + base + sky + white);
-    // (no light above GOURAUD_MAX: the whites of the texture + the gouraud stay under 31)
-    r = JO_MAX(2, JO_MIN(GOURAUD_MAX, r));
-    g = JO_MAX(2, JO_MIN(GOURAUD_MAX, g));
-    b = JO_MAX(2, JO_MIN(GOURAUD_MAX, b));
-    return ((jo_color)(0x8000 | (b << 10) | (g << 5) | r));
+    base += white;
+    return ((jo_color)(0x8000 | (((gouraud_of(b + base) << 5) | gouraud_of(g + base)) << 5) | gouraud_of(r + base)));
 }
 
-/** @brief Light of the vertex (i, j) of a level: its foam, its depth, its color
- *  @param foam Its foam (see foam_of(), 0: none)
- *  @param depth Its depth (255: deep)
- *  @param inv_2cells 1 / (2 cells) (computed once per level by level_light(): a division by a variable is a call on the SH-2)
- */
-static  __jo_force_inline void  light_vertex(const jo_water * const w, level_data * const g, const int k, const int i, const int j,
-                                             const int foam, const int depth, const jo_fixed inv_2cells)
+/** @brief What the light of the vertices of a row needs (see light_vertices()): computed once per row */
+typedef struct
 {
-    int                     vertices;
-    int                     n;
-    jo_fixed                sx;
-    jo_fixed                sz;
+    const jo_water          *w;
+    const level_data        *g;
+    const jo_fixed          *heights;       // Of its vertices, of the vertices before and after them along z
+    const jo_fixed          *before;
+    const jo_fixed          *after;
+    const jo_fixed          *caustics_xz;   // JO_NULL: no caustics
+    jo_fixed                caustics_z;
+    const foam_cell         *cells;         // Its row of the grid of the foam, JO_NULL: no foam
+    jo_color                *colors;
+    unsigned char           *foam;
+    unsigned char           *depth;
+    jo_fixed                inv_2cells;     // 1 / (2 quads)
+    int                     z;
+    int                     region_z;       // See foam_region()
+    bool                    shallow;        // Shallow water in the row
+    bool                    reflect;
+}                           light_row;
 
-    vertices = g->cells + 1;
-    n = j * vertices + i;
-    // (the surf: the foam of the vertex, see vertex_color(); the texture only for the foam of a boat)
-    g->foam[n] = (unsigned char)foam;
-    g->depth[n] = (unsigned char)depth;
-    // Slopes: height differences over 2 cells (1 on the edge), by a product (a division is a call on the SH-2)
-    sx = g->heights[j * vertices + JO_MIN(i + 1, g->cells)] - g->heights[j * vertices + JO_MAX(i - 1, 0)];
-    sz = g->heights[JO_MIN(j + 1, g->cells) * vertices + i] - g->heights[JO_MAX(j - 1, 0) * vertices + i];
-    g->colors[n] = vertex_color(w, g->origin_x + i * g->cell, g->heights[n], g->origin_z + j * g->cell,
-                                jo_fixed_mult(sx, inv_2cells), jo_fixed_mult(sz, inv_2cells),
-                                w->config.caustics > 0 ? g->caustics_x[i] + g->caustics_z[j] + g->caustics_xz[i + j] : 0, foam,
-                                depth, k < REFLECTION_LEVELS);
+/** @brief Foam of a vertex of a row */
+static  __jo_force_inline int  row_foam(const light_row * const r, const int x)
+{
+    return (foam_of(&r->cells[(x >> FOAM_CELL_SHIFT) & (FOAM_GRID - 1)], r->w->frame, ((x >> FOAM_REGION_SHIFT) & 15) | r->region_z));
+}
+
+/** @brief Light of vertices of a row: their foam, their depth, their color
+ *  @param r Row
+ *  @param i First vertex
+ *  @param end After the last vertex
+ */
+static __attribute__((noinline)) void   light_vertices(const light_row * const r, int i, const int end)
+{
+    const level_data * const g = r->g;
+    const int               cells = g->cells;
+    jo_fixed                sx;
+    jo_fixed                light;
+    int                     foam;
+    int                     depth;
+    int                     x;
+
+    JO_ZERO(foam);
+    JO_ZERO(light);
+    depth = 255;
+    for (x = g->origin_x + i * g->cell; i < end; ++i, x += g->cell)
+    {
+        // (the surf: the foam of the vertex, see vertex_color(); the texture only for the foam of a boat)
+        if (r->cells != JO_NULL)
+            foam = row_foam(r, x);
+        if (r->shallow)
+            depth = depth_at(r->w, x, r->z);
+        r->foam[i] = (unsigned char)foam;
+        r->depth[i] = (unsigned char)depth;
+        // Slopes: height differences over 2 quads (1 on the edge), by a product (a division is a call on the SH-2)
+        sx = r->heights[i < cells ? i + 1 : i] - r->heights[i > 0 ? i - 1 : 0];
+        if (r->caustics_xz != JO_NULL)
+            light = g->caustics_x[i] + r->caustics_z + r->caustics_xz[i];
+        r->colors[i] = vertex_color(r->w, x, r->heights[i], r->z, jo_fixed_mult(sx, r->inv_2cells),
+                                    jo_fixed_mult(r->after[i] - r->before[i], r->inv_2cells), light, foam, depth, r->reflect);
+    }
 }
 
 /** @brief Light of the vertices of rows of a level (on either CPU: it only writes the colors of these rows)
@@ -2380,75 +2521,116 @@ static void                 level_light(const int k, const int first, const int 
 {
     const jo_water          *w;
     level_data              *g;
+    light_row               r;
     int                     vertices;
     int                     i;
     int                     j;
-    int                     inside;
-    bool                    hole_row;
-    bool                    foamy;
-    foam_cell               *grid;
-    bool                    shallow;
-    bool                    skipped;
-    jo_fixed                inv_2cells;
-    int                     x;
-    int                     z;
-    int                     foam;
-    int                     depth;
+    int                     n;
+    int                     from;
+    int                     to;
+    int                     hole_first;
+    int                     hole_end;
 
     w = current;
     g = (level_data *)&w->levels[k];
     vertices = g->cells + 1;
-    inv_2cells = JO_FIXED_1 / (2 * g->cell);
-    foamy = w->foam_live && k < FOAM_LEVELS;
-    grid = w->foam_grid;
-    JO_ZERO(foam);
-    // (the vertices deep in the hole: not used)
-    inside = HOLE_MARGIN - 1;
+    r.w = w;
+    r.g = g;
+    r.inv_2cells = JO_FIXED_1 / (2 * g->cell);
+    r.reflect = k < REFLECTION_LEVELS;
     for (j = first; j < last; ++j)
     {
-        hole_row = g->hole_i >= 0 && j > g->hole_j + inside && j < g->hole_j + g->hole_cells - inside;
-        z = g->origin_z + j * g->cell;
+        // (only the vertices in the field of view)
+        from = g->span_first[j];
+        to = g->span_end[j];
+        if (from >= to)
+            continue;
+        n = j * vertices;
+        r.z = g->origin_z + j * g->cell;
+        r.heights = &g->heights[n];
+        r.before = j > 0 ? r.heights - vertices : r.heights;
+        r.after = j < g->cells ? r.heights + vertices : r.heights;
+        r.colors = &g->colors[n];
+        r.foam = &g->foam[n];
+        r.depth = &g->depth[n];
+        r.caustics_z = g->caustics_z[j];
+        r.caustics_xz = w->config.caustics > 0 ? &g->caustics_xz[j] : JO_NULL;
+        r.cells = w->foam_live && k < FOAM_LEVELS ? foam_cell_at(w->foam_grid, 0, r.z) : JO_NULL;
+        r.region_z = foam_region(0, r.z);
+        // (the depth only in the rows with shallow water)
+        r.shallow = w->depth_map != JO_NULL && shallow_row(w, r.z, g->origin_x + from * g->cell, g->origin_x + (to - 1) * g->cell);
         // (the levels updated at each frame: half of their rows, the other half at the next frame; the light changes
         // slowly, the heights move at each frame. The foam of the other rows at each frame: a quad that takes the foam
         // texture from its vertices blinked, the foam of one of its rows a frame old. The vertices of the band blended
         // with the next level (BLEND_ROWS from the edge, see blend_edge()) at each frame: blend_edge() mixes the color of
         // the vertex with the color of the next level in place, a vertex not lit again was mixed twice: its color went
         // back and forth from a frame to the next one, patches of light blinked on the sea, even in a pause)
-        skipped = g->period == 1 && w->updates > 1 && ((j ^ w->updates) & 1) && j >= BLEND_ROWS && j <= g->cells - BLEND_ROWS;
-        // (the depth only in the rows with shallow water)
-        shallow = w->depth_map != JO_NULL && g->span_first[j] < g->span_end[j] &&
-                  shallow_row(w, z, g->origin_x + g->span_first[j] * g->cell, g->origin_x + (g->span_end[j] - 1) * g->cell);
-        if (skipped)
+        if (g->period == 1 && w->updates > 1 && ((j ^ w->updates) & 1) && j >= BLEND_ROWS && j <= g->cells - BLEND_ROWS)
         {
-            for (i = g->span_first[j]; i < g->span_end[j]; ++i)
-            {
-                if (hole_row && i > g->hole_i + inside && i < g->hole_i + g->hole_cells - inside)
-                    continue;
-                x = g->origin_x + i * g->cell;
-                if (foamy)
-                    foam = foam_of(foam_cell_at(grid, x, z), w->frame, foam_region(x, z));
-                if (i < BLEND_ROWS || i > g->cells - BLEND_ROWS)
-                    light_vertex(w, g, k, i, j, foam, shallow ? depth_at(w, x, z) : 255, inv_2cells);
-                else if (foamy)
-                    g->foam[j * vertices + i] = (unsigned char)foam;
-                else
-                    i = JO_MAX(i, g->cells - BLEND_ROWS);
-            }
+            light_vertices(&r, from, JO_MIN(to, BLEND_ROWS));
+            if (r.cells != JO_NULL)
+                for (i = JO_MAX(from, BLEND_ROWS); i < to && i <= g->cells - BLEND_ROWS; ++i)
+                    r.foam[i] = (unsigned char)row_foam(&r, g->origin_x + i * g->cell);
+            light_vertices(&r, JO_MAX(from, g->cells - BLEND_ROWS + 1), to);
             continue;
         }
-        depth = 255;
-        // (only the vertices in the field of view)
-        for (i = g->span_first[j]; i < g->span_end[j]; ++i)
+        // (the vertices deep in the hole: not used)
+        hole_first = g->hole_i + HOLE_MARGIN;
+        hole_end = g->hole_i + g->hole_cells - (HOLE_MARGIN - 1);
+        if (g->hole_i >= 0 && j >= g->hole_j + HOLE_MARGIN && j < g->hole_j + g->hole_cells - (HOLE_MARGIN - 1) && hole_first < hole_end)
         {
-            if (hole_row && i > g->hole_i + inside && i < g->hole_i + g->hole_cells - inside)
-                continue;
-            x = g->origin_x + i * g->cell;
-            if (foamy)
-                foam = foam_of(foam_cell_at(grid, x, z), w->frame, foam_region(x, z));
-            if (shallow)
-                depth = depth_at(w, x, z);
-            light_vertex(w, g, k, i, j, foam, depth, inv_2cells);
+            light_vertices(&r, from, JO_MIN(to, hole_first));
+            from = JO_MAX(from, hole_end);
         }
+        light_vertices(&r, from, to);
+    }
+}
+
+/** @brief The heights of the points drawn (y down)
+ *  @param point First point
+ *  @param height Its height
+ *  @param count Points
+ */
+static __attribute__((noinline)) void   set_point_heights(jo_pos3D_fixed *point, const jo_fixed *height, int count)
+{
+    for (; count > 0; --count, ++point)
+        point->y = -*height++;
+}
+
+/** @brief The gouraud tables of quads of a row (see set_quad_order())
+ *  @param table Table of the first quad
+ *  @param colors Color of the corner (i, j) of the first quad
+ *  @param vertices Vertices of a row
+ *  @param count Quads
+ *  @param along_z The lines of the VDP1 along z
+ */
+static __attribute__((noinline)) void   quad_tables(unsigned int *table, const jo_color *colors, const int vertices, int count, const bool along_z)
+{
+    const jo_color          *next = colors + vertices;
+    unsigned int            a;
+    unsigned int            b;
+    unsigned int            c;
+    unsigned int            d;
+
+    // (the corners shared by 2 quads read once)
+    a = *colors++;
+    d = *next++;
+    for (; count > 0; --count, table += 2)
+    {
+        b = *colors++;
+        c = *next++;
+        if (along_z)
+        {
+            table[0] = (b << 16) | c;
+            table[1] = (d << 16) | a;
+        }
+        else
+        {
+            table[0] = (a << 16) | b;
+            table[1] = (c << 16) | d;
+        }
+        a = b;
+        d = c;
     }
 }
 
@@ -2464,6 +2646,9 @@ static void                 level_tables(jo_water * const w, const int k)
     int                     j;
     int                     n;
     int                     q;
+    int                     row;
+    int                     from;
+    int                     to;
     int                     f;
     int                     d;
     int                     tiles;
@@ -2483,13 +2668,15 @@ static void                 level_tables(jo_water * const w, const int k)
     jo_3d_polygon_attribute *a;
     unsigned int            *table;
     const unsigned short    *v;
+    bool                    textured;
 
     g = &w->levels[k];
     vertices = g->cells + 1;
     if (k < w->level_count - 1)
         blend_edge(w, k);
-    for (JO_ZERO(n); n < vertices * vertices; ++n)
-        g->points[n].y = -g->heights[n];
+    // (only the points in the field of view, see span_first)
+    for (JO_ZERO(j); j < vertices; ++j)
+        set_point_heights(&g->points[j * vertices + g->span_first[j]], &g->heights[j * vertices + g->span_first[j]], g->span_end[j] - g->span_first[j]);
     set_quad_order(g, JO_ABS(w->forward_z) > JO_ABS(w->forward_x));
     // (the other set: the VDP1 may draw the previous frame with the set of the last update)
     g->set ^= 1;
@@ -2540,63 +2727,83 @@ static void                 level_tables(jo_water * const w, const int k)
         JO_ZERO(z0);
         bottom_ids = JO_NULL;
     }
-    for (JO_ZERO(q); q < (int)g->mesh->data.polygon_count; ++q)
-    {
-        v = g->mesh->data.polygons[q].vertices;
-        // (the colors of the vertices A, B, C, D)
-        table[q * 2] = ((unsigned int)g->colors[v[0]] << 16) | g->colors[v[1]];
-        table[q * 2 + 1] = ((unsigned int)g->colors[v[2]] << 16) | g->colors[v[3]];
-        a = &g->mesh->data.attributes[q];
-        // (the foam of the quad: between the mean and the most of its vertices, a softer edge than the most)
-        if (foam == JO_NULL)
-            JO_ZERO(f);
-        else
-        {
-            f = JO_MAX(JO_MAX(foam[v[0]], foam[v[1]]), JO_MAX(foam[v[2]], foam[v[3]]));
-            f = (f * 4 + foam[v[0]] + foam[v[1]] + foam[v[2]] + foam[v[3]]) >> 3;
-        }
-        if (f >= FOAM_LUT_MIN)
-        {
-            i = g->quad_i[q];
-            j = g->quad_j[q];
-            *a = w->foamy;
-            a->texture_id = (unsigned short)ids[((tj + j) & (tiles - 1)) * tiles + ((ti + i) & (tiles - 1))];
-            a->color = w->foam_luts[JO_MIN(FOAM_LUTS - 1, (f - FOAM_LUT_MIN) * FOAM_LUTS / (256 - FOAM_LUT_MIN))];
-            a->gouraud_table = (unsigned short)(g->gouraud[g->set] + q);
-        }
-        else if (depth != JO_NULL &&
-                 (d = JO_MAX(JO_MAX(depth[v[0]], depth[v[1]]), JO_MAX(depth[v[2]], depth[v[3]]))) < bottom_depth &&
-                 (x0 + g->quad_i[q] * (g->cell / 8)) * w->forward_x + (z0 + g->quad_j[q] * (g->cell / 8)) * w->forward_z < bottom_far)
-        {
-            i = g->quad_i[q];
-            j = g->quad_j[q];
-            *a = w->bottomy;
-            a->texture_id = (unsigned short)bottom_ids[((tj + j) & (bottom_tiles - 1)) * bottom_tiles + ((ti + i) & (bottom_tiles - 1))];
-            // (the table of the mean depth of the quad; less contrast near the edges of the level: no line between the
-            // texture and the quads of the next level)
-            d = (d + depth[v[0]] + depth[v[1]] + depth[v[2]] + depth[v[3]]) / 5;
-            d = JO_MIN(BOTTOM_LUTS - 1, d * BOTTOM_LUTS / bottom_depth);
-            n = JO_MIN(JO_MIN(i, j), JO_MIN(g->cells - 1 - i, g->cells - 1 - j));
-            d = JO_MAX(d, BOTTOM_LUTS - 1 - 2 * n);
-            a->color = w->bottom_luts[d];
-            a->gouraud_table = (unsigned short)(g->gouraud[g->set] + q);
-        }
-        // (a quad with a texture before: its texture, its color lookup table back to the plain quad. The sprite of a tile
-        // can have the id of the plain quad (0): its color too, a quad over the bottom kept its texture in a set of
-        // attributes and not in the other one, it blinked on the sea every other frame, even in a pause)
-        else if (a->texture_id != w->plain.texture_id || a->color != w->plain.color)
+    // (only the quads whose vertices are in the field of view, not the ones in the hole)
+    textured = foam != JO_NULL || depth != JO_NULL || see_through > 0;
+    // (no texture any more: all the quads of this set back to the plain one, the ones out of the view too)
+    if (!textured && g->textured[g->set])
+        for (JO_ZERO(q), a = g->mesh->data.attributes; q < (int)g->mesh->data.polygon_count; ++q, ++a)
         {
             *a = w->plain;
             a->gouraud_table = (unsigned short)(g->gouraud[g->set] + q);
         }
-        // The shallow water half transparent (see config.see_through): the VDP1 mixes it with the RGB pixels drawn behind
-        // it (the ground under the water), not with the others (the frame buffer cleared, the palette pixels)
-        if (see_through > 0)
+    g->textured[g->set] = textured;
+    for (JO_ZERO(row); row < g->cells; ++row)
+    {
+        from = JO_MAX(g->span_first[row], g->span_first[row + 1]);
+        to = JO_MIN(g->span_end[row], g->span_end[row + 1]) - 1;
+        quad_tables(&table[(row * g->cells + from) * 2], &g->colors[row * vertices + from], vertices, to - from, g->along_z);
+        if (!textured)
+            continue;
+        for (q = row * g->cells + from; q < row * g->cells + to; ++q)
         {
-            d = JO_MIN(JO_MIN(g->depth[v[0]], g->depth[v[1]]), JO_MIN(g->depth[v[2]], g->depth[v[3]]));
-            a->draw_mode = (unsigned short)((a->draw_mode & ~JO_VDP1_COLOR_CALC_MASK) |
-                                            (d < see_through ? JO_VDP1_COLOR_CALC_GOURAUD | JO_VDP1_COLOR_CALC_HALF_TRANSPARENT :
-                                                               JO_VDP1_COLOR_CALC_GOURAUD));
+            if (g->hole_i >= 0 && row >= g->hole_j && row < g->hole_j + g->hole_cells && q == row * g->cells + g->hole_i)
+            {
+                q += g->hole_cells - 1;
+                continue;
+            }
+            v = g->mesh->data.polygons[q].vertices;
+            a = &g->mesh->data.attributes[q];
+            // (the foam of the quad: between the mean and the most of its vertices, a softer edge than the most)
+            if (foam == JO_NULL)
+                JO_ZERO(f);
+            else
+            {
+                f = JO_MAX(JO_MAX(foam[v[0]], foam[v[1]]), JO_MAX(foam[v[2]], foam[v[3]]));
+                f = (f * 4 + foam[v[0]] + foam[v[1]] + foam[v[2]] + foam[v[3]]) >> 3;
+            }
+            if (f >= FOAM_LUT_MIN)
+            {
+                i = g->quad_i[q];
+                j = g->quad_j[q];
+                *a = w->foamy;
+                a->texture_id = (unsigned short)ids[((tj + j) & (tiles - 1)) * tiles + ((ti + i) & (tiles - 1))];
+                a->color = w->foam_luts[JO_MIN(FOAM_LUTS - 1, (f - FOAM_LUT_MIN) * FOAM_LUTS / (256 - FOAM_LUT_MIN))];
+                a->gouraud_table = (unsigned short)(g->gouraud[g->set] + q);
+            }
+            else if (depth != JO_NULL &&
+                     (d = JO_MAX(JO_MAX(depth[v[0]], depth[v[1]]), JO_MAX(depth[v[2]], depth[v[3]]))) < bottom_depth &&
+                     (x0 + g->quad_i[q] * (g->cell / 8)) * w->forward_x + (z0 + g->quad_j[q] * (g->cell / 8)) * w->forward_z < bottom_far)
+            {
+                i = g->quad_i[q];
+                j = g->quad_j[q];
+                *a = w->bottomy;
+                a->texture_id = (unsigned short)bottom_ids[((tj + j) & (bottom_tiles - 1)) * bottom_tiles + ((ti + i) & (bottom_tiles - 1))];
+                // (the table of the mean depth of the quad; less contrast near the edges of the level: no line between the
+                // texture and the quads of the next level)
+                d = (d + depth[v[0]] + depth[v[1]] + depth[v[2]] + depth[v[3]]) / 5;
+                d = JO_MIN(BOTTOM_LUTS - 1, d * BOTTOM_LUTS / bottom_depth);
+                n = JO_MIN(JO_MIN(i, j), JO_MIN(g->cells - 1 - i, g->cells - 1 - j));
+                d = JO_MAX(d, BOTTOM_LUTS - 1 - 2 * n);
+                a->color = w->bottom_luts[d];
+                a->gouraud_table = (unsigned short)(g->gouraud[g->set] + q);
+            }
+            // (a quad with a texture before: its texture, its color lookup table back to the plain quad. The sprite of a tile
+            // can have the id of the plain quad (0): its color too, a quad over the bottom kept its texture in a set of
+            // attributes and not in the other one, it blinked on the sea every other frame, even in a pause)
+            else if (a->texture_id != w->plain.texture_id || a->color != w->plain.color)
+            {
+                *a = w->plain;
+                a->gouraud_table = (unsigned short)(g->gouraud[g->set] + q);
+            }
+            // The shallow water half transparent (see config.see_through): the VDP1 mixes it with the RGB pixels drawn behind
+            // it (the ground under the water), not with the others (the frame buffer cleared, the palette pixels)
+            if (see_through > 0)
+            {
+                d = JO_MIN(JO_MIN(g->depth[v[0]], g->depth[v[1]]), JO_MIN(g->depth[v[2]], g->depth[v[3]]));
+                a->draw_mode = (unsigned short)((a->draw_mode & ~JO_VDP1_COLOR_CALC_MASK) |
+                                                (d < see_through ? JO_VDP1_COLOR_CALC_GOURAUD | JO_VDP1_COLOR_CALC_HALF_TRANSPARENT :
+                                                                   JO_VDP1_COLOR_CALC_GOURAUD));
+            }
         }
     }
     // (the end of the previous copy first)
@@ -2620,7 +2827,7 @@ static void                 skirt_light(jo_water * const w)
     for (JO_ZERO(k); k < quads; ++k)
     {
         a = ring_vertex(w, k);
-        w->skirt_points[k].y = last->points[a].y;
+        w->skirt_points[k].y = -last->heights[a];
         colors[k] = last->colors[a];
     }
     for (k = quads; k < 2 * quads; ++k)
@@ -2711,41 +2918,96 @@ static void                 slave_light(void)
     run_rows(current, 0, current->light_split.rows, level_light);
 }
 
+/** @brief A row of points of a level in front of the camera: the point k is at (along + k x along_step) in front of the camera
+ *  and (side + k x side_step) beside its axis */
+typedef struct
+{
+    jo_fixed                along;
+    jo_fixed                side;
+    jo_fixed                along_step;
+    jo_fixed                side_step;
+    int                     view_tan;       // See jo_water.view_tan
+    int                     margin;         // Units around the field of view
+}                           view_row;
+
+/** @brief Check if a point of a row is in the field of view */
+static  __jo_force_inline bool  is_in_view(const view_row * const r, const int k)
+{
+    const int               along = jo_fixed2int(r->along + k * r->along_step);
+
+    return (along > -r->margin && JO_ABS(jo_fixed2int(r->side + k * r->side_step)) < along * r->view_tan / 16 + r->margin);
+}
+
+/** @brief The points of a row in the field of view: they follow each other, only the ones around the two ends are checked
+ *  @param r Row
+ *  @param count Points of the row
+ *  @param first The first one (input: a guess, the one of the row before), count: none
+ *  @param last The last one (input: a guess)
+ */
+static void                 find_in_view(const view_row * const r, const int count, int * const first, int * const last)
+{
+    int                     f;
+    int                     l;
+
+    // (the whole row behind the camera)
+    if (jo_fixed2int(JO_MAX(r->along, r->along + (count - 1) * r->along_step)) <= -r->margin)
+    {
+        *first = count;
+        return;
+    }
+    f = JO_MIN(*first, count - 1);
+    if (is_in_view(r, f))
+        while (f > 0 && is_in_view(r, f - 1))
+            --f;
+    else
+    {
+        l = f;
+        while (f < count && !is_in_view(r, f))
+            ++f;
+        if (f == count)
+            for (JO_ZERO(f); !is_in_view(r, f); ++f)
+                if (f == l)
+                {
+                    *first = count;
+                    return;
+                }
+    }
+    l = JO_CLAMP(*last, f, count - 1);
+    if (is_in_view(r, l))
+        while (l < count - 1 && is_in_view(r, l + 1))
+            ++l;
+    else
+        while (!is_in_view(r, l))
+            --l;
+    *first = f;
+    *last = l;
+}
+
 /** @brief The vertices of each row of a level in the field of view (the test of level_ranges() with a margin of one more
  *  quad, and one more vertex on each side: the slopes of the light), see span_first */
 static void                 level_spans(const jo_water * const w, level_data * const g)
 {
-    int                     i;
+    view_row                r;
     int                     j;
     int                     first;
     int                     last;
     int                     dx;
     int                     dz;
-    int                     margin;
-    jo_fixed                along;
-    jo_fixed                side;
-    jo_fixed                ax;
-    jo_fixed                sx;
 
-    margin = 3 * g->cell + JO_ABS(w->cam_y);
-    ax = g->cell * w->forward_x;
-    sx = g->cell * w->forward_z;
+    r.margin = 3 * g->cell + JO_ABS(w->cam_y);
+    r.view_tan = w->view_tan;
+    r.along_step = g->cell * w->forward_x;
+    r.side_step = g->cell * w->forward_z;
+    dx = g->origin_x - w->cam_x;
+    JO_ZERO(first);
+    last = g->cells;
     for (JO_ZERO(j); j <= g->cells; ++j)
     {
-        dx = g->origin_x - w->cam_x;
         dz = g->origin_z + j * g->cell - w->cam_z;
-        along = dx * w->forward_x + dz * w->forward_z;
-        side = dx * w->forward_z - dz * w->forward_x;
-        first = -1;
-        last = -1;
-        for (JO_ZERO(i); i <= g->cells; ++i, along += ax, side += sx)
-            if (jo_fixed2int(along) > -margin && JO_ABS(jo_fixed2int(side)) < jo_fixed2int(along) * w->view_tan / 16 + margin)
-            {
-                if (first < 0)
-                    first = i;
-                last = i;
-            }
-        if (first < 0)
+        r.along = dx * w->forward_x + dz * w->forward_z;
+        r.side = dx * w->forward_z - dz * w->forward_x;
+        find_in_view(&r, g->cells + 1, &first, &last);
+        if (first > g->cells)
         {
             JO_ZERO(g->span_first[j]);
             JO_ZERO(g->span_end[j]);
@@ -2846,67 +3108,108 @@ void                        jo_water_update(jo_water * const w, const int frame,
     jo_profile_end(JO_PROFILE_USER(1));
 }
 
-/** @brief The quads of a level in the field of view, without its hole (the engine transforms only the points of the
- *  quads drawn: the quads behind the camera and on the sides cost nothing)
- *  @return Number of ranges
- */
-static int                  level_ranges(const jo_water * const w, const level_data * const g, jo_3d_polygon_range * const ranges)
+/** @brief The quads of a level in the field of view and their vertices: at most 2 ranges per row (the hole between them) */
+typedef struct
 {
-    int                     count;
-    int                     i;
+    jo_3d_polygon_range     quads[2 * JO_WATER_MAX_CELLS];
+    jo_3d_polygon_range     points[2 * (JO_WATER_MAX_CELLS + 1)];
+    int                     quad_ranges;
+    int                     point_ranges;
+}                           level_view;
+
+/** @brief Add the vertices of a row used by its quads and by the quads of the row before, without the ones inside of the hole
+ *  @param g Level
+ *  @param v Ranges (updated)
+ *  @param j Row
+ *  @param first First vertex
+ *  @param end After the last vertex
+ */
+static void                 add_row_points(const level_data * const g, level_view * const v, const int j, const int first, const int end)
+{
+    const int               row = j * (g->cells + 1);
+    const int               hole_first = g->hole_i + 1;
+    const int               hole_end = g->hole_i + g->hole_cells;
+
+    if (g->hole_i < 0 || j <= g->hole_j || j >= g->hole_j + g->hole_cells || end <= hole_first || first >= hole_end)
+    {
+        jo_3d_add_polygon_range(v->points, &v->point_ranges, row + first, end - first);
+        return;
+    }
+    jo_3d_add_polygon_range(v->points, &v->point_ranges, row + first, hole_first - first);
+    jo_3d_add_polygon_range(v->points, &v->point_ranges, row + hole_end, end - hole_end);
+}
+
+/** @brief The quads of a level in the field of view and their vertices
+ *  @param v Ranges (output)
+ */
+static void                 level_ranges(const jo_water * const w, const level_data * const g, level_view * const v)
+{
+    view_row                r;
     int                     j;
     int                     first;
+    int                     last;
+    int                     hole_end;
     int                     dx;
     int                     dz;
-    int                     along;
-    int                     side;
-    int                     margin;
-    jo_fixed                ax;
-    jo_fixed                sx;
+    int                     before_first;
+    int                     before_last;
 
-    JO_ZERO(count);
+    JO_ZERO(v->quad_ranges);
+    JO_ZERO(v->point_ranges);
     // (the center of a quad: in the view if along > -margin and |side| < along x view_tan + margin; along a row, x goes
     // up by a cell: the products go up by the same steps)
     // (looking down from high up, the bottom of the screen shows the sea under the camera: a margin as big as the height)
-    margin = 2 * g->cell + JO_ABS(w->cam_y);
-    ax = g->cell * w->forward_x;
-    sx = g->cell * w->forward_z;
+    r.margin = 2 * g->cell + JO_ABS(w->cam_y);
+    r.view_tan = w->view_tan;
+    r.along_step = g->cell * w->forward_x;
+    r.side_step = g->cell * w->forward_z;
+    dx = g->origin_x + g->cell / 2 - w->cam_x;
+    hole_end = g->hole_i + g->hole_cells;
+    // (a row without quads: the first one after the last one)
+    before_first = g->cells;
+    before_last = -1;
     for (JO_ZERO(j); j < g->cells; ++j)
     {
-        dx = g->origin_x + g->cell / 2 - w->cam_x;
-        dz = g->origin_z + j * g->cell + g->cell / 2 - w->cam_z;
-        along = dx * w->forward_x + dz * w->forward_z;
-        side = dx * w->forward_z - dz * w->forward_x;
-        first = -1;
-        for (JO_ZERO(i); i <= g->cells; ++i, along += ax, side += sx)
+        first = g->cells;
+        last = -1;
+        // (the vertices of the row in the field of view: the quads are between them, see level_spans())
+        if (g->span_first[j] < g->span_end[j])
         {
-            if (i < g->cells && !(g->hole_i >= 0 && j >= g->hole_j && j < g->hole_j + g->hole_cells && i >= g->hole_i &&
-                                  i < g->hole_i + g->hole_cells) &&
-                jo_fixed2int(along) > -margin && JO_ABS(jo_fixed2int(side)) < jo_fixed2int(along) * w->view_tan / 16 + margin)
-            {
-                if (first < 0)
-                    first = i;
-                continue;
-            }
-            if (first >= 0)
-                jo_3d_add_polygon_range(ranges, &count, j * g->cells + first, i - first);
-            first = -1;
+            dz = g->origin_z + j * g->cell + g->cell / 2 - w->cam_z;
+            r.along = dx * w->forward_x + dz * w->forward_z;
+            r.side = dx * w->forward_z - dz * w->forward_x;
+            first = g->span_first[j];
+            last = g->span_end[j] - 1;
+            find_in_view(&r, g->cells, &first, &last);
+            if (first >= g->cells)
+                last = -1;
         }
+        if (JO_MAX(last, before_last) >= 0)
+            add_row_points(g, v, j, JO_MIN(first, before_first), JO_MAX(last, before_last) + 2);
+        before_first = first;
+        before_last = last;
+        if (g->hole_i < 0 || j < g->hole_j || j >= g->hole_j + g->hole_cells || first >= hole_end || last < g->hole_i)
+        {
+            jo_3d_add_polygon_range(v->quads, &v->quad_ranges, j * g->cells + first, last + 1 - first);
+            continue;
+        }
+        jo_3d_add_polygon_range(v->quads, &v->quad_ranges, j * g->cells + first, g->hole_i - first);
+        jo_3d_add_polygon_range(v->quads, &v->quad_ranges, j * g->cells + hole_end, last + 1 - hole_end);
     }
-    return (count);
+    if (before_last >= 0)
+        add_row_points(g, v, g->cells, before_first, before_last + 2);
 }
 
 /** @brief Draw a level on the master CPU */
 static void                 level_draw(const level_data * const g)
 {
-    jo_3d_polygon_range     ranges[3 * JO_WATER_MAX_CELLS];
-    int                     count;
+    level_view              view;
 
-    count = level_ranges(current, g, ranges);
+    level_ranges(current, g, &view);
     jo_3d_push_matrix();
     {
         jo_3d_translate_matrix(g->origin_x, 0, g->origin_z);
-        jo_3d_mesh_draw_ranges(g->mesh, g->mesh->data.point_count, ranges, count);
+        jo_3d_mesh_draw_points_ranges(g->mesh, view.points, view.point_ranges, view.quads, view.quad_ranges);
     }
     jo_3d_pop_matrix();
 }
@@ -2969,9 +3272,8 @@ static void                 (*slave_objects)(void);
 /** @brief The job of the slave CPU: the edges and the gouraud tables of the first levels (the most quads), then draw them */
 static void                 slave_draw(void)
 {
-    jo_3d_polygon_range     ranges[3 * JO_WATER_MAX_CELLS];
+    level_view              view;
     const level_data        *g;
-    int                     count;
     int                     k;
 
     for (k = current->slave_draw_levels - 1; k >= 0; --k)
@@ -2981,10 +3283,10 @@ static void                 slave_draw(void)
     for (JO_ZERO(k); k < current->slave_draw_levels; ++k)
     {
         g = &current->levels[k];
-        count = level_ranges(current, g, ranges);
+        level_ranges(current, g, &view);
         jo_3d_slave_push_matrix();
         jo_3d_slave_translate_matrix_fixed(jo_int2fixed(g->origin_x), 0, jo_int2fixed(g->origin_z));
-        jo_3d_slave_mesh_draw_ranges(g->mesh, g->mesh->data.point_count, ranges, count);
+        jo_3d_slave_mesh_draw_points_ranges(g->mesh, view.points, view.point_ranges, view.quads, view.quad_ranges);
         jo_3d_slave_pop_matrix();
     }
     // (the objects under the water: after the water, see water_objects.c)

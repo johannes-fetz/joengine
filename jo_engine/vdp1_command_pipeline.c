@@ -1178,6 +1178,103 @@ static unsigned short                   *jo_vdp1_off_screen_window_last(const jo
     return (result);
 }
 
+/** @brief See __jo_vdp1_set_off_screen_drawn(): the function, the left of the first cell, the parts of the rows of a frame */
+static jo_vdp1_off_screen_drawn         __jo_vdp1_off_screen_function = JO_NULL;
+static int                              __jo_vdp1_off_screen_left = 0;
+static jo_vdp1_row_span                 __jo_vdp1_off_screen_rows[JO_VDP1_OFF_SCREEN_ROWS];
+
+void                                    __jo_vdp1_set_off_screen_drawn(const jo_vdp1_off_screen_drawn drawn, const int left)
+{
+    JO_SHARED(__jo_vdp1_off_screen_left) = left;
+    JO_SHARED(__jo_vdp1_off_screen_function) = drawn;
+}
+
+/** @brief The box of a command of the off screen window added to the parts of the rows drawn (see jo_vdp1_off_screen_drawn)
+ *  @param c Command
+ *  @param w Its window
+ *  @param left The left of the first cell (pixels of the frame buffer)
+ */
+static void                             jo_vdp1_add_off_screen_box(const jo_vdp1_command * const c, const jo_vdp1_window * const w, const int left)
+{
+    const unsigned int                  function = c->ctrl & JO_VDP1_DIRECTION_FUNCTION_MASK;
+    jo_vdp1_row_span                    *row;
+    int                                 x0;
+    int                                 y0;
+    int                                 x1;
+    int                                 y1;
+    int                                 first;
+    int                                 end;
+
+    // (a polygon or a line of the transparent color erases: the clear, the masks)
+    if (function >= JO_VDP1_CMD_POLYGON && c->colr == JO_COLOR_Transparent)
+        return;
+    if (function == JO_VDP1_CMD_DISTORTED_SPRITE || function == JO_VDP1_CMD_POLYGON || function == JO_VDP1_CMD_POLYLINE)
+    {
+        x0 = JO_MIN(JO_MIN(c->xa, c->xb), JO_MIN(c->xc, c->xd)) + w->origin_x;
+        x1 = JO_MAX(JO_MAX(c->xa, c->xb), JO_MAX(c->xc, c->xd)) + w->origin_x;
+        y0 = JO_MIN(JO_MIN(c->ya, c->yb), JO_MIN(c->yc, c->yd)) + w->origin_y;
+        y1 = JO_MAX(JO_MAX(c->ya, c->yb), JO_MAX(c->yc, c->yd)) + w->origin_y;
+        x0 = JO_MAX(x0, w->left);
+        x1 = JO_MIN(x1, w->right);
+        y0 = JO_MAX(y0, w->top);
+        y1 = JO_MIN(y1, w->bottom);
+    }
+    else
+    {
+        // (the other sprites and the lines: the whole window)
+        x0 = w->left;
+        x1 = w->right;
+        y0 = w->top;
+        y1 = w->bottom;
+    }
+    x0 = JO_MAX(x0 - left, 0);
+    x1 -= left;
+    y1 = JO_MIN(y1, JO_VDP1_OFF_SCREEN_ROWS - 1);
+    if (x1 < x0 || y0 < 0)
+        return;
+    first = (int)((unsigned int)x0 >> JO_VDP1_SPAN_SHIFT);
+    end = (int)((unsigned int)x1 >> JO_VDP1_SPAN_SHIFT) + 1;
+    for (row = &__jo_vdp1_off_screen_rows[y0]; y0 <= y1; ++y0, ++row)
+    {
+        if (row->end == 0 || first < row->first)
+            row->first = (unsigned char)first;
+        if (end > row->end)
+            row->end = (unsigned char)end;
+    }
+}
+
+/** @brief Give the parts of the off screen window drawn by a frame (see __jo_vdp1_set_off_screen_drawn())
+ *  @param frame Frame
+ *  @param order Its commands in the order they are sent
+ */
+static void                             jo_vdp1_give_off_screen_rows(const jo_vdp1_frame * const frame, const unsigned short * const order)
+{
+    const jo_vdp1_off_screen_drawn      drawn = JO_SHARED(__jo_vdp1_off_screen_function);
+    const int                           left = JO_SHARED(__jo_vdp1_off_screen_left);
+    unsigned int                        window;
+    unsigned int                        command;
+    unsigned int                        i;
+
+    if (drawn == JO_NULL)
+        return;
+    // (the commands of the slave CPU may still be copied by the DMA)
+    jo_dma_wait();
+    jo_memset(__jo_vdp1_off_screen_rows, 0, sizeof(__jo_vdp1_off_screen_rows));
+    for (i = frame->count; i > 0; --i)
+    {
+        command = order != JO_NULL ? order[i - 1] : i - 1;
+        window = frame->window[command];
+        if (jo_vdp1_is_off_screen_window(frame, window))
+            jo_vdp1_add_off_screen_box(&frame->commands[command],
+                                       window < JO_VDP1_WINDOW_COUNT ? &frame->windows[window] : &frame->window_change_state[window - JO_VDP1_WINDOW_COUNT],
+                                       left);
+        // (the commands of the off screen window are the last ones, see jo_vdp1_off_screen_window_last())
+        else if (order != JO_NULL && !frame->windows_apart)
+            break;
+    }
+    drawn(frame->tag, __jo_vdp1_off_screen_rows);
+}
+
 /** @brief Add a transfer to the indirect table of the SCU DMA (the transfers of consecutive sources are merged)
  *  @param table Table
  *  @param entries Entries of the table (updated)
@@ -1454,6 +1551,7 @@ static void                             jo_vdp1_send_frame(void *argument)
         order = jo_vdp1_group_windows(frame, order, &windows);
     else if (order != JO_NULL && frame->off_screen_apart)
         order = jo_vdp1_off_screen_window_last(frame, order);
+    jo_vdp1_give_off_screen_rows(frame, order);
     jo_profile_end(JO_PROFILE_VDP1_SORT);
     jo_profile_count(JO_PROFILE_VDP1_COMMANDS, n);
     jo_profile_begin(JO_PROFILE_VDP1_WAIT);
@@ -1976,6 +2074,11 @@ void                                    __jo_vdp1_wait_previous_table(const unsi
 unsigned int                            __jo_vdp1_frame_tag(void)
 {
     return (__jo_vdp1_building_tag);
+}
+
+unsigned int                            __jo_vdp1_drawn_frame_tag(void)
+{
+    return (JO_SHARED(__jo_vdp1_taken_tag));
 }
 
 bool                                    __jo_vdp1_displayed_frame_changed(unsigned int * const tag)

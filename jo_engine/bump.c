@@ -297,7 +297,15 @@ static  __jo_force_inline void              jo_bump_in_polygon(jo_fixed axes[3][
 /** @brief A color component: the material lit, the highlight added */
 static  __jo_force_inline int               jo_bump_component(const int material, const int brightness, const int highlight)
 {
-    return (JO_MIN(((material * brightness) >> JO_BUMP_BRIGHTNESS_SHIFT) + highlight, JO_BUMP_COMPONENT_MAX));
+    return (JO_MIN((int)((unsigned int)(material * brightness) >> JO_BUMP_BRIGHTNESS_SHIFT) + highlight, JO_BUMP_COMPONENT_MAX));
+}
+
+/** @brief A product of positive numbers of Q14 back to Q14
+ *  @remarks x >> JO_BUMP_NORMAL_SHIFT (x under 2^30): 3 instructions, the signed shift was a call of libgcc
+ */
+static  __jo_force_inline int               jo_bump_normal_product(const int x)
+{
+    return ((int)JO_DIV_BY_65536((unsigned int)x << (16 - JO_BUMP_NORMAL_SHIFT)));
 }
 
 void                                        jo_bump_mesh_light(const jo_bump_mesh * const bump)
@@ -332,8 +340,8 @@ void                                        jo_bump_mesh_light(const jo_bump_mes
         jo_bump_in_polygon(bump->axes[polygon], &light, to_light);
         // (the polygon turned away from the light: the ambient light only; near its edge the light fades out)
         terminator = JO_MIN(JO_MAX(to_light[2], 0) << JO_BUMP_TERMINATOR_SHIFT, JO_BUMP_NORMAL_ONE);
-        diffuse = (__jo_bump_diffuse * terminator) >> JO_BUMP_NORMAL_SHIFT;
-        specular = (__jo_bump_specular * terminator) >> JO_BUMP_NORMAL_SHIFT;
+        diffuse = jo_bump_normal_product(__jo_bump_diffuse * terminator);
+        specular = jo_bump_normal_product(__jo_bump_specular * terminator);
         // (the highlight: the half vector between the light and the camera)
         view.x = eye.x - bump->centers[polygon][0];
         view.y = eye.y - bump->centers[polygon][1];
@@ -349,14 +357,14 @@ void                                        jo_bump_mesh_light(const jo_bump_mes
         {
             const short *n = material->normal[i];
 
-            d = (n[0] * to_light[0] + n[1] * to_light[1] + n[2] * to_light[2]) >> JO_BUMP_NORMAL_SHIFT;
-            s = (n[0] * to_half[0] + n[1] * to_half[1] + n[2] * to_half[2]) >> JO_BUMP_NORMAL_SHIFT;
-            d = JO_MAX(d, 0);
-            s = JO_MAX(s, 0);
-            for (JO_ZERO(k); k < __jo_bump_shininess; ++k)
-                s = (s * s) >> JO_BUMP_NORMAL_SHIFT;
-            brightness = __jo_bump_ambient + ((diffuse * d) >> JO_BUMP_NORMAL_SHIFT);
-            highlight = (specular * s) >> JO_BUMP_NORMAL_SHIFT;
+            d = n[0] * to_light[0] + n[1] * to_light[1] + n[2] * to_light[2];
+            s = n[0] * to_half[0] + n[1] * to_half[1] + n[2] * to_half[2];
+            d = jo_bump_normal_product(JO_MAX(d, 0));
+            s = jo_bump_normal_product(JO_MAX(s, 0));
+            for (k = __jo_bump_shininess; k > 0; --k)
+                s = jo_bump_normal_product(s * s);
+            brightness = __jo_bump_ambient + jo_bump_normal_product(diffuse * d);
+            highlight = jo_bump_normal_product(specular * s);
             colors[i] = JO_COLOR_RGB(jo_bump_component(material->color[i][0], brightness, highlight),
                                      jo_bump_component(material->color[i][1], brightness, highlight),
                                      jo_bump_component(material->color[i][2], brightness, highlight));

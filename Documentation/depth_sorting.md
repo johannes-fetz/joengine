@@ -17,7 +17,7 @@ The key is the depth of a point of the polygon in the view (Z of the camera, in 
 | Center (default) | `jo_sort center` | The center of the 4 corners | Most polygons |
 | `JO_3D_SORT_MIN` | `jo_sort min` | The nearest corner | What must stay in front of what it touches: a shadow on the ground, the side of a wheel, a sign 1 or 2 cm from a wall |
 | `JO_3D_SORT_MAX` | `jo_sort max` | The farthest corner | What must stay behind: a floor, a road, the ground, the dark inside behind a window |
-| `JO_3D_SORT_PREVIOUS` | `jo_sort previous` | The key of the polygon before it in the model | A decal over the face before it (a slow loop: avoid it on big models) |
+| `JO_3D_SORT_PREVIOUS` | `jo_sort previous` | The key of the polygon before it in the model | A decal over the face before it, an object sorted as a whole (as the one drawn before it) |
 
 A textured polygon near the camera is drawn in parts (the subdivision of its texture): with `JO_3D_SORT_MIN` and
 `JO_3D_SORT_MAX`, all its parts take the key of the whole polygon; with the center, each part is sorted on its own center.

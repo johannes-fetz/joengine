@@ -151,6 +151,7 @@ typedef struct
     short                           center[3];      // World units (the integer part of a jo_fixed: 16 bits)
     short                           radius;         // World units (0: a polygon the lights don't shade)
     short                           normal[3];      // Unit vector x 256
+    unsigned short                  polygon;        // Its index in the mesh
 }                                   jo_point_light_shape;
 
 /** @brief The polygons of a mesh in a grid on the ground (x, z: their middle): a light reads only the cells in its reach */
@@ -163,8 +164,7 @@ typedef struct
     int                             nx;             // Cells along x, along z
     int                             nz;
     int                             radius;         // The biggest sphere of a polygon (world units)
-    unsigned short                  *start;         // The first polygon of each cell in polygons (nx x nz + 1)
-    unsigned short                  *polygons;      // The polygons, cell by cell
+    unsigned short                  *start;         // The first polygon of each cell in the shapes of the mesh (nx x nz + 1)
 }                                   jo_point_light_grid;
 
 /** @brief The light of a light on a polygon (gouraud units x 64 at the intensity 256, color white) */
@@ -187,6 +187,7 @@ typedef struct
     int                             detail_capacity;
     unsigned short                  mesh_first[JO_MAX_POINT_LIGHT_MESHES];
     unsigned short                  mesh_entries[JO_MAX_POINT_LIGHT_MESHES];
+    unsigned short                  mesh_near[JO_MAX_POINT_LIGHT_MESHES];
 }                                   jo_point_light_ahead;
 
 typedef struct
@@ -236,6 +237,8 @@ typedef struct
     int                             detail_capacity;
     unsigned short                  mesh_first[JO_MAX_POINT_LIGHT_MESHES];      // The entries of each mesh
     unsigned short                  mesh_entries[JO_MAX_POINT_LIGHT_MESHES];
+    unsigned short                  mesh_near[JO_MAX_POINT_LIGHT_MESHES];       // The first ones of them: the polygons it doesn't
+                                                                                // light weakly (see JO_POINT_LIGHT_FAR_GAIN)
     short                           applied[JO_MAX_POINT_LIGHT_MESHES];         // Intensity in the sums of the polygons of each mesh
     short                           applied_far[JO_MAX_POINT_LIGHT_MESHES];     // ...of its polygons it lights weakly (see
                                                                                 // JO_POINT_LIGHT_FAR_GAIN)
@@ -572,9 +575,14 @@ static void                         jo_point_light_write_detail(const jo_point_l
 /** @brief Write the colors of the corners of a polygon (its colors plus its lights) in the copy of the tables of its mesh
  *  @param p Polygon
  *  @param table Its table in the copy
+ *  @remarks Not inlined: everything stays in registers
  */
-static  __jo_force_inline void      jo_point_light_write_corners(const jo_point_light_polygon * const p, jo_color * const table)
+static __attribute__((noinline)) void   jo_point_light_write_corners(const jo_point_light_polygon * const p, jo_color * const table)
 {
+    // (the highest sums: the sums are compared before they are shifted)
+    const unsigned int              top_r = ((unsigned int)p->top[0] << 16) | 0xffff;
+    const unsigned int              top_g = ((unsigned int)p->top[1] << 16) | 0xffff;
+    const unsigned int              top_b = ((unsigned int)p->top[2] << 16) | 0xffff;
     unsigned int                    r;
     unsigned int                    g;
     unsigned int                    b;
@@ -593,11 +601,14 @@ static  __jo_force_inline void      jo_point_light_write_corners(const jo_point_
             g += ((d >> JO_POINT_LIGHT_DYNAMIC_BITS) & JO_POINT_LIGHT_DYNAMIC_MASK) << JO_POINT_LIGHT_DYNAMIC_SHIFT;
             b += (d >> (2 * JO_POINT_LIGHT_DYNAMIC_BITS)) << JO_POINT_LIGHT_DYNAMIC_SHIFT;
         }
+        if (r > top_r)
+            r = top_r;
+        if (g > top_g)
+            g = top_g;
+        if (b > top_b)
+            b = top_b;
         // (the sums are positive: logical shifts)
-        r >>= 16;
-        g >>= 16;
-        b >>= 16;
-        table[j] = (jo_color)(0x8000 | (JO_MIN(b, p->top[2]) << 10) | (JO_MIN(g, p->top[1]) << 5) | JO_MIN(r, p->top[0]));
+        table[j] = (jo_color)(0x8000 | (((((b >> 16) << 5) | (g >> 16)) << 5) | (r >> 16)));
     }
 }
 
@@ -706,105 +717,112 @@ static void                         jo_point_light_apply_detail(const short * co
     }
 }
 
+static  __jo_force_inline void      jo_point_light_add_corner(int * const sum, const int gain, const int r, const int g, const int b)
+{
+    sum[0] += gain * r;
+    sum[1] += gain * g;
+    sum[2] += gain * b;
+}
+
+/** @brief The change of the light of a light on some polygons added to their sums: their gains x the change
+ *  @param e First entry
+ *  @param count Entry count
+ *  @param change Change of each component (see jo_point_light_component())
+ *  @remarks Not inlined: the 3 changes and the pointers in registers
+ */
+static __attribute__((noinline)) void   jo_point_light_add_change(const jo_point_light_entry *e, int count, const int * const change)
+{
+    const int                       r = change[0];
+    const int                       g = change[1];
+    const int                       b = change[2];
+    jo_point_light_polygon          *p;
+
+    for (; count > 0; --count, ++e)
+    {
+        p = &__jo_point_light_polygons[e->polygon];
+        jo_point_light_add_corner(p->sum[0], e->gain[0], r, g, b);
+        jo_point_light_add_corner(p->sum[1], e->gain[1], r, g, b);
+        jo_point_light_add_corner(p->sum[2], e->gain[2], r, g, b);
+        jo_point_light_add_corner(p->sum[3], e->gain[3], r, g, b);
+        if (!p->dirty)
+            jo_point_light_touch(e->polygon);
+    }
+}
+
+/** @brief A component of the color of a light at an intensity: x a gain, gouraud units x 65536 (a gain: gouraud units x 64 at
+ *  the intensity 256, a component: 0 to 255). A whole number for each color and intensity: what was added to the sums is
+ *  taken off exactly
+ *  @param component Component of the color (0 to 255)
+ *  @param intensity Intensity
+ */
+static  __jo_force_inline int       jo_point_light_component(const int component, const int intensity)
+{
+    return ((int)((unsigned int)(component * intensity) >> 6));
+}
+
 /** @brief The light of a light on the polygons of a mesh at another intensity or color: the difference is added to their
- *  sums (the light of a corner is the gain x the color / 64 (rounded down) x the intensity: computed again for the light in
- *  the sums, taken off exactly)
+ *  sums (the light of a corner is its gain x each component of the color at the intensity, see jo_point_light_component())
  *  @param l Light
  *  @param m Mesh
  *  @param intensity Intensity (0: its light is removed)
  */
 static void                         jo_point_light_apply(jo_point_light * const l, const int m, const int intensity)
 {
-    jo_point_light_polygon          *p;
+    const int                       color[3] = {l->r, l->g, l->b};
+    const jo_point_light_entry      *entries;
     const jo_point_light_entry      *e;
-    const unsigned char             *old;
-    unsigned char                   near_color[3];
-    unsigned char                   far_color[3];
-    const unsigned int              r = (unsigned int)l->r;
-    const unsigned int              g = (unsigned int)l->g;
-    const unsigned int              b = (unsigned int)l->b;
+    const jo_point_light_polygon    *p;
+    unsigned char                   *applied;
     const int                       near_before = l->applied[m];
     const int                       far_before = l->applied_far[m];
+    int                             change[3];
     int                             detail_change[3];
-    int                             before;
-    int                             change;
+    int                             difference;
     int                             i;
     int                             j;
-    unsigned int                    gain;
     bool                            near_changed;
     bool                            far_changed;
-    bool                            recolored;
 
     near_changed = near_before != intensity || (intensity != 0 && jo_point_light_color_changed(l, l->applied_color[m]));
     far_changed = far_before != intensity || (intensity != 0 && jo_point_light_color_changed(l, l->applied_far_color[m]));
     // (the polygons it lights weakly: when its light moved enough, when it is switched off or on)
     if (far_changed && intensity != 0 && far_before != 0)
     {
-        change = jo_point_light_far_change(l, m, intensity);
-        if (change < JO_POINT_LIGHT_FAR_CHANGE ||
-            (change < 2 * JO_POINT_LIGHT_FAR_CHANGE && (__jo_point_light_update_count + (unsigned int)m) % JO_POINT_LIGHT_FAR_TURNS != 0))
+        difference = jo_point_light_far_change(l, m, intensity);
+        if (difference < JO_POINT_LIGHT_FAR_CHANGE ||
+            (difference < 2 * JO_POINT_LIGHT_FAR_CHANGE && (__jo_point_light_update_count + (unsigned int)m) % JO_POINT_LIGHT_FAR_TURNS != 0))
             far_changed = false;
     }
-    if (!near_changed && !far_changed)
-        return;
-    for (j = 0; j < 3; ++j)
+    entries = &l->entries[l->mesh_first[m]];
+    if (near_changed)
     {
-        near_color[j] = l->applied_color[m][j];
-        far_color[j] = l->applied_far_color[m][j];
+        applied = l->applied_color[m];
+        for (j = 0; j < 3; ++j)
+        {
+            change[j] = jo_point_light_component(color[j], intensity) - jo_point_light_component(applied[j], near_before);
+            detail_change[j] = color[j] * intensity - applied[j] * near_before;
+            applied[j] = (unsigned char)color[j];
+        }
+        l->applied[m] = (short)intensity;
+        jo_point_light_add_change(entries, l->mesh_near[m], change);
+        if (l->detail_count != 0)
+            for (i = 0, e = entries; i < l->mesh_near[m]; ++i, ++e)
+            {
+                p = &__jo_point_light_polygons[e->polygon];
+                if (e->detail != JO_POINT_LIGHT_NO_DETAIL && p->detail != JO_POINT_LIGHT_NO_DETAIL)
+                    jo_point_light_apply_detail(l->details[e->detail], __jo_point_light_shade_grids[p->detail].sums, detail_change);
+            }
     }
-    l->applied[m] = (short)intensity;
-    l->applied_color[m][0] = (unsigned char)r;
-    l->applied_color[m][1] = (unsigned char)g;
-    l->applied_color[m][2] = (unsigned char)b;
     if (far_changed)
     {
+        applied = l->applied_far_color[m];
+        for (j = 0; j < 3; ++j)
+        {
+            change[j] = jo_point_light_component(color[j], intensity) - jo_point_light_component(applied[j], far_before);
+            applied[j] = (unsigned char)color[j];
+        }
         l->applied_far[m] = (short)intensity;
-        l->applied_far_color[m][0] = (unsigned char)r;
-        l->applied_far_color[m][1] = (unsigned char)g;
-        l->applied_far_color[m][2] = (unsigned char)b;
-    }
-    detail_change[0] = (int)r * intensity - near_color[0] * near_before;
-    detail_change[1] = (int)g * intensity - near_color[1] * near_before;
-    detail_change[2] = (int)b * intensity - near_color[2] * near_before;
-    for (i = 0, e = &l->entries[l->mesh_first[m]]; i < l->mesh_entries[m]; ++i, ++e)
-    {
-        if ((e->gain[0] | e->gain[1] | e->gain[2] | e->gain[3]) < JO_POINT_LIGHT_FAR_GAIN && e->detail == JO_POINT_LIGHT_NO_DETAIL)
-        {
-            if (!far_changed)
-                continue;
-            old = far_color;
-            before = far_before;
-        }
-        else
-        {
-            if (!near_changed)
-                continue;
-            old = near_color;
-            before = near_before;
-        }
-        p = &__jo_point_light_polygons[e->polygon];
-        recolored = before != 0 && (old[0] != r || old[1] != g || old[2] != b);
-        // (gain: gouraud units x 64 at the intensity 256; x the color / 64, x the intensity: gouraud units x 65536.
-        // A logical shift: an arithmetic shift is a call of the library)
-        if (recolored)
-            for (j = 0; j < 4; ++j)
-            {
-                gain = e->gain[j];
-                p->sum[j][0] += (int)((gain * r) >> 6) * intensity - (int)((gain * old[0]) >> 6) * before;
-                p->sum[j][1] += (int)((gain * g) >> 6) * intensity - (int)((gain * old[1]) >> 6) * before;
-                p->sum[j][2] += (int)((gain * b) >> 6) * intensity - (int)((gain * old[2]) >> 6) * before;
-            }
-        else
-            for (j = 0; j < 4; ++j)
-            {
-                gain = e->gain[j];
-                p->sum[j][0] += (int)((gain * r) >> 6) * (intensity - before);
-                p->sum[j][1] += (int)((gain * g) >> 6) * (intensity - before);
-                p->sum[j][2] += (int)((gain * b) >> 6) * (intensity - before);
-            }
-        if (e->detail != JO_POINT_LIGHT_NO_DETAIL && p->detail != JO_POINT_LIGHT_NO_DETAIL)
-            jo_point_light_apply_detail(l->details[e->detail], __jo_point_light_shade_grids[p->detail].sums, detail_change);
-        jo_point_light_touch(e->polygon);
+        jo_point_light_add_change(&entries[l->mesh_near[m]], l->mesh_entries[m] - l->mesh_near[m], change);
     }
 }
 
@@ -1226,11 +1244,8 @@ static void                         jo_point_light_free_shapes(const int m)
         jo_free(__jo_point_light_shapes[m]);
     if (__jo_point_light_grids[m].start != JO_NULL)
         jo_free(__jo_point_light_grids[m].start);
-    if (__jo_point_light_grids[m].polygons != JO_NULL)
-        jo_free(__jo_point_light_grids[m].polygons);
     __jo_point_light_shapes[m] = JO_NULL;
     __jo_point_light_grids[m].start = JO_NULL;
-    __jo_point_light_grids[m].polygons = JO_NULL;
 }
 
 /** @brief The cell of the grid of a mesh at a place on the ground, clamped to the grid
@@ -1248,31 +1263,15 @@ static void                         jo_point_light_cell_of(const jo_point_light_
     *cz = z <= grid->z0 ? 0 : JO_MIN(grid->nz - 1, (int)(((unsigned long long)(unsigned int)(z - grid->z0) * grid->inverse) >> 32));
 }
 
-/** @brief The grid of the polygons of a mesh (see jo_point_light_grid), from their spheres
+/** @brief The grid of the polygons of a mesh (see jo_point_light_grid), from their spheres: they are sorted cell by cell (a
+ *  light reads them in the order of the memory), without the polygons that the lights don't shade
  *  @return false if out of memory
  */
-/** @brief The polygons of a cell of a grid sorted by the height of their middle (an insertion sort: a few polygons, once) */
-static void                         jo_point_light_sort_cell(const jo_point_light_shape * const shapes, unsigned short * const polygons, const int count)
-{
-    unsigned short                  polygon;
-    int                             height;
-    int                             i;
-    int                             j;
-
-    for (i = 1; i < count; ++i)
-    {
-        polygon = polygons[i];
-        height = shapes[polygon].center[1];
-        for (j = i; j > 0 && shapes[polygons[j - 1]].center[1] > height; --j)
-            polygons[j] = polygons[j - 1];
-        polygons[j] = polygon;
-    }
-}
-
 static bool                         jo_point_light_make_grid(const int m, const int count)
 {
     jo_point_light_grid             *grid;
     const jo_point_light_shape      *shape;
+    jo_point_light_shape            *sorted;
     int                             x1;
     int                             z1;
     int                             cells;
@@ -1302,8 +1301,7 @@ static bool                         jo_point_light_make_grid(const int m, const 
     grid->nz = (z1 - grid->z0) / grid->cell + 1;
     cells = grid->nx * grid->nz;
     grid->start = (unsigned short *)jo_malloc((cells + 1) * (int)sizeof(unsigned short));
-    grid->polygons = (unsigned short *)jo_malloc(JO_MAX(count, 1) * (int)sizeof(unsigned short));
-    if (grid->start == JO_NULL || grid->polygons == JO_NULL)
+    if (grid->start == JO_NULL)
         return (false);
     // (a counting sort: the polygons of each cell counted, the starts summed, then the polygons placed)
     jo_memset(grid->start, 0, (cells + 1) * (int)sizeof(unsigned short));
@@ -1315,20 +1313,21 @@ static bool                         jo_point_light_make_grid(const int m, const 
         }
     for (k = 0; k < cells; ++k)
         grid->start[k + 1] += grid->start[k];
+    sorted = (jo_point_light_shape *)jo_malloc(JO_MAX(grid->start[cells], 1) * (int)sizeof(*sorted));
+    if (sorted == JO_NULL)
+        return (false);
     for (k = 0, shape = __jo_point_light_shapes[m]; k < count; ++k, ++shape)
         if (shape->radius != 0)
         {
             jo_point_light_cell_of(grid, shape->center[0], shape->center[2], &cx, &cz);
-            grid->polygons[grid->start[cz * grid->nx + cx]++] = (unsigned short)k;
+            sorted[grid->start[cz * grid->nx + cx]++] = *shape;
         }
+    jo_free(__jo_point_light_shapes[m]);
+    __jo_point_light_shapes[m] = sorted;
     // (the starts moved to the ends: back by one cell)
     for (k = cells; k > 0; --k)
         grid->start[k] = grid->start[k - 1];
     JO_ZERO(grid->start[0]);
-    // (the polygons of each cell sorted by the height of their middle: a dynamic light reads only those at its height, see
-    // jo_point_light_dynamic_add())
-    for (k = 0; k < cells; ++k)
-        jo_point_light_sort_cell(__jo_point_light_shapes[m], &grid->polygons[grid->start[k]], grid->start[k + 1] - grid->start[k]);
     return (true);
 }
 
@@ -1356,6 +1355,7 @@ static bool                         jo_point_light_make_shapes(const int m, cons
     for (k = 0, shape = __jo_point_light_shapes[m]; k < (int)mesh->data.polygon_count; ++k, ++shape)
     {
         JO_ZERO(shape->radius);
+        shape->polygon = (unsigned short)k;
         if (!(mesh->data.attributes[k].draw_mode & JO_VDP1_COLOR_CALC_GOURAUD) || mesh->data.attributes[k].gouraud_table == 0)
             continue;
         for (j = 0; j < 4; ++j)
@@ -1553,6 +1553,7 @@ bool                                jo_3d_point_lights_add_mesh(jo_3d_mesh * con
         __jo_point_lights[k].applied[m] = 0;
         __jo_point_lights[k].applied_far[m] = 0;
         __jo_point_lights[k].mesh_entries[m] = 0;
+        __jo_point_lights[k].mesh_near[m] = 0;
         jo_point_light_compute_now(&__jo_point_lights[k]);
     }
     return (true);
@@ -1790,7 +1791,8 @@ static  __jo_force_inline int       jo_point_light_facing(const jo_point_light *
 {
     int                             facing;
 
-    if (d[3] <= 0)
+    // (a light at a grazing angle taken in full: the face doesn't matter, no division)
+    if (d[3] <= 0 || (l->grazing >= 256 && l->grazing_cut <= 0))
         return (256);
     facing = jo_int_div(JO_ABS(n[0] * d[0] + n[1] * d[1] + n[2] * d[2]), d[3]);
     // (from the cut, the light rises from 0: a step there drew the edge of the light on a wall, from one corner to the
@@ -1850,6 +1852,43 @@ static  __jo_force_inline bool      jo_point_light_may_light_sphere(const jo_poi
     across = JO_MIN(across, 46340);
     lateral = dx * dx + dy * dy + dz * dz - along * along;
     return (lateral <= across * across);
+}
+
+/** @brief The next polygon that a light can light (see jo_point_light_may_light_sphere())
+ *  @param l Light
+ *  @param shape The first polygon to check
+ *  @param end The end of the polygons
+ *  @param range Reach of the light (world units)
+ *  @return end if none
+ *  @remarks Not inlined: most polygons are only checked, in registers
+ */
+static __attribute__((noinline)) const jo_point_light_shape     *jo_point_light_next_lit(const jo_point_light * const l, const jo_point_light_shape *shape,
+                                                                                        const jo_point_light_shape * const end, const int range)
+{
+    while (shape != end && !jo_point_light_may_light_sphere(l, shape, range))
+        ++shape;
+    return (shape);
+}
+
+/** @brief How far a light goes along an axis: its reach, less for a spot turned away from it (the cells of the grid beside
+ *  the cone are not read)
+ *  @param l Light
+ *  @param range Reach of the light (world units)
+ *  @param along The direction of the spot along this axis (x 256)
+ *  @return World units
+ */
+static int                          jo_point_light_axis_reach(const jo_point_light * const l, const int range, const int along)
+{
+    int                             cosine;
+
+    // (the angle between the axis and the nearest direction of the cone: a - b, a: from the axis to its middle, b: its half
+    // angle. cos(a - b) = cos a cos b + sin a sin b, x 65536)
+    if (!l->spot || along >= l->cos_outer)
+        return (range);
+    cosine = along * l->cos_outer + (int)(jo_sqrt((unsigned int)JO_MAX(65536 - along * along, 0)) *
+                                          jo_sqrt((unsigned int)JO_MAX(65536 - l->cos_outer * l->cos_outer, 0)));
+    // (rounded up: 2 / 256 for the sines. The lamp itself lights all around)
+    return (JO_MIN(range, JO_MAX(((JO_MAX(cosine, 0) >> 8) + 2) * range / 256, 0) + JO_POINT_LIGHT_LAMP_SIZE + 1));
 }
 
 /** @brief A polygon near the light for its size: no farther than JO_POINT_LIGHT_DETAIL_NEAR x its radius (farther, the light
@@ -2143,6 +2182,29 @@ static bool                         jo_point_light_entry_detail(jo_point_light *
     return (true);
 }
 
+/** @brief The entries of a mesh: the polygons that a light lights weakly after the others (see jo_point_light.mesh_near),
+ *  they are not read when they keep their light
+ *  @param l Light
+ *  @param m Mesh
+ */
+static void                         jo_point_light_sort_entries(jo_point_light * const l, const int m)
+{
+    jo_point_light_entry * const    entries = &l->entries[l->mesh_first[m]];
+    jo_point_light_entry            entry;
+    int                             near_count = 0;
+    int                             i;
+
+    for (i = 0; i < l->mesh_entries[m]; ++i)
+    {
+        entry = entries[i];
+        if ((entry.gain[0] | entry.gain[1] | entry.gain[2] | entry.gain[3]) < JO_POINT_LIGHT_FAR_GAIN && entry.detail == JO_POINT_LIGHT_NO_DETAIL)
+            continue;
+        entries[i] = entries[near_count];
+        entries[near_count++] = entry;
+    }
+    l->mesh_near[m] = (unsigned short)near_count;
+}
+
 /** @brief Compute the light of a light on the corners of the polygons of the meshes */
 static void                         jo_point_light_compute_entries(jo_point_light * const l, const bool ahead);
 
@@ -2253,181 +2315,231 @@ static void                         jo_point_light_dynamic_remove_mesh(jo_point_
     l->dynamic_count = count;
 }
 
+/** @brief A dynamic light and the points of the mesh it is added to (see jo_point_light_dynamic_add()) */
+typedef struct
+{
+    const jo_pos3D_fixed            *points;
+    unsigned short                  *stamps;        // The points computed for this mesh have its stamp
+    unsigned int                    *lights;        // Their light
+    unsigned int                    stamp;
+    int                             x;
+    int                             y;
+    int                             z;
+    unsigned int                    squared;        // The distance squared from which its light is 0
+    unsigned int                    inverse;        // 2^32 / its reach squared
+    unsigned int                    color[3];
+    int                             reach;          // The distance from which its light is 0
+    int                             mesh;
+    jo_point_light                  *light;
+}                                   jo_point_light_dynamic_source;
+
+/** @brief The light of a dynamic light on a point (red, green and blue packed, see JO_POINT_LIGHT_DYNAMIC_BITS)
+ *  @param s Light
+ *  @param point Point
+ */
+static __attribute__((noinline)) unsigned int   jo_point_light_dynamic_point(const jo_point_light_dynamic_source * const s, const jo_pos3D_fixed * const point)
+{
+    const int                       dx = jo_fixed2int(point->x) - s->x;
+    const int                       dy = jo_fixed2int(point->y) - s->y;
+    const int                       dz = jo_fixed2int(point->z) - s->z;
+    unsigned int                    q = (unsigned int)(dx * dx + dy * dy + dz * dz);
+
+    if (q >= s->squared)
+        return (0);
+    // (1 - distance^2 / reach^2, x 256, squared: the high word of a 64 bits product)
+    q = 256 - (unsigned int)(((unsigned long long)(q << 8) * s->inverse) >> 32);
+    q = (q * q) >> 8;
+    return (JO_MIN((s->color[0] * q) >> 10, JO_POINT_LIGHT_DYNAMIC_MAX) |
+            (JO_MIN((s->color[1] * q) >> 10, JO_POINT_LIGHT_DYNAMIC_MAX) << JO_POINT_LIGHT_DYNAMIC_BITS) |
+            (JO_MIN((s->color[2] * q) >> 10, JO_POINT_LIGHT_DYNAMIC_MAX) << (2 * JO_POINT_LIGHT_DYNAMIC_BITS)));
+}
+
+/** @brief The light of a dynamic light on the corners of a polygon, computed once for each point of a mesh
+ *  @param s Light
+ *  @param vertices Its 4 vertices
+ *  @param values Output: the light on each corner
+ *  @return All the values together (0: not lit)
+ *  @remarks Not inlined: in the loop on the polygons, the compiler kept nothing in registers
+ */
+static __attribute__((noinline)) unsigned int   jo_point_light_dynamic_corners(const jo_point_light_dynamic_source * const s,
+                                                                               const unsigned short *vertices, unsigned int *values)
+{
+    unsigned short * const          stamps = s->stamps;
+    unsigned int * const            lights = s->lights;
+    const unsigned int              stamp = s->stamp;
+    const unsigned int * const      end = values + 4;
+    unsigned int                    any = 0;
+    unsigned int                    vertex;
+
+    do
+    {
+        vertex = *vertices++;
+        if (stamps[vertex] != stamp)
+        {
+            stamps[vertex] = (unsigned short)stamp;
+            lights[vertex] = jo_point_light_dynamic_point(s, &s->points[vertex]);
+        }
+        any |= *values++ = lights[vertex];
+    }
+    while (values != end);
+    return (any);
+}
+
+/** @brief The distance squared from which the light of a dynamic light is 0 in the unit it is kept in, before its reach: its
+ *  last polygons are not computed for nothing
+ *  @param squared Its reach squared
+ *  @param brightest The biggest component of its color
+ *  @return Distance squared, 0: no light at all
+ */
+static unsigned int                 jo_point_light_dynamic_limit(const unsigned int squared, const unsigned int brightest)
+{
+    unsigned int                    q;
+    unsigned int                    step;
+
+    // (the light is brightest x (q^2 >> 8) >> 10, see jo_point_light_dynamic_point(): the biggest q that gives 0)
+    for (JO_ZERO(q), step = 256; step != 0; step >>= 1)
+        if (((brightest * (((q + step) * (q + step)) >> 8)) >> 10) == 0)
+            q += step;
+    return (q >= 256 ? 0 : JO_MIN(squared, ((squared >> 8) + 1) * (256 - q)));
+}
+
+/** @brief The light of a dynamic light added to a polygon in its reach
+ *  @param s Light
+ *  @param shape The polygon
+ */
+static __attribute__((noinline)) void   jo_point_light_dynamic_polygon(const jo_point_light_dynamic_source * const s, const jo_point_light_shape * const shape)
+{
+    jo_point_light * const          l = s->light;
+    jo_point_light_polygon          *p;
+    unsigned int                    *record;
+    unsigned int                    values[4];
+    int                             index;
+
+    if (jo_point_light_dynamic_corners(s, __jo_point_light_meshes[s->mesh]->data.polygons[shape->polygon].vertices, values) == 0 ||
+        (index = jo_point_light_polygon_index(s->mesh, shape->polygon)) < 0)
+        return;
+    p = &__jo_point_light_polygons[index];
+    p->dynamic[0] += values[0];
+    p->dynamic[1] += values[1];
+    p->dynamic[2] += values[2];
+    p->dynamic[3] += values[3];
+    if (!p->dynamic_lit)
+    {
+        p->dynamic_lit = true;
+        __jo_point_light_dynamic[__jo_point_light_dynamic_count++] = (unsigned short)index;
+    }
+    jo_point_light_touch(index);
+    if (__jo_point_light_dynamic_turns == 1 || (l->dynamic_count >= l->dynamic_capacity && !jo_point_light_dynamic_grow(l)))
+        return;
+    l->dynamic_polygons[l->dynamic_count] = (unsigned short)index;
+    record = l->dynamic_values[l->dynamic_count++];
+    record[0] = values[0];
+    record[1] = values[1];
+    record[2] = values[2];
+    record[3] = values[3];
+}
+
+/** @brief The light of a dynamic light added to the polygons of some cells of the grid of a mesh, one after the other
+ *  @param s Light
+ *  @param shape The first polygon of the first cell
+ *  @param end The end of the last cell
+ */
+static __attribute__((noinline)) void   jo_point_light_dynamic_cells(const jo_point_light_dynamic_source * const s, const jo_point_light_shape *shape,
+                                                                     const jo_point_light_shape * const end)
+{
+    const jo_3d_polygon_attribute * const   attributes = __jo_point_light_meshes[s->mesh]->data.attributes;
+    int                             dx;
+    int                             dy;
+    int                             dz;
+    int                             limit;
+
+    for (; shape != end; ++shape)
+    {
+        // (the height first: the cells are chosen by x and z)
+        limit = s->reach + shape->radius;
+        dy = s->y - shape->center[1];
+        if (JO_ABS(dy) > limit)
+            continue;
+        dx = s->x - shape->center[0];
+        if (JO_ABS(dx) > limit)
+            continue;
+        dz = s->z - shape->center[2];
+        if (JO_ABS(dz) > limit || dx * dx + dy * dy + dz * dz > limit * limit)
+            continue;
+        // (a face of one plane turned away from the light: the way from its middle to the light along its normal, the
+        // normal of a shape goes behind its face)
+        if (dx * shape->normal[0] + dy * shape->normal[1] + dz * shape->normal[2] >= 0 &&
+            attributes[shape->polygon].plane == JO_3D_SINGLE_PLANE)
+            continue;
+        jo_point_light_dynamic_polygon(s, shape);
+    }
+}
+
 /** @brief The light of a dynamic light added to the corners in its reach, on the meshes seen: strength x (1 - distance^2 /
  *  reach^2)^2 (reach: 2 x its radius; at its radius about half of its strength, like the other lights), computed once for
- *  each point of a mesh. No square root, no division, no ray: the faces turned away from it are not lit
+ *  each point of a mesh. No division per polygon, no ray: the faces turned away from it are not lit
  *  @param l Light
  *  @param first The first mesh
  *  @param last The last mesh
  */
 static void                         jo_point_light_dynamic_add(jo_point_light * const l, const int first, const int last)
 {
-    unsigned int                    *record;
-    const jo_3d_mesh                *mesh;
+    jo_point_light_dynamic_source   source;
     const jo_point_light_grid       *grid;
-    const jo_point_light_shape      *shape;
-    const jo_pos3D_fixed            *point;
-    const jo_3d_polygon             *polygons;
-    const jo_3d_polygon_attribute   *attributes;
     const jo_point_light_shape      *shapes;
-    const unsigned short            *cell;
-    unsigned short                  *stamps;
-    int                             *lights;
-    jo_point_light_polygon          *p;
-    unsigned int                    values[4];
-    unsigned int                    inverse;
+    const unsigned short            *start;
     unsigned int                    squared;
-    unsigned int                    stamp;
-    unsigned int                    any;
-    unsigned int                    q;
-    int                             color[3];
     int                             level;
-    int                             reach;
     int                             limit;
-    int                             lx;
-    int                             ly;
-    int                             lz;
-    int                             dx;
-    int                             dy;
-    int                             dz;
     int                             cx0;
     int                             cz0;
     int                             cx1;
     int                             cz1;
-    int                             cx;
     int                             cz;
-    int                             end;
-    int                             middle;
-    int                             lowest;
-    int                             highest;
-    int                             index;
-    int                             vertex;
     int                             m;
-    int                             i;
-    int                             j;
-    int                             k;
 
     level = (l->strength * jo_point_light_intensity(l)) >> 8;
-    color[0] = (level * l->r) >> 8;
-    color[1] = (level * l->g) >> 8;
-    color[2] = (level * l->b) >> 8;
-    if ((color[0] | color[1] | color[2]) == 0)
+    source.color[0] = (unsigned int)(level * l->r) >> 8;
+    source.color[1] = (unsigned int)(level * l->g) >> 8;
+    source.color[2] = (unsigned int)(level * l->b) >> 8;
+    source.reach = JO_MAX(JO_POINT_LIGHT_DYNAMIC_REACH_MIN, JO_MIN(l->radius * JO_POINT_LIGHT_DYNAMIC_RANGE, JO_POINT_LIGHT_DYNAMIC_REACH_MAX));
+    squared = (unsigned int)(source.reach * source.reach);
+    source.squared = jo_point_light_dynamic_limit(squared, JO_MAX(source.color[0], JO_MAX(source.color[1], source.color[2])));
+    if (source.squared == 0)
         return;
-    reach = JO_MAX(JO_POINT_LIGHT_DYNAMIC_REACH_MIN, JO_MIN(l->radius * JO_POINT_LIGHT_DYNAMIC_RANGE, JO_POINT_LIGHT_DYNAMIC_REACH_MAX));
-    squared = (unsigned int)(reach * reach);
-    inverse = 0xffffffffu / squared;
-    lx = jo_fixed2int(l->position.x);
-    ly = jo_fixed2int(l->position.y);
-    lz = jo_fixed2int(l->position.z);
+    source.inverse = 0xffffffffu / squared;
+    source.reach = JO_MIN(source.reach, (int)jo_sqrt(source.squared) + 1);
+    source.x = jo_fixed2int(l->position.x);
+    source.y = jo_fixed2int(l->position.y);
+    source.z = jo_fixed2int(l->position.z);
+    source.light = l;
     for (m = first; m <= last; ++m)
     {
         if (!__jo_point_light_mesh_seen[m])
             continue;
-        limit = reach + __jo_point_light_mesh_radius[m];
-        if (JO_ABS(jo_fixed2int(__jo_point_light_mesh_center[m].x) - lx) > limit || JO_ABS(jo_fixed2int(__jo_point_light_mesh_center[m].y) - ly) > limit ||
-            JO_ABS(jo_fixed2int(__jo_point_light_mesh_center[m].z) - lz) > limit)
+        limit = source.reach + __jo_point_light_mesh_radius[m];
+        if (JO_ABS(jo_fixed2int(__jo_point_light_mesh_center[m].x) - source.x) > limit ||
+            JO_ABS(jo_fixed2int(__jo_point_light_mesh_center[m].y) - source.y) > limit ||
+            JO_ABS(jo_fixed2int(__jo_point_light_mesh_center[m].z) - source.z) > limit)
             continue;
-        mesh = __jo_point_light_meshes[m];
         if (++__jo_point_light_compute_stamp >= 0x7fff)
         {
             __jo_point_light_compute_stamp = 1;
             jo_memset(__jo_point_light_point_stamp, 0, __jo_point_light_point_capacity * (int)sizeof(unsigned short));
         }
-        stamp = (unsigned int)__jo_point_light_compute_stamp << 1;
-        // (the arrays in registers: the compiler reads a global again after each write through a pointer)
-        stamps = __jo_point_light_point_stamp;
-        lights = __jo_point_light_point_reach;
+        source.mesh = m;
+        source.stamp = (unsigned int)__jo_point_light_compute_stamp << 1;
+        source.stamps = __jo_point_light_point_stamp;
+        source.lights = (unsigned int *)__jo_point_light_point_reach;
+        source.points = __jo_point_light_meshes[m]->data.points;
         shapes = __jo_point_light_shapes[m];
-        polygons = mesh->data.polygons;
-        attributes = mesh->data.attributes;
         grid = &__jo_point_light_grids[m];
-        lowest = ly - reach - grid->radius;
-        highest = ly + reach + grid->radius;
-        jo_point_light_cell_of(grid, lx - reach - grid->radius, lz - reach - grid->radius, &cx0, &cz0);
-        jo_point_light_cell_of(grid, lx + reach + grid->radius, lz + reach + grid->radius, &cx1, &cz1);
-        for (cz = cz0; cz <= cz1; ++cz)
-            for (cx = cx0, cell = &grid->start[cz * grid->nx + cx0]; cx <= cx1; ++cx, ++cell)
-            {
-                // (the polygons of a cell are sorted by their height: the first one at the height of the light, found by
-                // halving; the others up to the last one at its height)
-                for (i = cell[0], end = cell[1]; i < end; )
-                {
-                    middle = (int)((unsigned int)(i + end) >> 1);
-                    if (shapes[grid->polygons[middle]].center[1] < lowest)
-                        i = middle + 1;
-                    else
-                        end = middle;
-                }
-                for (end = cell[1]; i < end; ++i)
-                {
-                    k = grid->polygons[i];
-                    shape = &shapes[k];
-                    if (shape->center[1] > highest)
-                        break;
-                    if (shape->radius == 0)
-                        continue;
-                    dx = lx - shape->center[0];
-                    dy = ly - shape->center[1];
-                    dz = lz - shape->center[2];
-                    limit = reach + shape->radius;
-                    if (JO_ABS(dx) > limit || JO_ABS(dy) > limit || JO_ABS(dz) > limit)
-                        continue;
-                    // (a face of one plane turned away from the light: the way from its middle to the light along its normal,
-                    // the normal of a shape goes behind its face)
-                    if (attributes[k].plane == JO_3D_SINGLE_PLANE &&
-                        dx * shape->normal[0] + dy * shape->normal[1] + dz * shape->normal[2] >= 0)
-                        continue;
-                    any = 0;
-                    for (j = 0; j < 4; ++j)
-                    {
-                        vertex = polygons[k].vertices[j];
-                        if (stamps[vertex] != stamp)
-                        {
-                            stamps[vertex] = (unsigned short)stamp;
-                            point = &mesh->data.points[vertex];
-                            dx = jo_fixed2int(point->x) - lx;
-                            dy = jo_fixed2int(point->y) - ly;
-                            dz = jo_fixed2int(point->z) - lz;
-                            q = (unsigned int)(dx * dx + dy * dy + dz * dz);
-                            if (q >= squared)
-                                q = 0;
-                            else
-                            {
-                                // (1 - distance^2 / reach^2, x 256, squared: the high word of a 64 bits product)
-                                q = 256 - (unsigned int)(((unsigned long long)(q << 8) * inverse) >> 32);
-                                q = (q * q) >> 8;
-                                q = (unsigned int)JO_MIN((color[0] * (int)q) >> 10, JO_POINT_LIGHT_DYNAMIC_MAX) |
-                                    ((unsigned int)JO_MIN((color[1] * (int)q) >> 10, JO_POINT_LIGHT_DYNAMIC_MAX) << JO_POINT_LIGHT_DYNAMIC_BITS) |
-                                    ((unsigned int)JO_MIN((color[2] * (int)q) >> 10, JO_POINT_LIGHT_DYNAMIC_MAX) << (2 * JO_POINT_LIGHT_DYNAMIC_BITS));
-                            }
-                            lights[vertex] = (int)q;
-                        }
-                        values[j] = (unsigned int)lights[vertex];
-                        any |= values[j];
-                    }
-                    if (any == 0 || (index = jo_point_light_polygon_index(m, k)) < 0)
-                        continue;
-                    p = &__jo_point_light_polygons[index];
-                    p->dynamic[0] += values[0];
-                    p->dynamic[1] += values[1];
-                    p->dynamic[2] += values[2];
-                    p->dynamic[3] += values[3];
-                    if (!p->dynamic_lit)
-                    {
-                        p->dynamic_lit = true;
-                        __jo_point_light_dynamic[__jo_point_light_dynamic_count++] = (unsigned short)index;
-                    }
-                    jo_point_light_touch(index);
-                    if (__jo_point_light_dynamic_turns == 1 || (l->dynamic_count >= l->dynamic_capacity && !jo_point_light_dynamic_grow(l)))
-                        continue;
-                    l->dynamic_polygons[l->dynamic_count] = (unsigned short)index;
-                    record = l->dynamic_values[l->dynamic_count++];
-                    record[0] = values[0];
-                    record[1] = values[1];
-                    record[2] = values[2];
-                    record[3] = values[3];
-                }
-            }
+        limit = source.reach + grid->radius;
+        jo_point_light_cell_of(grid, source.x - limit, source.z - limit, &cx0, &cz0);
+        jo_point_light_cell_of(grid, source.x + limit, source.z + limit, &cx1, &cz1);
+        // (the cells of a row are one after the other in the memory)
+        for (cz = cz0, start = &grid->start[cz0 * grid->nx]; cz <= cz1; ++cz, start += grid->nx)
+            jo_point_light_dynamic_cells(&source, &shapes[start[cx0]], &shapes[start[cx1 + 1]]);
     }
 }
 
@@ -2568,6 +2680,7 @@ static void                         jo_point_light_compute_entries(jo_point_ligh
 {
     const jo_3d_mesh                *mesh;
     const jo_point_light_shape      *shape;
+    const jo_point_light_shape      *end;
     const jo_point_light_grid       *grid;
     jo_point_light_entry            entry;
     jo_point_light_entry            *entries;
@@ -2589,9 +2702,11 @@ static void                         jo_point_light_compute_entries(jo_point_ligh
     int                             cz0;
     int                             cx1;
     int                             cz1;
-    int                             cx;
     int                             cz;
-    int                             i;
+    int                             x0;
+    int                             z0;
+    int                             x1;
+    int                             z1;
     bool                            lamp;
     bool                            needed;
     signed char                     *seen;
@@ -2605,6 +2720,10 @@ static void                         jo_point_light_compute_entries(jo_point_ligh
     l->partial = false;
     capacity = l->entry_capacity;
     range = l->radius * JO_POINT_LIGHT_RANGE;
+    x0 = jo_fixed2int(l->position.x) - jo_point_light_axis_reach(l, range, -l->direction[0]);
+    x1 = jo_fixed2int(l->position.x) + jo_point_light_axis_reach(l, range, l->direction[0]);
+    z0 = jo_fixed2int(l->position.z) - jo_point_light_axis_reach(l, range, -l->direction[2]);
+    z1 = jo_fixed2int(l->position.z) + jo_point_light_axis_reach(l, range, l->direction[2]);
     // (all the meshes first: out of memory, the loop stops, the next meshes have no entries)
     for (m = 0; m < __jo_point_light_mesh_count; ++m)
     {
@@ -2613,6 +2732,7 @@ static void                         jo_point_light_compute_entries(jo_point_ligh
             l->applied[m] = l->applied_far[m] = 0;
         l->mesh_first[m] = 0;
         l->mesh_entries[m] = 0;
+        l->mesh_near[m] = 0;
     }
     for (m = 0; m < __jo_point_light_mesh_count; ++m)
     {
@@ -2620,6 +2740,7 @@ static void                         jo_point_light_compute_entries(jo_point_ligh
             l->applied[m] = l->applied_far[m] = 0;
         l->mesh_first[m] = (unsigned short)l->entry_count;
         l->mesh_entries[m] = 0;
+        l->mesh_near[m] = 0;
         mesh = __jo_point_light_meshes[m];
         // (the meshes out of reach of the light)
         reach = __jo_point_light_mesh_radius[m] + l->radius * JO_POINT_LIGHT_RANGE;
@@ -2649,104 +2770,96 @@ static void                         jo_point_light_compute_entries(jo_point_ligh
         // polygon that the light can't reach, from its sphere: no corner read, no corner computed. A light that moves at
         // each frame (a torch, headlights) reaches a small part of a big mesh)
         grid = &__jo_point_light_grids[m];
-        jo_point_light_cell_of(grid, jo_fixed2int(l->position.x) - range - grid->radius, jo_fixed2int(l->position.z) - range - grid->radius,
-                               &cx0, &cz0);
-        jo_point_light_cell_of(grid, jo_fixed2int(l->position.x) + range + grid->radius, jo_fixed2int(l->position.z) + range + grid->radius,
-                               &cx1, &cz1);
-        for (cz = cz0, cx = cx0, i = grid->start[cz * grid->nx + cx]; cz <= cz1; )
+        jo_point_light_cell_of(grid, x0 - grid->radius, z0 - grid->radius, &cx0, &cz0);
+        jo_point_light_cell_of(grid, x1 + grid->radius, z1 + grid->radius, &cx1, &cz1);
+        // (the cells of a row are one after the other in the memory)
+        for (cz = cz0; cz <= cz1; ++cz)
         {
-            if (i >= grid->start[cz * grid->nx + cx + 1])
+            shape = &__jo_point_light_shapes[m][grid->start[cz * grid->nx + cx0]];
+            end = &__jo_point_light_shapes[m][grid->start[cz * grid->nx + cx1 + 1]];
+            for (; (shape = jo_point_light_next_lit(l, shape, end, range)) != end; ++shape)
             {
-                if (++cx > cx1)
+                k = shape->polygon;
+                normal[0] = shape->normal[0];
+                normal[1] = shape->normal[1];
+                normal[2] = shape->normal[2];
+                lit = 0;
+                for (j = 0; j < 4; ++j)
                 {
-                    cx = cx0;
-                    ++cz;
+                    // (the light at each point computed once for its polygons, with its way from the light: the face of each
+                    // polygon at each of its corners, the same light on both sides of an edge between 2 faces of one plane)
+                    point = mesh->data.polygons[k].vertices[j];
+                    way = __jo_point_light_point_way[point];
+                    if ((__jo_point_light_point_stamp[point] >> 1) != __jo_point_light_compute_stamp)
+                    {
+                        __jo_point_light_point_reach[point] = jo_point_light_reach(l, &mesh->data.points[point],
+                                                                                      seen != JO_NULL ? &seen[point] : JO_NULL, d, &lamp);
+                        __jo_point_light_point_stamp[point] = (unsigned short)((__jo_point_light_compute_stamp << 1) | (lamp ? 1 : 0));
+                        way[0] = (short)d[0];
+                        way[1] = (short)d[1];
+                        way[2] = (short)d[2];
+                        way[3] = (short)d[3];
+                    }
+                    gain = __jo_point_light_point_reach[point];
+                    if (gain != 0 && !(__jo_point_light_point_stamp[point] & 1))
+                    {
+                        d[0] = way[0];
+                        d[1] = way[1];
+                        d[2] = way[2];
+                        d[3] = way[3];
+                        facing = jo_point_light_facing(l, normal, d);
+                        gain = gain >= 0 ? (int)(((unsigned int)gain * (unsigned int)facing) >> 8) : (gain * facing) >> 8;
+                    }
+                    entry.gain[j] = (unsigned short)JO_MIN(gain, 0xffff);
+                    lit |= gain;
                 }
-                if (cz <= cz1)
-                    i = grid->start[cz * grid->nx + cx];
-                continue;
-            }
-            k = grid->polygons[i++];
-            shape = &__jo_point_light_shapes[m][k];
-            if (!jo_point_light_may_light_sphere(l, shape, range))
-                continue;
-            normal[0] = shape->normal[0];
-            normal[1] = shape->normal[1];
-            normal[2] = shape->normal[2];
-            lit = 0;
-            for (j = 0; j < 4; ++j)
-            {
-                // (the light at each point computed once for its polygons, with its way from the light: the face of each
-                // polygon at each of its corners, the same light on both sides of an edge between 2 faces of one plane)
-                point = mesh->data.polygons[k].vertices[j];
-                way = __jo_point_light_point_way[point];
-                if ((__jo_point_light_point_stamp[point] >> 1) != __jo_point_light_compute_stamp)
-                {
-                    __jo_point_light_point_reach[point] = jo_point_light_reach(l, &mesh->data.points[point],
-                                                                                  seen != JO_NULL ? &seen[point] : JO_NULL, d, &lamp);
-                    __jo_point_light_point_stamp[point] = (unsigned short)((__jo_point_light_compute_stamp << 1) | (lamp ? 1 : 0));
-                    way[0] = (short)d[0];
-                    way[1] = (short)d[1];
-                    way[2] = (short)d[2];
-                    way[3] = (short)d[3];
-                }
-                gain = __jo_point_light_point_reach[point];
-                if (gain != 0 && !(__jo_point_light_point_stamp[point] & 1))
-                {
-                    d[0] = way[0];
-                    d[1] = way[1];
-                    d[2] = way[2];
-                    d[3] = way[3];
-                    facing = jo_point_light_facing(l, normal, d);
-                    gain = gain >= 0 ? (int)(((unsigned int)gain * (unsigned int)facing) >> 8) : (gain * facing) >> 8;
-                }
-                entry.gain[j] = (unsigned short)JO_MIN(gain, 0xffff);
-                lit |= gain;
-            }
-            // (its light in detail: its grid made when the light of a lamp is too far from the light of its corners; a
-            // polygon whose corners are out of reach too, a lamp near its middle)
-            entry.detail = JO_POINT_LIGHT_NO_DETAIL;
-            needed = false;
-            if (__jo_point_light_mesh_detail_on[m] && jo_point_light_detail_near(l, shape))
-                jo_point_light_entry_detail(l, mesh, k, normal, seen, &entry, &needed);
-            if (!lit && entry.detail == JO_POINT_LIGHT_NO_DETAIL)
-                continue;
-            if (ahead)
-            {
-                // (nothing of the polygons changes while they are drawn: see jo_point_light_put_ahead())
-                entry.polygon = (unsigned short)k;
-                if (needed && entry.detail != JO_POINT_LIGHT_NO_DETAIL)
-                    entry.detail |= JO_POINT_LIGHT_DETAIL_NEEDED;
-            }
-            else
-            {
-                if ((index = jo_point_light_polygon_index(m, k)) < 0)
+                // (its light in detail: its grid made when the light of a lamp is too far from the light of its corners; a
+                // polygon whose corners are out of reach too, a lamp near its middle)
+                entry.detail = JO_POINT_LIGHT_NO_DETAIL;
+                needed = false;
+                if (__jo_point_light_mesh_detail_on[m] && jo_point_light_detail_near(l, shape))
+                    jo_point_light_entry_detail(l, mesh, k, normal, seen, &entry, &needed);
+                if (!lit && entry.detail == JO_POINT_LIGHT_NO_DETAIL)
                     continue;
-                entry.polygon = (unsigned short)index;
-                if (needed)
-                    jo_point_light_polygon_detail(index, m, k);
-            }
-            if (l->entry_count >= capacity)
-            {
-                capacity = JO_MAX(128, capacity * 2);
-                entries = (jo_point_light_entry *)jo_malloc(capacity * (int)sizeof(*entries));
-                if (entries == JO_NULL)
+                if (ahead)
                 {
-                    if (seen != JO_NULL)
-                        jo_free(seen);
-                    return;
+                    // (nothing of the polygons changes while they are drawn: see jo_point_light_put_ahead())
+                    entry.polygon = (unsigned short)k;
+                    if (needed && entry.detail != JO_POINT_LIGHT_NO_DETAIL)
+                        entry.detail |= JO_POINT_LIGHT_DETAIL_NEEDED;
                 }
-                if (l->entries != JO_NULL)
+                else
                 {
-                    jo_memcpy(entries, l->entries, (unsigned int)(l->entry_count * (int)sizeof(*entries)));
-                    jo_free(l->entries);
+                    if ((index = jo_point_light_polygon_index(m, k)) < 0)
+                        continue;
+                    entry.polygon = (unsigned short)index;
+                    if (needed)
+                        jo_point_light_polygon_detail(index, m, k);
                 }
-                l->entries = entries;
-                l->entry_capacity = capacity;
+                if (l->entry_count >= capacity)
+                {
+                    capacity = JO_MAX(128, capacity * 2);
+                    entries = (jo_point_light_entry *)jo_malloc(capacity * (int)sizeof(*entries));
+                    if (entries == JO_NULL)
+                    {
+                        jo_point_light_sort_entries(l, m);
+                        if (seen != JO_NULL)
+                            jo_free(seen);
+                        return;
+                    }
+                    if (l->entries != JO_NULL)
+                    {
+                        jo_memcpy(entries, l->entries, (unsigned int)(l->entry_count * (int)sizeof(*entries)));
+                        jo_free(l->entries);
+                    }
+                    l->entries = entries;
+                    l->entry_capacity = capacity;
+                }
+                l->entries[l->entry_count++] = entry;
+                ++l->mesh_entries[m];
             }
-            l->entries[l->entry_count++] = entry;
-            ++l->mesh_entries[m];
         }
+        jo_point_light_sort_entries(l, m);
         if (seen != JO_NULL)
             jo_free(seen);
     }
@@ -2782,10 +2895,13 @@ static void                         jo_point_light_swap_ahead(jo_point_light * c
     {
         a.mesh_first[0] = l->mesh_first[m];
         a.mesh_entries[0] = l->mesh_entries[m];
+        a.mesh_near[0] = l->mesh_near[m];
         l->mesh_first[m] = l->ahead.mesh_first[m];
         l->mesh_entries[m] = l->ahead.mesh_entries[m];
+        l->mesh_near[m] = l->ahead.mesh_near[m];
         l->ahead.mesh_first[m] = a.mesh_first[0];
         l->ahead.mesh_entries[m] = a.mesh_entries[0];
+        l->ahead.mesh_near[m] = a.mesh_near[0];
     }
 }
 
@@ -2811,8 +2927,9 @@ static void                         jo_point_light_put_ahead(jo_point_light * co
             {
                 // (out of memory: the entries left have no polygon, they are dropped)
                 l->mesh_entries[m] = (unsigned short)i;
+                l->mesh_near[m] = JO_MIN(l->mesh_near[m], l->mesh_entries[m]);
                 while (++m < __jo_point_light_mesh_count)
-                    l->mesh_entries[m] = 0;
+                    l->mesh_entries[m] = l->mesh_near[m] = 0;
                 return;
             }
             e->polygon = (unsigned short)index;

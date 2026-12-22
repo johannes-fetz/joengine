@@ -320,6 +320,11 @@ void                            jo_3d_render_to_image_stop(void)
 ** table of the SCU DMA that writes to the B-bus (the VRAM of the VDP2) freezes the console, the reset button too
 ** (the emulators don't show it). The level 1 writes to the work RAM: its indirect table is safe.
 **
+** Only the parts of the rows drawn are copied (the spans of a frame): the halos cover a small part of the layer, the DMA
+** holds the bus and the CPUs wait. They come from the VDP1 commands of the frame, when they are sent (see
+** __jo_vdp1_off_screen_drawn). The tables of a frame are made at the VBLANK where the VDP1 starts to draw it: its spans, and
+** the ones in the bitmap then (the parts of the last image that this one does not cover: copied, empty).
+**
 ** The SCU does not allow the start of the level 2 while the level 1 runs: when the VDP1 finishes a frame before the end of
 ** the copy into the bitmap (a light frame), the next row waits for the end of the level 1 (its interrupt starts it).
 */
@@ -338,6 +343,9 @@ void                            jo_3d_render_to_image_stop(void)
 /** @brief Frames remembered (see frame_used): more than the frames between the building and the display (3 in
  *  Mednafen), a power of 2 */
 # define FRAME_SLOTS            (8)
+/** @brief Tables of rows (see write_tables): the ones being copied into the bitmap, and the ones of the frame drawn by the
+ *  VDP1 meanwhile */
+# define TABLE_SETS             (2)
 /** @brief No frame (see cleared_frame) */
 # define NO_FRAME               (0xFFFFFFFF)
 /** @brief jo_fixed: 16 bits of fraction (JO_FIXED_1) */
@@ -375,13 +383,26 @@ static unsigned short           saved_sprite_clipping;
 /** @brief One block of high work RAM (the SCU DMA does not reach the low work RAM), allocated by
  *  jo_3d_transparency_init() for the size of the layer: the copy of the layer, a row of zeros (each row of the bitmap is
  *  emptied with a copy of it: a fill that reads the same word, read add 0, writes nothing in Mednafen), the indirect table
- *  of the level 1 of the SCU DMA (aligned on its size rounded up to a power of 2) and the rows copied by the level 2 */
+ *  of the level 1 of the SCU DMA (aligned on its size rounded up to a power of 2) and the rows copied by the level 2 (2 sets) */
 static unsigned char            *block = JO_NULL;
 static unsigned int             block_size = 0;
 static jo_color                 *layer_copy;
 static jo_color                 *zero_row;
 static dma_transfer             *read_table;
-static dma_transfer             *write_table;
+/** @brief The rows copied by the level 2 for a frame */
+typedef struct
+{
+    dma_transfer                *rows;
+    int                         count;
+}                               layer_table;
+static layer_table              write_tables[TABLE_SETS];
+/** @brief The set of the frame drawn by the VDP1, copied into the bitmap when it is displayed */
+static int                      write_set = 0;
+/** @brief The parts of the rows drawn by each frame (by frame number modulo FRAME_SLOTS): written by the CPU
+ *  that sends the frame, not through the cache */
+static jo_vdp1_row_span         spans[FRAME_SLOTS][JO_3D_TRANSPARENCY_MAX_HEIGHT];
+/** @brief The parts of the rows in the bitmap (JO_NULL: it is empty) */
+static const jo_vdp1_row_span         *bitmap_spans = JO_NULL;
 /** @brief The rows of the write table not copied yet: the next one, their count (started by dma_end_handler()) */
 static const dma_transfer       *write_next;
 static volatile int             write_rows_left = 0;
@@ -389,9 +410,6 @@ static volatile int             write_rows_left = 0;
 static volatile unsigned int    frame_used[FRAME_SLOTS];
 /** @brief Number of the frame whose layer is cleared */
 static unsigned int             cleared_frame = NO_FRAME;
-/** @brief The bitmap is empty (filled with 0), the write table reads the row of zeros (it empties the bitmap) */
-static bool                     bitmap_empty = true;
-static bool                     table_empties = false;
 /** @brief The masks (see jo_3d_transparency_mask_begin()): the attributes of the polygons (untextured, color 0), the
  *  polygon data drawn with them, the color lookup table of the 16 colors sprites (all its colors 0: a sprite of its own,
  *  added once) */
@@ -433,10 +451,8 @@ static void __attribute__((interrupt_handler)) dma_end_handler(void)
     __jo_core_restore_scu_mask();
 }
 
-/** @brief Copy the write table into the bitmap (interrupts masked: the VBLANK)
- *  @remarks A copy not finished (a frame shorter than the copy) is finished first, row by row
- */
-static void                     start_write(void)
+/** @brief The end of the copy into the bitmap (interrupts masked: the VBLANK): a frame shorter than the copy */
+static void                     finish_write(void)
 {
     while (write_rows_left > 0)
     {
@@ -446,8 +462,17 @@ static void                     start_write(void)
     }
     while (scu_dma_busy(WRITE_LEVEL))
         ;
-    write_next = write_table;
-    write_rows_left = layer_height;
+}
+
+/** @brief Copy the rows of a table into the bitmap (interrupts masked: the VBLANK, the level 2 free)
+ *  @param table Table
+ */
+static void                     start_write(const layer_table * const table)
+{
+    if (table->count == 0)
+        return;
+    write_next = table->rows;
+    write_rows_left = table->count;
     while (!start_write_row())
         ;
 }
@@ -465,49 +490,115 @@ static void                     scu_dma_stop(void)
     JO_SCU_DMA_ENABLE(WRITE_LEVEL) = 0;
 }
 
-/** @brief Arm the level 1: it copies the layer when the VDP1 finishes its next frame */
+/** @brief Arm the level 1: it copies the layer when the VDP1 finishes its next frame (no row to copy: it stays free) */
 static  __jo_force_inline void  arm_read(void)
 {
-    arm_sprite_end_read(read_table);
+    if (write_tables[write_set].count != 0)
+        arm_sprite_end_read(read_table);
+    else
+        JO_SCU_DMA_ENABLE(READ_LEVEL) = 0;
 }
 
-/** @brief The rows read by the write table: the copy of the layer, or the row of zeros (the bitmap emptied) */
-static void                     set_write_source(const bool zeros)
+/** @brief The tables of the rows of a frame: their copy from the frame buffer, then into the bitmap
+ *  @param table Table of the copy into the bitmap
+ *  @param a The parts of the rows drawn by the frame (JO_NULL: none)
+ *  @param b The parts of the rows in the bitmap (JO_NULL: none)
+ *  @param zeros true: the bitmap emptied, nothing copied from the frame buffer
+ */
+static void                     build_tables(layer_table * const table, const jo_vdp1_row_span *a, const jo_vdp1_row_span *b, const bool zeros)
 {
+    static const jo_vdp1_row_span     empty = {0, 0};
+    const int                   step_a = a != JO_NULL ? 1 : 0;
+    const int                   step_b = b != JO_NULL ? 1 : 0;
+    dma_transfer                *write = table->rows;
+    dma_transfer                *read = read_table;
+    unsigned int                frame_buffer = JO_SCU_ADDRESS(JO_VDP1_FB + LAYER_LEFT * sizeof(jo_color));
+    unsigned int                copy = JO_SCU_ADDRESS(layer_copy);
+    unsigned int                bitmap = JO_SCU_ADDRESS(layer_bitmap);
+    unsigned int                bytes;
+    unsigned int                offset;
+    int                         first;
+    int                         end;
     int                         y;
 
-    for (JO_ZERO(y); y < layer_height; ++y)
-        write_table[y].read = JO_SCU_ADDRESS(zeros ? zero_row : &layer_copy[y * layer_width]);
-    table_empties = zeros;
+    if (step_a == 0)
+        a = &empty;
+    if (step_b == 0)
+        b = &empty;
+    for (JO_ZERO(y); y < layer_height; ++y, a += step_a, b += step_b)
+    {
+        end = JO_MAX(a->end, b->end);
+        if (end != 0)
+        {
+            first = a->end == 0 ? b->first : (b->end == 0 ? a->first : JO_MIN(a->first, b->first));
+            offset = (unsigned int)(first << JO_VDP1_SPAN_SHIFT) * sizeof(jo_color);
+            bytes = (unsigned int)JO_MIN(end << JO_VDP1_SPAN_SHIFT, layer_width) * sizeof(jo_color) - offset;
+            write->count = bytes;
+            write->write = bitmap + offset;
+            write->read = zeros ? JO_SCU_ADDRESS(zero_row) : copy + offset;
+            ++write;
+            if (!zeros)
+            {
+                read->count = bytes;
+                read->write = copy + offset;
+                read->read = frame_buffer + offset;
+                ++read;
+            }
+        }
+        frame_buffer += FB_WIDTH * sizeof(jo_color);
+        copy += (unsigned int)layer_width * sizeof(jo_color);
+        bitmap += JO_VDP2_WIDTH * sizeof(jo_color);
+    }
+    table->count = (int)(write - table->rows);
+    if (read != read_table)
+        read[-1].read |= JO_SCU_DMA_INDIRECT_END;
 }
 
-/** @brief VBLANK: the copy of the layer of the frame displayed from the next field into the bitmap */
+/** @brief The parts of the layer drawn by a frame (see __jo_vdp1_off_screen_drawn)
+ *  @param tag Its number
+ *  @param rows The parts of its rows
+ */
+static void                     set_frame_spans(const unsigned int tag, const jo_vdp1_row_span * const rows)
+{
+    volatile jo_vdp1_row_span   *span = (volatile jo_vdp1_row_span *)JO_CACHE_THROUGH(spans[tag & (FRAME_SLOTS - 1)]);
+    int                         y;
+
+    for (JO_ZERO(y); y < layer_height; ++y, ++span)
+    {
+        span->first = rows[y].first;
+        span->end = rows[y].end;
+    }
+}
+
+/** @brief The spans of a frame that uses the layer, JO_NULL: it doesn't
+ *  @param tag Its number
+ */
+static const jo_vdp1_row_span         *frame_spans(const unsigned int tag)
+{
+    return (frame_used[tag & (FRAME_SLOTS - 1)] == tag + 1 ? spans[tag & (FRAME_SLOTS - 1)] : JO_NULL);
+}
+
+/** @brief VBLANK: the copy of the layer of the frame displayed from the next field into the bitmap, then the tables of the
+ *  frame that the VDP1 draws from the end of this VBLANK */
 static void                     jo_3d_transparency_vblank(void)
 {
+    const jo_vdp1_row_span            *shown;
     unsigned int                tag;
-    volatile unsigned int       *used;
 
     if (!running || !__jo_vdp1_displayed_frame_changed(&tag))
         return;
-    used = &frame_used[tag & (FRAME_SLOTS - 1)];
     // (the level 2 must not start while the level 1 runs: the VDP1 has just finished, its copy ends in less than 1 ms)
     while (scu_dma_busy(READ_LEVEL))
         ;
-    if (*used == tag + 1)
-    {
-        *used = 0;
-        if (table_empties)
-            set_write_source(false);
-        start_write();
-        bitmap_empty = false;
-    }
-    else if (!bitmap_empty)
-    {
-        // (the bitmap emptied once: the write table reads the row of zeros; the level 2 ended long ago)
-        set_write_source(true);
-        start_write();
-        bitmap_empty = true;
-    }
+    finish_write();
+    shown = frame_spans(tag);
+    // (a frame without the layer: the rows of the last image emptied once)
+    if (shown == JO_NULL)
+        build_tables(&write_tables[write_set], JO_NULL, bitmap_spans, true);
+    start_write(&write_tables[write_set]);
+    bitmap_spans = shown;
+    write_set ^= 1;
+    build_tables(&write_tables[write_set], frame_spans(__jo_vdp1_drawn_frame_tag()), shown, false);
     arm_read();
 }
 
@@ -564,11 +655,12 @@ static bool                     alloc_block(void)
     unsigned int                align;
     unsigned int                size;
     unsigned char               *tables;
+    int                         k;
 
     table_bytes = (unsigned int)layer_height * sizeof(dma_transfer);
     align = dma_table_alignment(table_bytes);
     // (the tables after the copy and the row, at the next multiple of their alignment)
-    size = copy_bytes + zero_bytes + align - 1 + 2 * align;
+    size = copy_bytes + zero_bytes + align - 1 + (1 + TABLE_SETS) * align;
     if (size > block_size)
     {
         if (block != JO_NULL)
@@ -584,7 +676,8 @@ static bool                     alloc_block(void)
     jo_memset(zero_row, 0, zero_bytes);
     tables = (unsigned char *)(((unsigned int)(block + copy_bytes + zero_bytes) + align - 1) & ~(align - 1));
     read_table = (dma_transfer *)tables;
-    write_table = (dma_transfer *)(tables + align);
+    for (JO_ZERO(k); k < TABLE_SETS; ++k)
+        write_tables[k].rows = (dma_transfer *)(tables + (unsigned int)(1 + k) * align);
     return (true);
 }
 
@@ -594,22 +687,6 @@ static void                     free_block(void)
         jo_free(block);
     block = JO_NULL;
     block_size = 0;
-}
-
-static void                     build_tables(void)
-{
-    int                         y;
-
-    for (JO_ZERO(y); y < layer_height; ++y)
-    {
-        read_table[y].count = layer_width * sizeof(jo_color);
-        read_table[y].write = JO_SCU_ADDRESS(&layer_copy[y * layer_width]);
-        read_table[y].read = JO_SCU_ADDRESS(JO_VDP1_FB + (y * FB_WIDTH + LAYER_LEFT) * sizeof(jo_color));
-        write_table[y].count = layer_width * sizeof(jo_color);
-        write_table[y].write = JO_SCU_ADDRESS((unsigned char *)layer_bitmap + y * JO_VDP2_WIDTH * sizeof(jo_color));
-    }
-    read_table[layer_height - 1].read |= JO_SCU_DMA_INDIRECT_END;
-    set_write_source(false);
 }
 
 /** @brief Zoom and scroll of the screen of the layer */
@@ -641,6 +718,7 @@ static void                     free_bitmap(void)
 bool                            jo_3d_transparency_init(const int width, const jo_scroll_screen screen)
 {
     unsigned short              sprites;
+    int                         y;
     bool                        was_running = running;
 
     if (render_running)
@@ -712,7 +790,6 @@ bool                            jo_3d_transparency_init(const int width, const j
         jo_3d_transparency_stop();
         return (false);
     }
-    build_tables();
     // The VDP1 draws up to the right of the frame buffer; the 3D of the screen stays in the screen
     jo_sprite_set_system_clipping_area(FB_WIDTH, jo_core_get_screen_height());
     system_clip_widened = true;
@@ -733,7 +810,15 @@ bool                            jo_3d_transparency_init(const int width, const j
         jo_3d_transparency_set_blend(JO_VDP2_BLEND_RATIO, JO_3D_TRANSPARENCY_DEFAULT_RATIO);
     jo_memset((void *)frame_used, 0, sizeof(frame_used));
     cleared_frame = NO_FRAME;
-    bitmap_empty = true;
+    // (the first frame drawn: the whole layer)
+    bitmap_spans = JO_NULL;
+    for (JO_ZERO(y); y < layer_height; ++y)
+    {
+        spans[0][y].first = 0;
+        spans[0][y].end = (unsigned char)((layer_width + (1 << JO_VDP1_SPAN_SHIFT) - 1) >> JO_VDP1_SPAN_SHIFT);
+    }
+    build_tables(&write_tables[write_set], spans[0], JO_NULL, false);
+    __jo_vdp1_set_off_screen_drawn(set_frame_spans, LAYER_LEFT);
     if (vblank_event < 0)
     {
         vblank_event = jo_core_add_vblank_callback(jo_3d_transparency_vblank);
@@ -766,6 +851,7 @@ void                            jo_3d_transparency_stop(void)
     scu_dma_stop();
     running = false;
     in_layer = false;
+    __jo_vdp1_set_off_screen_drawn(JO_NULL, 0);
     __jo_vdp1_set_off_screen_window(false);
     __jo_vdp2_set_sprite_followers(0);
     free_bitmap();

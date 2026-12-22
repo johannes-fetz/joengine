@@ -166,6 +166,12 @@ _Static_assert(JO_3D_MAX_VERTICES >= 64 && JO_3D_MAX_VERTICES <= 65535, "JO_3D_M
 /** @brief Outcode of a vertex: x and y are the view space position (not projected) */
 # define JO_3D_CODE_VIEW                    (1 << 6)
 
+/** @brief The commands of the assembly polygon loop can be finished after it: the light at the vertices, the fog (see
+ *  jo_3d_finish_commands()) */
+#if defined(JO_COMPILE_WITH_3D_FOG_SUPPORT) || defined(JO_COMPILE_WITH_3D_SMOOTH_LIGHT_SUPPORT)
+# define JO_3D_FINISH_COMMANDS
+#endif
+
 /** @brief 32 bits word of a VDP1 command (may alias a jo_vdp1_command) */
 typedef unsigned int                        __attribute__((may_alias)) jo_3d_command_word;
 
@@ -267,6 +273,8 @@ static jo_3d_view_position                  __jo_3d_view[JO_3D_MAX_VERTICES] JO_
 /** @brief Fog: vertices of a polygon and components of a color (see jo_3d_apply_fog()) */
 # define JO_3D_FOG_VERTICES                 (4)
 # define JO_3D_FOG_COMPONENTS               (3)
+/** @brief Fog: the gouraud color that changes nothing (without the bit of the RGB colors) */
+# define JO_3D_FOG_NEUTRAL                  (JO_3D_LIGHT_NEUTRAL_LEVEL * (1 + 32 + 32 * 32))
 
 /** @brief Fog of the polygons (see jo_3d_set_fog()): the slave CPU has its copy (see jo_3d_slave_begin()) */
 typedef struct
@@ -353,6 +361,8 @@ typedef struct
                                                                 // polygon (see jo_3d_light_detail_level())
     bool                                    light_parts;        // The polygon drawn is cut for its light only (see
                                                                 // jo_3d_light_parts_row())
+    const jo_3d_polygon_range               *point_ranges;      // The points of the ranges drawn, given by the caller (see
+    int                                     point_range_count;  // jo_3d_mesh_draw_points_ranges()), JO_NULL: not known
 }                                           jo_3d_cpu_context;
 
 /** @brief Levels of tiles of a texture (2 x 2, 4 x 4) */
@@ -1911,7 +1921,7 @@ static jo_3d_cpu_context                    __jo_3d_master = {__jo_3d_vertices, 
 #ifdef JO_COMPILE_WITH_3D_SMOOTH_LIGHT_SUPPORT
                                                               JO_NULL, 0, 0,
 #endif
-                                                              0, 0, JO_NULL, 0, JO_NULL, JO_NULL, false, false
+                                                              0, 0, JO_NULL, 0, JO_NULL, JO_NULL, false, false, JO_NULL, 0
                                                              };
 
 /** @brief The depth of __jo_3d_subdivision_near for the next frame: smaller when the budget of this frame was spent, bigger
@@ -2890,13 +2900,14 @@ static  __jo_force_inline bool              jo_3d_is_unit_normal(const jo_pos3D_
     return (high == 1 && low <= 0x0201FFFFu);
 }
 
-/** @brief Color component lit: jo_3d_light_clamp[component + level] = component + level - 16, between 0 and 31 */
-static const unsigned char                  jo_3d_light_clamp[JO_3D_RGB_COMPONENT_MASK + JO_3D_LIGHT_MAX_LEVEL + 1] =
+/** @brief Color component lit: jo_3d_light_clamp[component + level] = component + level - 16, between 0 and 31 (one more
+ *  level for the fog, see jo_3d_apply_fog()) */
+static const unsigned char                  jo_3d_light_clamp[JO_3D_RGB_COMPONENT_MASK + JO_3D_LIGHT_MAX_LEVEL + 2] =
 {
      0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,
      0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14, 15,
     16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
-    31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31
+    31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31
 };
 
 /** @brief Shades of the palette lighting (see jo_3d_set_palette_light()): 0 = off */
@@ -3626,6 +3637,31 @@ static __attribute__((noinline)) void      jo_3d_transform_vertices(jo_3d_cpu_co
     // Columns of the matrix are contiguous for jo_fixed_dot() (multiply and accumulate unit)
     jo_3d_get_columns(m, columns);
     __jo_3d_transform_loop((const jo_fixed *)columns, in, ctx->vertices, &k);
+}
+
+/** @brief Transform and project the points of an object given by ranges (see jo_3d_mesh_draw_points_ranges())
+ *  @param in Points of the object (model space)
+ *  @param count Points of the object (the ranges beyond are cut)
+ */
+static __attribute__((noinline)) void      jo_3d_transform_point_ranges(jo_3d_cpu_context * const ctx, const jo_pos3D_fixed * const in,
+                                                                         const unsigned int count, const jo_fixed near_z, const int cx,
+                                                                         const int cy, const int right, const int bottom)
+{
+    jo_3d_vertex * const                    base = ctx->vertices;
+    jo_3d_view_position * const             view = ctx->view;
+    const jo_3d_polygon_range               *range;
+    const jo_3d_polygon_range * const       end = ctx->point_ranges + ctx->point_range_count;
+
+    for (range = ctx->point_ranges; range < end; ++range)
+    {
+        if (range->first >= count)
+            continue;
+        ctx->vertices = base + range->first;
+        ctx->view = view + range->first;
+        jo_3d_transform_vertices(ctx, in + range->first, JO_MIN(range->count, count - range->first), near_z, cx, cy, right, bottom);
+    }
+    ctx->vertices = base;
+    ctx->view = view;
 }
 
 /** @brief Transform and project the vertices of the parts of an object, each one with its matrix (the bones of a
@@ -4403,10 +4439,58 @@ void                                        __jo_3d_fog_forget_texture(const int
         __jo_3d_fog_mean_colors[sprite_id] = 0;
 }
 
-/** @brief A color component between 0 and 31 */
-static  __jo_force_inline int               jo_3d_fog_clamp(const int c)
+/** @brief A color that goes toward the color of the fog (see jo_3d_fog_blend_at()): the red in the high half and the blue in
+ *  the low half (2 components with one product), the green */
+typedef struct
 {
-    return (c < 0 ? 0 : (c > JO_3D_RGB_COMPONENT_MASK ? JO_3D_RGB_COMPONENT_MASK : c));
+    unsigned int                            red_blue;       // The color without fog x JO_3D_FOG_OPAQUE, and the rounding
+    unsigned int                            green;
+    int                                     red_blue_step;  // To the color of the fog
+    int                                     green_step;
+}                                           jo_3d_fog_blend;
+
+/** @brief The red and the blue of jo_3d_fog_blend: a color, its rounding (1 / 2) */
+# define JO_3D_FOG_RED_BLUE(R, B)           (((unsigned int)(R) << 16) | (unsigned int)(B))
+# define JO_3D_FOG_HALF                     JO_DIV_BY_2(JO_3D_FOG_OPAQUE)
+# define JO_3D_FOG_RED_BLUE_MASK            JO_3D_FOG_RED_BLUE(JO_3D_RGB_COMPONENT_MASK, JO_3D_RGB_COMPONENT_MASK)
+
+/** @brief Prepare the way of a lit color toward the fog
+ *  @param blend Output
+ *  @param material Color
+ *  @param light Its gouraud color
+ *  @param color Color of the fog
+ */
+static  __jo_force_inline void              jo_3d_fog_prepare(jo_3d_fog_blend * const blend, const unsigned int material,
+                                                              const unsigned int light, const unsigned int color)
+{
+    const int                               red = jo_3d_light_clamp[JO_COLOR_SATURN_GET_R(material) + JO_COLOR_SATURN_GET_R(light)];
+    const int                               green = jo_3d_light_clamp[JO_COLOR_SATURN_GET_G(material) + JO_COLOR_SATURN_GET_G(light)];
+    const int                               blue = jo_3d_light_clamp[JO_COLOR_SATURN_GET_B(material) + JO_COLOR_SATURN_GET_B(light)];
+
+    blend->red_blue = JO_MULT_BY_256(JO_3D_FOG_RED_BLUE(red, blue)) + JO_3D_FOG_RED_BLUE(JO_3D_FOG_HALF, JO_3D_FOG_HALF);
+    blend->green = JO_MULT_BY_256((unsigned int)green) + JO_3D_FOG_HALF;
+    blend->red_blue_step = JO_MULT_BY_65536((int)JO_COLOR_SATURN_GET_R(color) - red) + ((int)JO_COLOR_SATURN_GET_B(color) - blue);
+    blend->green_step = (int)JO_COLOR_SATURN_GET_G(color) - green;
+}
+
+/** @brief The colors of the 4 vertices of a polygon in the fog
+ *  @param blend One color for the 4 vertices, or one for each
+ *  @param step 0: one color, 1: one for each
+ *  @param f Fog factors
+ *  @param red_blue Output (see JO_3D_FOG_RED_BLUE())
+ *  @param green Output
+ *  @remarks The sums stay positive in each half: no carry from the blue to the red
+ */
+static  __jo_force_inline void              jo_3d_fog_blend_at(const jo_3d_fog_blend *blend, const int step, const int * const f,
+                                                               unsigned int * const red_blue, unsigned int * const green)
+{
+    int                                     i;
+
+    for (JO_ZERO(i); i < JO_3D_FOG_VERTICES; ++i, blend += step)
+    {
+        red_blue[i] = JO_DIV_BY_256(blend->red_blue + (unsigned int)(blend->red_blue_step * f[i])) & JO_3D_FOG_RED_BLUE_MASK;
+        green[i] = JO_DIV_BY_256(blend->green + (unsigned int)(blend->green_step * f[i]));
+    }
 }
 
 /** @brief Check if all the vertices of a polygon are beyond the end of the fog (dropped, see jo_3d_set_fog_culling())
@@ -4436,14 +4520,14 @@ static __attribute__((noinline)) void       jo_3d_apply_fog(jo_3d_cpu_context * 
                                                             const jo_3d_vertex * const * const v, const jo_3d_polygon_attribute * const a)
 {
     const jo_3d_fog                         *fog;
+    jo_3d_fog_blend                         blend[JO_3D_FOG_VERTICES];
     unsigned short                          base[JO_3D_FOG_VERTICES];
     int                                     f[JO_3D_FOG_VERTICES];
-    int                                     target[JO_3D_FOG_VERTICES][JO_3D_FOG_COMPONENTS];
-    int                                     gouraud[JO_3D_FOG_VERTICES][JO_3D_FOG_COMPONENTS];
-    int                                     lit[JO_3D_FOG_COMPONENTS];
-    int                                     mean[JO_3D_FOG_COMPONENTS];
-    int                                     material[JO_3D_FOG_COMPONENTS];
-    int                                     fog_color[JO_3D_FOG_COMPONENTS];
+    unsigned int                            red_blue[JO_3D_FOG_VERTICES];
+    unsigned int                            green[JO_3D_FOG_VERTICES];
+    const unsigned char                     *clamp_red;
+    const unsigned char                     *clamp_green;
+    const unsigned char                     *clamp_blue;
     unsigned int                            ctrl;
     unsigned int                            pmod;
     unsigned int                            color;
@@ -4451,14 +4535,13 @@ static __attribute__((noinline)) void       jo_3d_apply_fog(jo_3d_cpu_context * 
     unsigned int                            grda;
     unsigned int                            mode;
     unsigned int                            light_table;
-    unsigned short                          packed[JO_3D_FOG_VERTICES];
+    unsigned int                            packed[JO_3D_FOG_VERTICES];
     volatile unsigned int                   *table;
     bool                                    textured;
-    bool                                    flat;
+    bool                                    same;
     int                                     index;
     int                                     level;
     int                                     i;
-    int                                     c;
 
     fog = ctx->fog;
     for (JO_ZERO(i); i < JO_3D_FOG_VERTICES; ++i)
@@ -4478,9 +4561,6 @@ static __attribute__((noinline)) void       jo_3d_apply_fog(jo_3d_cpu_context * 
     if (textured ? ((pmod & JO_VDP1_COLOR_MODE_MASK) != JO_VDP1_COLOR_MODE_RGB && (pmod & JO_VDP1_COLOR_MODE_MASK) != JO_VDP1_COLOR_MODE_16_LOOKUP) :
                    !(color & JO_COLOR_SATURN_MSB))
         return;
-    fog_color[0] = JO_COLOR_SATURN_GET_R(fog->color);
-    fog_color[1] = JO_COLOR_SATURN_GET_G(fog->color);
-    fog_color[2] = JO_COLOR_SATURN_GET_B(fog->color);
     // (half luminance and half transparency kept with the gouraud shading: 6 and 7, see jo_3d_apply_light())
     mode &= JO_VDP1_COLOR_CALC_HALF_TRANSPARENT;
     if (mode == JO_VDP1_COLOR_CALC_SHADOW)
@@ -4498,74 +4578,63 @@ static __attribute__((noinline)) void       jo_3d_apply_fog(jo_3d_cpu_context * 
     }
     // The gouraud colors before the fog: the light (the same level on the 4 vertices), a table, or none
     light_table = JO_DIV_BY_8(JO_VDP1_LIGHT_TABLE_OFFSET);
+    same = true;
+    base[0] = (unsigned short)JO_COLOR_SATURN_RGB(JO_3D_LIGHT_NEUTRAL_LEVEL, JO_3D_LIGHT_NEUTRAL_LEVEL, JO_3D_LIGHT_NEUTRAL_LEVEL);
     if (((words[1] >> 16) & JO_VDP1_COLOR_CALC_GOURAUD) && grda != 0)
     {
         if (grda >= light_table && grda <= light_table + JO_3D_LIGHT_MAX_LEVEL)
         {
             level = (int)(grda - light_table);
             base[0] = (unsigned short)JO_COLOR_SATURN_RGB(level, level, level);
-            base[1] = base[0];
-            base[2] = base[0];
-            base[3] = base[0];
         }
         else
+        {
             jo_3d_read_gouraud_table((unsigned short)grda, base);
-    }
-    else
-    {
-        base[0] = (unsigned short)JO_COLOR_SATURN_RGB(JO_3D_LIGHT_NEUTRAL_LEVEL, JO_3D_LIGHT_NEUTRAL_LEVEL, JO_3D_LIGHT_NEUTRAL_LEVEL);
-        base[1] = base[0];
-        base[2] = base[0];
-        base[3] = base[0];
+            same = base[0] == base[1] && base[0] == base[2] && base[0] == base[3];
+        }
     }
     // (a texture: its mean color; the color of the command stays, the color table of a 16 colors texture)
     surface = textured ? jo_3d_fog_texture_color(a) : color;
-    material[0] = JO_COLOR_SATURN_GET_R(surface);
-    material[1] = JO_COLOR_SATURN_GET_G(surface);
-    material[2] = JO_COLOR_SATURN_GET_B(surface);
-    JO_ZERO(mean[0]);
-    JO_ZERO(mean[1]);
-    JO_ZERO(mean[2]);
-    for (JO_ZERO(i); i < JO_3D_FOG_VERTICES; ++i)
+    // The colors of the vertices (the usual polygon: the same light at its corners)
+    jo_3d_fog_prepare(&blend[0], surface, base[0], fog->color);
+    if (same)
+        jo_3d_fog_blend_at(blend, 0, f, red_blue, green);
+    else
     {
-        lit[0] = jo_3d_fog_clamp(material[0] + JO_COLOR_SATURN_GET_R(base[i]) - JO_3D_LIGHT_NEUTRAL_LEVEL);
-        lit[1] = jo_3d_fog_clamp(material[1] + JO_COLOR_SATURN_GET_G(base[i]) - JO_3D_LIGHT_NEUTRAL_LEVEL);
-        lit[2] = jo_3d_fog_clamp(material[2] + JO_COLOR_SATURN_GET_B(base[i]) - JO_3D_LIGHT_NEUTRAL_LEVEL);
-        for (JO_ZERO(c); c < JO_3D_FOG_COMPONENTS; ++c)
-        {
-            target[i][c] = lit[c] + jo_shift_right8((fog_color[c] - lit[c]) * f[i] + JO_DIV_BY_2(JO_3D_FOG_OPAQUE));
-            mean[c] += target[i][c];
-        }
+        for (i = 1; i < JO_3D_FOG_VERTICES; ++i)
+            jo_3d_fog_prepare(&blend[i], surface, base[i], fog->color);
+        jo_3d_fog_blend_at(blend, 1, f, red_blue, green);
     }
     // (an untextured polygon: the mean in its color, rounded)
     if (!textured)
-        for (JO_ZERO(c); c < JO_3D_FOG_COMPONENTS; ++c)
-            material[c] = (mean[c] + JO_DIV_BY_2(JO_3D_FOG_VERTICES)) / JO_3D_FOG_VERTICES;
-    flat = true;
+    {
+        surface = JO_DIV_BY_4(red_blue[0] + red_blue[1] + red_blue[2] + red_blue[3] +
+                              JO_3D_FOG_RED_BLUE(JO_DIV_BY_2(JO_3D_FOG_VERTICES), JO_DIV_BY_2(JO_3D_FOG_VERTICES))) & JO_3D_FOG_RED_BLUE_MASK;
+        surface = JO_COLOR_SATURN_RGB(surface >> 16, JO_DIV_BY_4(green[0] + green[1] + green[2] + green[3] + JO_DIV_BY_2(JO_3D_FOG_VERTICES)),
+                                      surface & JO_3D_RGB_COMPONENT_MASK);
+        color = surface;
+    }
+    // The gouraud colors: the neutral level + the color in the fog - the color drawn (between 0 and 31: the table of the light)
+    clamp_red = jo_3d_light_clamp + JO_MULT_BY_2(JO_3D_LIGHT_NEUTRAL_LEVEL) - JO_COLOR_SATURN_GET_R(surface);
+    clamp_green = jo_3d_light_clamp + JO_MULT_BY_2(JO_3D_LIGHT_NEUTRAL_LEVEL) - JO_COLOR_SATURN_GET_G(surface);
+    clamp_blue = jo_3d_light_clamp + JO_MULT_BY_2(JO_3D_LIGHT_NEUTRAL_LEVEL) - JO_COLOR_SATURN_GET_B(surface);
     for (JO_ZERO(i); i < JO_3D_FOG_VERTICES; ++i)
-        for (JO_ZERO(c); c < JO_3D_FOG_COMPONENTS; ++c)
-        {
-            gouraud[i][c] = jo_3d_fog_clamp(JO_3D_LIGHT_NEUTRAL_LEVEL + target[i][c] - material[c]);
-            flat = flat && gouraud[i][c] == JO_3D_LIGHT_NEUTRAL_LEVEL;
-        }
-    if (!textured)
-        color = JO_COLOR_SATURN_RGB(material[0], material[1], material[2]);
-    if (flat)
+        packed[i] = JO_COLOR_SATURN_RGB(clamp_red[red_blue[i] >> 16], clamp_green[green[i]],
+                                        clamp_blue[red_blue[i] & JO_3D_RGB_COMPONENT_MASK]) & ~(unsigned int)JO_COLOR_SATURN_MSB;
+    if (packed[0] == JO_3D_FOG_NEUTRAL && packed[1] == JO_3D_FOG_NEUTRAL && packed[2] == JO_3D_FOG_NEUTRAL && packed[3] == JO_3D_FOG_NEUTRAL)
     {
         words[1] = ((pmod | mode) << 16) | color;
         words[7] = 0;
         return;
     }
-    for (JO_ZERO(i); i < JO_3D_FOG_VERTICES; ++i)
-        packed[i] = (unsigned short)(JO_COLOR_SATURN_RGB(gouraud[i][0], gouraud[i][1], gouraud[i][2]) & ~JO_COLOR_SATURN_MSB);
     if ((index = jo_3d_frame_table(ctx->slave, &ctx->fog_table_count, ctx->fog_table_first, __jo_3d_fog_tables_per_frame,
                                    (volatile unsigned int *)JO_CACHE_THROUGH(__jo_3d_fog_tables_used))) >= 0)
     {
         // (2 32 bits writes: an access to the VRAM is slow, the table is 8 bytes aligned)
         grda = __jo_3d_fog_tables + (unsigned int)index;
         table = (volatile unsigned int *)(JO_VDP1_VRAM + JO_MULT_BY_8(grda));
-        table[0] = ((unsigned int)packed[0] << 16) | packed[1];
-        table[1] = ((unsigned int)packed[2] << 16) | packed[3];
+        table[0] = (packed[0] << 16) | packed[1];
+        table[1] = (packed[2] << 16) | packed[3];
     }
     else if (!textured)
     {
@@ -4579,7 +4648,7 @@ static __attribute__((noinline)) void       jo_3d_apply_fog(jo_3d_cpu_context * 
         // (no table left: the grey of the light tables nearest to the mean of the gouraud colors)
         JO_ZERO(level);
         for (JO_ZERO(i); i < JO_3D_FOG_VERTICES; ++i)
-            level += gouraud[i][0] + gouraud[i][1] + gouraud[i][2];
+            level += (int)(JO_COLOR_SATURN_GET_R(packed[i]) + JO_COLOR_SATURN_GET_G(packed[i]) + JO_COLOR_SATURN_GET_B(packed[i]));
         grda = light_table + (unsigned int)(level / (JO_3D_FOG_VERTICES * JO_3D_FOG_COMPONENTS));
     }
     words[1] = ((pmod | JO_VDP1_COLOR_CALC_GOURAUD | mode) << 16) | color;
@@ -11393,6 +11462,46 @@ static const jo_3d_polygon                  *jo_3d_environment_upright(const jo_
  *  small) */
 static jo_3d_subdivision                    __jo_3d_environment_part[2] __attribute__((aligned(16)));
 
+/** @brief A coordinate of the way from a screen position to another one (packed, see jo_3d_vertex.xy) */
+# define JO_3D_WAY_X(FROM, TO)              ((int)(short)(((unsigned int)(TO) >> 16) - ((unsigned int)(FROM) >> 16)))
+# define JO_3D_WAY_Y(FROM, TO)              ((int)(short)((unsigned int)(TO) - (unsigned int)(FROM)))
+
+/** @brief How much an edge goes to the right on the screen (see jo_3d_environment_upright()): dx - |dy| */
+static  __jo_force_inline int               jo_3d_edge_to_the_right(const int from, const int to)
+{
+    const int                               dy = JO_3D_WAY_Y(from, to);
+
+    return (JO_3D_WAY_X(from, to) - JO_ABS(dy));
+}
+
+/** @brief The first vertex of a polygon on the screen with the tile of the environment map upright (see
+ *  jo_3d_environment_upright(): the start of the edge that goes the most to the right)
+ *  @param p0 Screen positions of its vertices (packed)
+ */
+static  __jo_force_inline int               jo_3d_environment_first(const int p0, const int p1, const int p2, const int p3)
+{
+    int                                     best;
+    int                                     score;
+    int                                     first;
+
+    JO_ZERO(first);
+    best = jo_3d_edge_to_the_right(p0, p1);
+    score = jo_3d_edge_to_the_right(p1, p2);
+    if (score > best)
+    {
+        best = score;
+        first = 1;
+    }
+    score = jo_3d_edge_to_the_right(p2, p3);
+    if (score > best)
+    {
+        best = score;
+        first = 2;
+    }
+    score = jo_3d_edge_to_the_right(p3, p0);
+    return (score > best ? 3 : first);
+}
+
 /** @brief Draw one polygon with the tile of the environment map (see __jo_3d_environment_polygon())
  *  @param k Parameters of the loop
  *  @param p Polygon
@@ -11404,14 +11513,15 @@ static bool                                 jo_3d_draw_environment_polygon(const
 {
     jo_3d_cpu_context                       *ctx;
     jo_3d_subdivision                       *part;
-    const jo_3d_polygon                     *q;
     jo_3d_polygon                           upright;
-    jo_3d_vertex                            *drawn[4];
+    jo_3d_vertex                            *v[4];
+    int                                     first;
     bool                                    result;
     bool                                    fast;
 
     ctx = k->state->ctx;
     fast = false;
+    JO_ZERO(first);
     // A polygon that would not be drawn: skipped before its tile (the back faces of a closed mesh, half of its polygons: the
     // tile, the upright vertices and the general path cost about 3 times the drawing of the front faces in the environment
     // mapping demo). Back face: both of its triangles face away, for both of its diagonals (the vertices of the upright copy
@@ -11419,33 +11529,34 @@ static bool                                 jo_3d_draw_environment_polygon(const
     if (a->plane == JO_3D_SINGLE_PLANE && !ctx->mirror && p->vertices[0] < k->count && p->vertices[1] < k->count &&
         p->vertices[2] < k->count && p->vertices[3] < k->count)
     {
-        const jo_3d_vertex                  *v[4];
-        int                                 x[4];
-        int                                 y[4];
+        int                                 p0;
+        int                                 p1;
+        int                                 p2;
+        int                                 p3;
         int                                 cross;
         int                                 tri;
-        int                                 i;
 
-        for (JO_ZERO(i); i < 4; ++i)
-            v[i] = &k->vertices[p->vertices[i]];
+        v[0] = &k->vertices[p->vertices[0]];
+        v[1] = &k->vertices[p->vertices[1]];
+        v[2] = &k->vertices[p->vertices[2]];
+        v[3] = &k->vertices[p->vertices[3]];
         if ((v[0]->zc & v[1]->zc & v[2]->zc & v[3]->zc) & (JO_3D_CODE_SCREEN | JO_3D_CODE_NEAR))
             return (true);
         if (((v[0]->zc | v[1]->zc | v[2]->zc | v[3]->zc) & JO_3D_CODE_MASK) == 0)
         {
-            for (JO_ZERO(i); i < 4; ++i)
-            {
-                x[i] = JO_3D_VERTEX_X(v[i]);
-                y[i] = JO_3D_VERTEX_Y(v[i]);
-            }
+            p0 = v[0]->xy;
+            p1 = v[1]->xy;
+            p2 = v[2]->xy;
+            p3 = v[3]->xy;
             // (the cross product of the diagonals: the sum of the areas x 2 of the triangles of either diagonal, clockwise,
             // front, positive; then the triangles 0 1 2 and 1 2 3: the others are the sum minus them)
-            cross = (x[2] - x[0]) * (y[3] - y[1]) - (x[3] - x[1]) * (y[2] - y[0]);
+            cross = JO_3D_WAY_X(p0, p2) * JO_3D_WAY_Y(p1, p3) - JO_3D_WAY_X(p1, p3) * JO_3D_WAY_Y(p0, p2);
             if (cross < 0)
             {
-                tri = (x[1] - x[0]) * (y[2] - y[0]) - (y[1] - y[0]) * (x[2] - x[0]);
+                tri = JO_3D_WAY_X(p0, p1) * JO_3D_WAY_Y(p0, p2) - JO_3D_WAY_Y(p0, p1) * JO_3D_WAY_X(p0, p2);
                 if (tri < 0 && cross - tri < 0)
                 {
-                    tri = (x[2] - x[1]) * (y[3] - y[1]) - (y[2] - y[1]) * (x[3] - x[1]);
+                    tri = JO_3D_WAY_X(p1, p2) * JO_3D_WAY_Y(p1, p3) - JO_3D_WAY_Y(p1, p2) * JO_3D_WAY_X(p1, p3);
                     if (tri < 0 && cross - tri < 0)
                         return (true);
                 }
@@ -11454,6 +11565,9 @@ static bool                                 jo_3d_draw_environment_polygon(const
             // copies (see jo_3d_subdivision.fast; jo_3d_draw_polygon_general(): not drawn in parts, not a thin line)
             fast = k->clip_mode == 0 && ctx->front_shift < 0 && !jo_3d_is_lit(a) && !(__jo_3d_texture_flags[a->texture_id] & JO_3D_TEXTURE_HAS_TILES) &&
                    __jo_sprite_mean_color[a->texture_id] == 0 && (ctx->forced_key >= 0 || (a->sort & JO_3D_SORT_MASK) == JO_3D_SORT_CENTER);
+            // (the tile kept upright on the screen, see jo_3d_environment_upright())
+            if (!(a->draw_mode & JO_VDP1_COLOR_CALC_GOURAUD))
+                first = jo_3d_environment_first(p0, p1, p2, p3);
         }
     }
     // Smooth: the colors of the environment at the vertices (all projected: the gouraud colors of the parts of a polygon
@@ -11463,19 +11577,14 @@ static bool                                 jo_3d_draw_environment_polygon(const
         return (jo_3d_draw_environment_smooth(k, p, a, &__jo_3d_environments[ctx->environment]));
     ctx->texture_words = jo_3d_environment_tile(k->state, p);
     // The tile kept upright on the screen (a reflection doesn't turn with the polygon): its vertices rotated
-    q = jo_3d_environment_upright(k, p, a, &upright);
     if (!fast)
-        result = jo_3d_draw_polygon_general(k, q, a);
+        result = jo_3d_draw_polygon_general(k, jo_3d_environment_upright(k, p, a, &upright), a);
     else
     {
         // The usual polygon: the test of jo_3d_draw_polygon_general() left (too far), then the command of jo_3d_emit_part(),
         // the same command as jo_3d_emit_polygon_call() without the general path and its 13 arguments (about 9 microseconds
         // less per polygon, Mednafen)
-        drawn[0] = &k->vertices[q->vertices[0]];
-        drawn[1] = &k->vertices[q->vertices[1]];
-        drawn[2] = &k->vertices[q->vertices[2]];
-        drawn[3] = &k->vertices[q->vertices[3]];
-        if (JO_MIN(JO_MIN(drawn[0]->zc, drawn[1]->zc), JO_MIN(drawn[2]->zc, drawn[3]->zc)) > k->zlimit)
+        if (JO_MIN(JO_MIN(v[0]->zc, v[1]->zc), JO_MIN(v[2]->zc, v[3]->zc)) > k->zlimit)
             result = true;
         else
         {
@@ -11488,14 +11597,14 @@ static bool                                 jo_3d_draw_environment_polygon(const
 #endif
             part = &__jo_3d_environment_part[ctx->slave ? 1 : 0];
             part->ctx = ctx;
-            part->p = q;
+            part->p = p;
             part->a = a;
             part->commands = k->commands;
             part->keys = k->keys;
             part->reserved = k->reserved;
             part->used = k->used;
             part->light = k->state->light;
-            result = jo_3d_emit_part(part, drawn[0], drawn[1], drawn[2], drawn[3], JO_NULL);
+            result = jo_3d_emit_part(part, v[first], v[(first + 1) & 3], v[(first + 2) & 3], v[(first + 3) & 3], JO_NULL);
         }
     }
     ctx->texture_words = 0;
@@ -11970,15 +12079,18 @@ __asm__(
 "    nop\n"
 "69: bra 8b\n"                         /* (the slow path, for the conditional branches below: out of their reach) */
 "    nop\n"
-     /* --- sort key: the depths (JO_3D_SORT_PREVIOUS: slow path) */
+     /* --- sort key: the depths (JO_3D_SORT_PREVIOUS: the key of the polygon before, kept by both loops) */
 "52:\n"
 "2:  mov r12, r0\n"
 "    and #3, r0\n"
 "    cmp/eq #3, r0\n"
 "    bt 1f\n"                          /* the default sort: center */
-"    cmp/eq #0, r0\n"
-"    bt 8b\n"
-"    cmp/eq #1, r0\n"
+"    tst r0, r0\n"
+"    bf 70f\n"
+"    mov.l @(40, r14), r1\n"
+"    bra 4f\n"
+"    mov.l @r1, r1\n"
+"70: cmp/eq #1, r0\n"
 "    bf 2f\n"
 "    bra 4f\n"
 "    mov.l @r15, r1\n"                  /* minimum */
@@ -12185,7 +12297,14 @@ __asm__(
 "    mov #0, r0\n"
 "    mov.l r0, @(8, r13)\n"
      /* draw mode with the clipping of the window and the end code flag, color */
-"1:  mov.w @(4, r9), r0\n"
+"1:\n"
+#ifdef JO_3D_FINISH_COMMANDS
+     /* (the attribute of the polygon in the link of the command, not used by the VDP1: see jo_3d_finish_commands()) */
+"    mov r9, r0\n"
+"    add #1, r0\n"
+"    mov.w r0, @(2, r13)\n"
+#endif
+"    mov.w @(4, r9), r0\n"
 "    extu.w r0, r11\n"
 "    mov.l @(32, r14), r0\n"
 "    or r0, r11\n"
@@ -12639,6 +12758,73 @@ __asm__(
 "28: .long ___jo_3d_no_tiles\n"
 );
 
+#ifdef JO_3D_FINISH_COMMANDS
+/** @brief Most polygons of a range finished by jo_3d_finish_commands(): their attributes in 64 KB */
+# define JO_3D_FINISH_MAX_POLYGONS          (65536 / sizeof(jo_3d_polygon_attribute))
+/** @brief x / 3 = (x x this) >> 17, exact up to 2^16 */
+# define JO_3D_INVERSE_3                    (43691u)
+
+/** @brief The light at the vertices (see jo_3d_apply_smooth_light()) then the fog (see jo_3d_apply_fog()) of the commands of a
+ *  range of polygons drawn by the assembly loop: it leaves in the link of its commands (not read by the VDP1) the low half
+ *  of the address of the attribute of their polygon, + 1 (the commands of the slow path are finished, their link is 0)
+ *  @param ctx CPU
+ *  @param command First command
+ *  @param end After the last command
+ *  @param loop Parameters of the loop (its range)
+ *  @param indexes Vertex indexes of the first polygon of the range
+ *  @param fog The fog reaches the object
+ */
+static __attribute__((noinline)) void       jo_3d_finish_commands(jo_3d_cpu_context * const ctx, jo_vdp1_command *command,
+                                                                  const jo_vdp1_command * const end, const jo_3d_polygon_loop * const loop,
+                                                                  const unsigned char * const indexes, const bool fog)
+{
+    const jo_3d_vertex                      *order[4];
+    const jo_3d_vertex                      *first;
+    const jo_3d_vertex * const              vertices = ctx->vertices;
+    const jo_3d_polygon_attribute           *a;
+    const unsigned int                      *corners;
+    unsigned int                            offset;
+
+    for (; command < end; ++command)
+    {
+        if (command->link == 0)
+            continue;
+        offset = (unsigned short)(command->link - 1 - (unsigned int)loop->attributes);
+        command->link = 0;
+        // (the place of the attribute in the range: an exact division by its size, 12 bytes)
+        offset = (JO_DIV_BY_4(offset) * JO_3D_INVERSE_3) >> 17;
+        a = &loop->attributes[offset];
+        corners = (const unsigned int *)(indexes + offset * loop->index_stride);
+        order[0] = &vertices[corners[0] >> 16];
+        order[1] = &vertices[corners[0] & JO_3D_INDEX_LOW_MASK];
+        order[2] = &vertices[corners[1] >> 16];
+        order[3] = &vertices[corners[1] & JO_3D_INDEX_LOW_MASK];
+        // (the vertices in the order of the command: rotated by one, see jo_3d_polygon_rotation_is_faster())
+        if (((const jo_3d_command_word *)command)[3] != (unsigned int)order[0]->xy)
+        {
+            first = order[0];
+            order[0] = order[1];
+            order[1] = order[2];
+            order[2] = order[3];
+            order[3] = first;
+        }
+#ifdef JO_COMPILE_WITH_3D_SMOOTH_LIGHT_SUPPORT
+        // (the light of the object is ready: the loop lit the command)
+        if (ctx->smooth != JO_NULL && jo_3d_is_lit(a))
+            jo_3d_apply_smooth_light(ctx, command, order, a, loop->light);
+#endif
+#ifdef JO_COMPILE_WITH_3D_FOG_SUPPORT
+        // (not the polygons before the start of the fog)
+        if (fog && (order[0]->zc > ctx->fog->start || order[1]->zc > ctx->fog->start || order[2]->zc > ctx->fog->start ||
+                    order[3]->zc > ctx->fog->start))
+            jo_3d_apply_fog(ctx, (jo_3d_command_word *)command, order, a);
+#else
+        JO_UNUSED_ARG(fog);
+#endif
+    }
+}
+#endif
+
 /** @brief Draw the polygons of an object with the state of a CPU
  *  @param ctx State of the CPU (its matrix is used)
  *  @param commands Reserved commands
@@ -12687,6 +12873,10 @@ static bool                                 jo_3d_draw_polygons(jo_3d_cpu_contex
     jo_3d_polygon_loop                      loop;
     const unsigned int                      *indexes;
     bool                                    fast;
+#ifdef JO_3D_FINISH_COMMANDS
+    bool                                    fog;
+    bool                                    finish;
+#endif
 
     count = point_count;
     if (count > ctx->max_vertices)
@@ -12737,7 +12927,9 @@ static bool                                 jo_3d_draw_polygons(jo_3d_cpu_contex
     clip.planes[2] = 0;
     clip.planes[3] = 0;
     jo_profile_begin(JO_PROFILE_3D_VERTICES);
-    if (ctx->parts == JO_NULL && (first_point > 0 || (ranges != JO_NULL && count > 0 && JO_MULT_BY_8(polygon_count) <= pdata->polygon_count * 7 &&
+    if (ctx->point_ranges != JO_NULL)
+        jo_3d_transform_point_ranges(ctx, pdata->points, count, near_z, JO_3D_WINDOW_CX(w), JO_3D_WINDOW_CY(w), right, bottom);
+    else if (ctx->parts == JO_NULL && (first_point > 0 || (ranges != JO_NULL && count > 0 && JO_MULT_BY_8(polygon_count) <= pdata->polygon_count * 7 &&
         point_count >= pdata->point_count)))
     {
         // A few polygons of the mesh (half of them at most: a part of a cell, the share of a CPU): only the vertices from the
@@ -12896,14 +13088,23 @@ static bool                                 jo_3d_draw_polygons(jo_3d_cpu_contex
     // (an environment map: the tile of each polygon is chosen by the C loop)
     ctx->environment = jo_3d_environment_of(pdata);
     fast = ctx->front_shift < 0 && ctx->forced_key < 0 && ctx->texture_words == 0 && ctx->environment < 0;
+#ifdef JO_3D_FINISH_COMMANDS
+    // (the light at the vertices and the fog: put on the commands of the assembly loop, see jo_3d_finish_commands(). All the
+    // polygons of these objects went through the C loop, about 4 times slower)
+    fog = false;
+    finish = false;
 #ifdef JO_COMPILE_WITH_3D_SMOOTH_LIGHT_SUPPORT
-    // (the light at the vertices: the C loop, see jo_3d_apply_smooth_light())
     ctx->smooth = jo_3d_smooth_light_of(pdata);
-    fast = fast && ctx->smooth == JO_NULL;
+    finish = ctx->smooth != JO_NULL;
 #endif
 #ifdef JO_COMPILE_WITH_3D_FOG_SUPPORT
-    // (the fog: the C loop, see jo_3d_apply_fog())
-    fast = fast && !jo_3d_fog_reaches(ctx, count);
+    // (the polygons beyond the end of the fog dropped by the loop: farther than its depth limit)
+    fog = jo_3d_fog_reaches(ctx, count);
+    finish = finish || fog;
+    if (fog && ctx->fog->cull)
+        loop.zlimit = JO_MIN(loop.zlimit, ctx->fog->end - 1);
+#endif
+    fast = fast && !(finish && pdata->polygon_count > JO_3D_FINISH_MAX_POLYGONS);
 #endif
 #ifdef JO_COMPILE_WITH_PROFILER_SUPPORT
     if (__jo_profile_pixels)
@@ -12935,6 +13136,9 @@ static bool                                 jo_3d_draw_polygons(jo_3d_cpu_contex
         if (fast)
         {
             const unsigned char             *first;
+#ifdef JO_3D_FINISH_COMMANDS
+            const unsigned int              before = *used;
+#endif
 
             // (the loop walks the vertex indexes: apart, or in the polygons; it finds the polygon of an attribute from the
             // first ones of the range, see jo_3d_loop_polygon())
@@ -12961,6 +13165,10 @@ static bool                                 jo_3d_draw_polygons(jo_3d_cpu_contex
                 jo_profile_end(JO_PROFILE_3D_POLYGONS);
                 return (false);
             }
+#ifdef JO_3D_FINISH_COMMANDS
+            if (finish)
+                jo_3d_finish_commands(ctx, &commands[before], &commands[*used], &loop, first, fog);
+#endif
             continue;
         }
 #ifdef JO_TEST_PATH_COUNTS
@@ -13329,6 +13537,20 @@ bool                                        jo_3d_set_texture_mipmap_copies(cons
     return (true);
 }
 
+bool                                        jo_3d_mesh_draw_points_ranges(const jo_3d_mesh * const mesh, const jo_3d_polygon_range * const points,
+                                                                          const int point_range_count, const jo_3d_polygon_range * const ranges,
+                                                                          const int range_count)
+{
+    bool                                    result;
+
+    __jo_3d_master.point_ranges = points;
+    __jo_3d_master.point_range_count = point_range_count;
+    result = __jo_3d_draw_ranges(&mesh->data, mesh->data.point_count, ranges, range_count);
+    __jo_3d_master.point_ranges = JO_NULL;
+    __jo_3d_master.point_range_count = 0;
+    return (result);
+}
+
 void                                        jo_3d_set_front_layer(const int shift)
 {
     __jo_3d_master.front_shift = shift;
@@ -13642,7 +13864,7 @@ static jo_3d_cpu_context                    __jo_3d_slave = {__jo_3d_slave_verti
 #ifdef JO_COMPILE_WITH_3D_SMOOTH_LIGHT_SUPPORT
                                                              JO_NULL, 0, 0,
 #endif
-                                                             0, 0, JO_NULL, 0, JO_NULL, JO_NULL, false, false
+                                                             0, 0, JO_NULL, 0, JO_NULL, JO_NULL, false, false, JO_NULL, 0
                                                             };
 
 /** @brief A job of the slave CPU: the end of the copy of its commands by its DMA controller (the next job draws in the
@@ -13886,6 +14108,20 @@ bool                                        jo_3d_slave_draw_standing_sprite(con
     key = JO_FIXED_TO_INT(v.z) + __jo_3d_slave_depth_bias;
     __jo_3d_slave_keys[__jo_3d_slave_command_count++] = key < 0 ? 0 : (key > JO_VDP1_MAX_KEY ? JO_VDP1_MAX_KEY : (unsigned short)key);
     return (true);
+}
+
+bool                                        jo_3d_slave_mesh_draw_points_ranges(const jo_3d_mesh * const mesh, const jo_3d_polygon_range * const points,
+                                                                                const int point_range_count,
+                                                                                const jo_3d_polygon_range * const ranges, const int range_count)
+{
+    bool                                    result;
+
+    __jo_3d_slave.point_ranges = points;
+    __jo_3d_slave.point_range_count = point_range_count;
+    result = jo_3d_slave_mesh_draw_ranges(mesh, mesh->data.point_count, ranges, range_count);
+    __jo_3d_slave.point_ranges = JO_NULL;
+    __jo_3d_slave.point_range_count = 0;
+    return (result);
 }
 
 bool                                        __jo_3d_slave_draw_parts(const jo_3d_polygon_data * const pdata, const jo_3d_part * const parts,
