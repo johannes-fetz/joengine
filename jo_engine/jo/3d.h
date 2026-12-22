@@ -1915,7 +1915,8 @@ static  __jo_force_inline bool      jo_3d_window(const int left, const int top, 
  *  polygons are culled, cut and drawn in parts against its rectangle, not against the whole screen (its commands are
  *  relative to its top left corner: the local coordinates of the VDP1, written at the end of the frame: the window must
  *  not change during the frame). Else the polygons are only clipped by the VDP1 to the rectangle of the window at the end
- *  of the frame (a mirror)
+ *  of the frame (a mirror). The window drawn beside the screen (JO_3D_LAYER_WINDOW: the transparency layer, the render to
+ *  image) is always a screen of its own
  */
 static  __jo_force_inline void      jo_3d_window_clip(const bool clip)
 {

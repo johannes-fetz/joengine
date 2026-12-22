@@ -105,25 +105,32 @@
 #define JO_POINT_LIGHT_SOFT_RAYS            (5)
 /** @brief The rays of the shadows (JO_POINT_LIGHT_SOFT_RAYS, 1 for jo_3d_point_lights_sample(): each frame) */
 static int                          __jo_point_light_rays = JO_POINT_LIGHT_SOFT_RAYS;
-/** @brief A light that flickers or pulses changes its intensity a little at each frame: on a polygon it lights weakly (under
- *  4 gouraud units at its full intensity: far from it, or turned away), a change of intensity under JO_POINT_LIGHT_FAR_STEP
- *  moves the color by less than half a gouraud level. These polygons keep the intensity they have until it is that far from
- *  the intensity of the light (or the light is switched off): most of the polygons of a big light are not written again at
- *  each frame, only those near it. (gain: gouraud units x 64, intensity: 256 is full) */
+/** @brief A light that flickers, pulses or changes color changes a little at each frame: on a polygon it lights weakly (under
+ *  4 gouraud units at its full intensity: far from it, or turned away), a change under JO_POINT_LIGHT_FAR_STEP (of the
+ *  intensity, or of a component of the color at the full intensity) moves the color by less than half a gouraud level. These
+ *  polygons keep the light they have until it is that far from the one of the light (or the light is switched off): most of
+ *  the polygons of a big light are not written again at each frame, only those near it. (gain: gouraud units x 64,
+ *  intensity: 256 is full) */
 #define JO_POINT_LIGHT_FAR_GAIN             (256)
 #define JO_POINT_LIGHT_FAR_STEP             (32)
 /** @brief The meshes don't write their weakly lit polygons in the same frame (a whole room written at once: a long frame):
  *  each mesh in its turn, one update out of JO_POINT_LIGHT_FAR_TURNS, unless the intensity is 2 steps away (less than a
  *  gouraud level) */
 #define JO_POINT_LIGHT_FAR_TURNS            (4)
+/** @brief JO_POINT_LIGHT_FAR_STEP in the unit of jo_point_light_far_change(): a component of the color x the intensity */
+#define JO_POINT_LIGHT_FAR_CHANGE           (JO_POINT_LIGHT_FAR_STEP * 256)
 static unsigned int                 __jo_point_light_update_count = 0;
 _Static_assert(JO_POINT_LIGHT_FAR_GAIN * JO_POINT_LIGHT_FAR_STEP <= 64 * 256 / 2, "a far polygon is never half a gouraud level away");
 /** @brief The work of the light of a polygon computed, in polygons whose light only changes its intensity */
 #define JO_POINT_LIGHT_COMPUTE_WORK         (5)
 
-/** @brief A polygon lit by at least one light: its gouraud table, its mesh, its colors as read, the sum of the lights
- *  (gouraud units x 65536 for each component, the lights at the intensity applied to its mesh, see jo_point_light.applied:
- *  the light of a light is linear in its intensity, its change is added exactly) */
+/** @brief Half of a level of the sums of the light (gouraud units x 65536): the levels rounded to the nearest */
+#define JO_POINT_LIGHT_HALF_LEVEL           (0x8000)
+
+/** @brief A polygon lit by at least one light: its gouraud table, its mesh, its colors as read, the sum of its color, of
+ *  half a level (the colors rounded to the nearest) and of the lights (gouraud units x 65536 for each component, the lights
+ *  at the intensity applied to its mesh, see jo_point_light.applied: the light of a light is linear in its intensity, its
+ *  change is added exactly) */
 typedef struct
 {
     unsigned short                  table;
@@ -202,8 +209,6 @@ typedef struct
     bool                            coarse;         // Its light in detail computed at the middle and the middles of the
                                                     // edges of the grids only (it moves: see jo_point_light_entry_detail())
     bool                            prepared;       // Its light is computed in ahead: the next update puts it on the polygons
-    bool                            recolor;        // Its color changes at its next update (see next_color)
-    unsigned char                   next_color[3];
     bool                            urgent;         // Computed at the next update whatever its work (added, a mesh added or
                                                     // seen again: see jo_3d_point_lights_update())
     bool                            dynamic;        // Computed at each update on the corners in its reach, nothing kept (see
@@ -234,6 +239,8 @@ typedef struct
     short                           applied[JO_MAX_POINT_LIGHT_MESHES];         // Intensity in the sums of the polygons of each mesh
     short                           applied_far[JO_MAX_POINT_LIGHT_MESHES];     // ...of its polygons it lights weakly (see
                                                                                 // JO_POINT_LIGHT_FAR_GAIN)
+    unsigned char                   applied_color[JO_MAX_POINT_LIGHT_MESHES][3];        // The same for its color
+    unsigned char                   applied_far_color[JO_MAX_POINT_LIGHT_MESHES][3];
     jo_point_light_ahead            ahead;          // See jo_3d_point_lights_prepare()
     short                           glow;           // Id + 1 of its halo, 0: none (see jo_3d_point_light_set_glow())
     short                           glow_intensity; // Intensity of the halo when the light is at its full intensity
@@ -424,9 +431,6 @@ static int                          jo_point_light_intensity(const jo_point_ligh
     return (__jo_point_lights_on && l->used && l->enabled ? l->intensity : 0);
 }
 
-/** @brief Half of a level of the sums of the light (gouraud units x 65536): the levels rounded to the nearest */
-#define JO_POINT_LIGHT_HALF_LEVEL           (0x8000)
-
 /** @brief The light in detail of a point (gouraud units x 2^22, signed) in gouraud units x 65536 (a logical shift: an
  *  arithmetic shift is a call of the library) */
 static  __jo_force_inline int       jo_point_light_detail_level(const int detail)
@@ -534,9 +538,9 @@ static void                         jo_point_light_write_detail(const jo_point_l
     // (the colors and the light of the corners: gouraud units x 4096; x 4 along an edge, x 4 along a line: x 65536)
     for (c = 0; c < 4; ++c)
     {
-        corner[c][0] = (int)(((unsigned int)(p->colors[c] & 31) << 12) + ((unsigned int)p->sum[c][0] >> 4));
-        corner[c][1] = (int)(((unsigned int)((p->colors[c] >> 5) & 31) << 12) + ((unsigned int)p->sum[c][1] >> 4));
-        corner[c][2] = (int)(((unsigned int)((p->colors[c] >> 10) & 31) << 12) + ((unsigned int)p->sum[c][2] >> 4));
+        corner[c][0] = (int)((unsigned int)(p->sum[c][0] - JO_POINT_LIGHT_HALF_LEVEL) >> 4);
+        corner[c][1] = (int)((unsigned int)(p->sum[c][1] - JO_POINT_LIGHT_HALF_LEVEL) >> 4);
+        corner[c][2] = (int)((unsigned int)(p->sum[c][2] - JO_POINT_LIGHT_HALF_LEVEL) >> 4);
     }
     detail = &__jo_point_light_shade_grids[p->detail].sums[0][0];
     out = __jo_point_light_shade_grids[p->detail].colors;
@@ -565,37 +569,61 @@ static void                         jo_point_light_write_detail(const jo_point_l
     *out = 0;
 }
 
-/** @brief Write the colors of a polygon (its colors plus its lights) in the copy of the tables of its mesh */
+/** @brief Write the colors of the corners of a polygon (its colors plus its lights) in the copy of the tables of its mesh
+ *  @param p Polygon
+ *  @param table Its table in the copy
+ */
+static  __jo_force_inline void      jo_point_light_write_corners(const jo_point_light_polygon * const p, jo_color * const table)
+{
+    unsigned int                    r;
+    unsigned int                    g;
+    unsigned int                    b;
+    unsigned int                    d;
+    int                             j;
+
+    for (j = 0; j < 4; ++j)
+    {
+        r = (unsigned int)p->sum[j][0];
+        g = (unsigned int)p->sum[j][1];
+        b = (unsigned int)p->sum[j][2];
+        d = p->dynamic[j];
+        if (d != 0)
+        {
+            r += (d & JO_POINT_LIGHT_DYNAMIC_MASK) << JO_POINT_LIGHT_DYNAMIC_SHIFT;
+            g += ((d >> JO_POINT_LIGHT_DYNAMIC_BITS) & JO_POINT_LIGHT_DYNAMIC_MASK) << JO_POINT_LIGHT_DYNAMIC_SHIFT;
+            b += (d >> (2 * JO_POINT_LIGHT_DYNAMIC_BITS)) << JO_POINT_LIGHT_DYNAMIC_SHIFT;
+        }
+        // (the sums are positive: logical shifts)
+        r >>= 16;
+        g >>= 16;
+        b >>= 16;
+        table[j] = (jo_color)(0x8000 | (JO_MIN(b, p->top[2]) << 10) | (JO_MIN(g, p->top[1]) << 5) | JO_MIN(r, p->top[0]));
+    }
+}
+
+/** @brief The tables of a mesh to copy into the VRAM (written by both CPUs, see jo_point_light_write_job(): not through the
+ *  cache)
+ *  @param mesh Mesh
+ *  @param first First table written (from the first table of the mesh)
+ *  @param last Last table written
+ */
+static void                         jo_point_light_mark_tables(const int mesh, const int first, const int last)
+{
+    if (first < JO_SHARED(__jo_point_light_mesh_dirty_first[mesh]))
+        JO_SHARED(__jo_point_light_mesh_dirty_first[mesh]) = first;
+    if (last > JO_SHARED(__jo_point_light_mesh_dirty_last[mesh]))
+        JO_SHARED(__jo_point_light_mesh_dirty_last[mesh]) = last;
+}
+
+/** @brief Write the colors of a polygon in the copy of the tables of its mesh, its grid is computed again when it is drawn */
 static void                         jo_point_light_write_polygon(const jo_point_light_polygon * const p)
 {
     jo_3d_polygon_attribute         *attribute;
     jo_point_light_shade_grid       *grid;
-    jo_color                        *table;
     int                             index;
-    int                             j;
-    unsigned int                    c;
-    unsigned int                    d;
-    int                             r;
-    int                             g;
-    int                             b;
 
     index = p->table - __jo_point_light_mesh_table_first[p->mesh];
-    table = &__jo_point_light_mesh_tables[p->mesh][index * 4];
-    for (j = 0; j < 4; ++j)
-    {
-        c = p->colors[j];
-        d = p->dynamic[j];
-        // (the sums are positive: logical shifts; rounded to the nearest level; the dynamic lights added)
-        r = (int)(c & 31) + (int)(((unsigned int)p->sum[j][0] + ((d & JO_POINT_LIGHT_DYNAMIC_MASK) << JO_POINT_LIGHT_DYNAMIC_SHIFT) +
-                                   JO_POINT_LIGHT_HALF_LEVEL) >> 16);
-        g = (int)((c >> 5) & 31) +
-            (int)(((unsigned int)p->sum[j][1] + (((d >> JO_POINT_LIGHT_DYNAMIC_BITS) & JO_POINT_LIGHT_DYNAMIC_MASK) << JO_POINT_LIGHT_DYNAMIC_SHIFT) +
-                   JO_POINT_LIGHT_HALF_LEVEL) >> 16);
-        b = (int)((c >> 10) & 31) +
-            (int)(((unsigned int)p->sum[j][2] + ((d >> (2 * JO_POINT_LIGHT_DYNAMIC_BITS)) << JO_POINT_LIGHT_DYNAMIC_SHIFT) +
-                   JO_POINT_LIGHT_HALF_LEVEL) >> 16);
-        table[j] = (jo_color)(0x8000 | (JO_MIN(b, p->top[2]) << 10) | (JO_MIN(g, p->top[1]) << 5) | JO_MIN(r, p->top[0]));
-    }
+    jo_point_light_write_corners(p, &__jo_point_light_mesh_tables[p->mesh][index * 4]);
     if (p->detail != JO_POINT_LIGHT_NO_DETAIL)
     {
         grid = &__jo_point_light_shade_grids[p->detail];
@@ -614,11 +642,7 @@ static void                         jo_point_light_write_polygon(const jo_point_
             grid->kept_parts = 0;
         }
     }
-    // (written by both CPUs, see jo_point_light_write_job(): not through the cache)
-    if (index < JO_SHARED(__jo_point_light_mesh_dirty_first[p->mesh]))
-        JO_SHARED(__jo_point_light_mesh_dirty_first[p->mesh]) = index;
-    if (index > JO_SHARED(__jo_point_light_mesh_dirty_last[p->mesh]))
-        JO_SHARED(__jo_point_light_mesh_dirty_last[p->mesh]) = index;
+    jo_point_light_mark_tables(p->mesh, index, index);
 }
 
 /** @brief A polygon whose lights changed: its colors written by the update (see jo_3d_point_lights_update())
@@ -632,9 +656,59 @@ static  __jo_force_inline void      jo_point_light_touch(const int index)
     __jo_point_light_dirty[__jo_point_light_dirty_count++] = (unsigned short)index;
 }
 
-/** @brief The light of a light on the polygons of a mesh at another intensity: the difference is added to their sums (the
- *  light of a corner is the gain x the color / 64 (rounded down) x the intensity: linear in the intensity, the sums stay
- *  exact)
+/** @brief The color of a light is not the one in the sums of the polygons of a mesh
+ *  @param l Light
+ *  @param color Color in the sums (see jo_point_light.applied_color)
+ */
+static  __jo_force_inline bool      jo_point_light_color_changed(const jo_point_light * const l, const unsigned char * const color)
+{
+    return (color[0] != l->r || color[1] != l->g || color[2] != l->b);
+}
+
+/** @brief How far the light in the sums of the polygons that a light lights weakly is from the light
+ *  @param l Light
+ *  @param m Mesh
+ *  @param intensity Intensity of the light
+ *  @return The biggest change of a component of the color x the intensity (see JO_POINT_LIGHT_FAR_CHANGE)
+ */
+static int                          jo_point_light_far_change(const jo_point_light * const l, const int m, const int intensity)
+{
+    const unsigned char * const     color = l->applied_far_color[m];
+    const int                       before = l->applied_far[m];
+    const int                       r = l->r * intensity - color[0] * before;
+    const int                       g = l->g * intensity - color[1] * before;
+    const int                       b = l->b * intensity - color[2] * before;
+    int                             change;
+
+    change = JO_ABS(r);
+    if (JO_ABS(g) > change)
+        change = JO_ABS(g);
+    if (JO_ABS(b) > change)
+        change = JO_ABS(b);
+    return (change);
+}
+
+/** @brief The light in detail of a light on a polygon at another intensity or color: x the color, x the intensity, gouraud
+ *  units x 2^22, signed: exact, no shift
+ *  @param details Its light in the grid of the polygon
+ *  @param sums Sums of the grid
+ *  @param change Change of each component of the color x the intensity
+ */
+static void                         jo_point_light_apply_detail(const short * const details, int (* const sums)[3], const int * const change)
+{
+    int                             j;
+
+    for (j = 0; j < JO_POINT_LIGHT_DETAIL_POINTS; ++j)
+    {
+        sums[j][0] += details[j] * change[0];
+        sums[j][1] += details[j] * change[1];
+        sums[j][2] += details[j] * change[2];
+    }
+}
+
+/** @brief The light of a light on the polygons of a mesh at another intensity or color: the difference is added to their
+ *  sums (the light of a corner is the gain x the color / 64 (rounded down) x the intensity: computed again for the light in
+ *  the sums, taken off exactly)
  *  @param l Light
  *  @param m Mesh
  *  @param intensity Intensity (0: its light is removed)
@@ -643,69 +717,98 @@ static void                         jo_point_light_apply(jo_point_light * const 
 {
     jo_point_light_polygon          *p;
     const jo_point_light_entry      *e;
+    const unsigned char             *old;
+    unsigned char                   near_color[3];
+    unsigned char                   far_color[3];
+    const unsigned int              r = (unsigned int)l->r;
+    const unsigned int              g = (unsigned int)l->g;
+    const unsigned int              b = (unsigned int)l->b;
+    const int                       near_before = l->applied[m];
+    const int                       far_before = l->applied_far[m];
+    int                             detail_change[3];
     int                             before;
+    int                             change;
     int                             i;
     int                             j;
-    int                             delta;
-    int                             near_delta;
-    int                             far_delta;
     unsigned int                    gain;
-    unsigned int                    r;
-    unsigned int                    g;
-    unsigned int                    b;
+    bool                            near_changed;
+    bool                            far_changed;
+    bool                            recolored;
 
-    before = l->applied[m];
-    far_delta = intensity - l->applied_far[m];
-    // (the polygons it lights weakly: when the intensity moved enough, when it is switched off or on)
-    if (intensity != 0 && l->applied_far[m] != 0 &&
-        (JO_ABS(far_delta) < JO_POINT_LIGHT_FAR_STEP ||
-         (JO_ABS(far_delta) < 2 * JO_POINT_LIGHT_FAR_STEP && (__jo_point_light_update_count + (unsigned int)m) % JO_POINT_LIGHT_FAR_TURNS != 0)))
-        far_delta = 0;
-    if (before == intensity && far_delta == 0)
+    near_changed = near_before != intensity || (intensity != 0 && jo_point_light_color_changed(l, l->applied_color[m]));
+    far_changed = far_before != intensity || (intensity != 0 && jo_point_light_color_changed(l, l->applied_far_color[m]));
+    // (the polygons it lights weakly: when its light moved enough, when it is switched off or on)
+    if (far_changed && intensity != 0 && far_before != 0)
+    {
+        change = jo_point_light_far_change(l, m, intensity);
+        if (change < JO_POINT_LIGHT_FAR_CHANGE ||
+            (change < 2 * JO_POINT_LIGHT_FAR_CHANGE && (__jo_point_light_update_count + (unsigned int)m) % JO_POINT_LIGHT_FAR_TURNS != 0))
+            far_changed = false;
+    }
+    if (!near_changed && !far_changed)
         return;
+    for (j = 0; j < 3; ++j)
+    {
+        near_color[j] = l->applied_color[m][j];
+        far_color[j] = l->applied_far_color[m][j];
+    }
     l->applied[m] = (short)intensity;
-    if (far_delta != 0)
+    l->applied_color[m][0] = (unsigned char)r;
+    l->applied_color[m][1] = (unsigned char)g;
+    l->applied_color[m][2] = (unsigned char)b;
+    if (far_changed)
+    {
         l->applied_far[m] = (short)intensity;
-    near_delta = intensity - before;
-    r = (unsigned int)l->r;
-    g = (unsigned int)l->g;
-    b = (unsigned int)l->b;
+        l->applied_far_color[m][0] = (unsigned char)r;
+        l->applied_far_color[m][1] = (unsigned char)g;
+        l->applied_far_color[m][2] = (unsigned char)b;
+    }
+    detail_change[0] = (int)r * intensity - near_color[0] * near_before;
+    detail_change[1] = (int)g * intensity - near_color[1] * near_before;
+    detail_change[2] = (int)b * intensity - near_color[2] * near_before;
     for (i = 0, e = &l->entries[l->mesh_first[m]]; i < l->mesh_entries[m]; ++i, ++e)
     {
-        delta = (e->gain[0] | e->gain[1] | e->gain[2] | e->gain[3]) < JO_POINT_LIGHT_FAR_GAIN && e->detail == JO_POINT_LIGHT_NO_DETAIL ?
-                far_delta : near_delta;
-        if (delta == 0)
-            continue;
+        if ((e->gain[0] | e->gain[1] | e->gain[2] | e->gain[3]) < JO_POINT_LIGHT_FAR_GAIN && e->detail == JO_POINT_LIGHT_NO_DETAIL)
+        {
+            if (!far_changed)
+                continue;
+            old = far_color;
+            before = far_before;
+        }
+        else
+        {
+            if (!near_changed)
+                continue;
+            old = near_color;
+            before = near_before;
+        }
         p = &__jo_point_light_polygons[e->polygon];
-        for (j = 0; j < 4; ++j)
-        {
-            // (gain: gouraud units x 64 at the intensity 256; x the color / 64, x the intensity: gouraud units x 65536.
-            // A logical shift: an arithmetic shift is a call of the library)
-            gain = e->gain[j];
-            p->sum[j][0] += (int)((gain * r) >> 6) * delta;
-            p->sum[j][1] += (int)((gain * g) >> 6) * delta;
-            p->sum[j][2] += (int)((gain * b) >> 6) * delta;
-        }
-        // (the light in detail: x the color, x the intensity, gouraud units x 2^22, signed: exact, no shift)
-        if (e->detail != JO_POINT_LIGHT_NO_DETAIL && p->detail != JO_POINT_LIGHT_NO_DETAIL)
-        {
-            const short                 *d;
-            int                         (*sums)[3];
-
-            d = l->details[e->detail];
-            sums = __jo_point_light_shade_grids[p->detail].sums;
-            for (j = 0; j < JO_POINT_LIGHT_DETAIL_POINTS; ++j)
+        recolored = before != 0 && (old[0] != r || old[1] != g || old[2] != b);
+        // (gain: gouraud units x 64 at the intensity 256; x the color / 64, x the intensity: gouraud units x 65536.
+        // A logical shift: an arithmetic shift is a call of the library)
+        if (recolored)
+            for (j = 0; j < 4; ++j)
             {
-                sums[j][0] += d[j] * (int)r * delta;
-                sums[j][1] += d[j] * (int)g * delta;
-                sums[j][2] += d[j] * (int)b * delta;
+                gain = e->gain[j];
+                p->sum[j][0] += (int)((gain * r) >> 6) * intensity - (int)((gain * old[0]) >> 6) * before;
+                p->sum[j][1] += (int)((gain * g) >> 6) * intensity - (int)((gain * old[1]) >> 6) * before;
+                p->sum[j][2] += (int)((gain * b) >> 6) * intensity - (int)((gain * old[2]) >> 6) * before;
             }
-        }
+        else
+            for (j = 0; j < 4; ++j)
+            {
+                gain = e->gain[j];
+                p->sum[j][0] += (int)((gain * r) >> 6) * (intensity - before);
+                p->sum[j][1] += (int)((gain * g) >> 6) * (intensity - before);
+                p->sum[j][2] += (int)((gain * b) >> 6) * (intensity - before);
+            }
+        if (e->detail != JO_POINT_LIGHT_NO_DETAIL && p->detail != JO_POINT_LIGHT_NO_DETAIL)
+            jo_point_light_apply_detail(l->details[e->detail], __jo_point_light_shade_grids[p->detail].sums, detail_change);
         jo_point_light_touch(e->polygon);
     }
 }
 
-/** @brief Remove the light of a light from all the meshes (before its color or its light on the polygons change) */
+/** @brief Remove the light of a light from all the meshes (before its light on the polygons changes) */
 static void                         jo_point_light_remove(jo_point_light * const l)
 {
     int                             m;
@@ -797,11 +900,10 @@ void                                jo_3d_point_light_set_color(const int id, co
 
     if ((l = jo_point_light_get(id)) == JO_NULL)
         return;
-    // (the update removes the light with the old color and adds it with the new one)
-    l->next_color[0] = r;
-    l->next_color[1] = g;
-    l->next_color[2] = b;
-    l->recolor = l->r != r || l->g != g || l->b != b;
+    // (the update adds the difference to the polygons: the color in their sums is kept, see jo_point_light.applied_color)
+    l->r = r;
+    l->g = g;
+    l->b = b;
     if (l->glow != 0)
         jo_3d_glow_set_color(l->glow - 1, r, g, b);
 }
@@ -1829,11 +1931,15 @@ static int                          jo_point_light_polygon_index(const int mesh,
     // (its colors as they are in the copy of the tables: no light on it yet)
     table = &__jo_point_light_mesh_tables[mesh][(p->table - __jo_point_light_mesh_table_first[mesh]) * 4];
     for (j = 0; j < 4; ++j)
+    {
         p->colors[j] = table[j];
+        p->sum[j][0] = (int)(((unsigned int)(table[j] & 31) << 16) + JO_POINT_LIGHT_HALF_LEVEL);
+        p->sum[j][1] = (int)(((unsigned int)((table[j] >> 5) & 31) << 16) + JO_POINT_LIGHT_HALF_LEVEL);
+        p->sum[j][2] = (int)(((unsigned int)((table[j] >> 10) & 31) << 16) + JO_POINT_LIGHT_HALF_LEVEL);
+    }
     jo_point_light_brightest(&__jo_point_light_meshes[mesh]->data.attributes[k], p->top);
     for (j = 0; j < 3; ++j)
         p->top[j] = (unsigned char)JO_MIN(31, JO_POINT_LIGHT_GOURAUD_TOP - p->top[j]);
-    jo_memset(p->sum, 0, sizeof(p->sum));
     jo_memset(p->dynamic, 0, sizeof(p->dynamic));
     p->detail = JO_POINT_LIGHT_NO_DETAIL;
     p->dirty = false;
@@ -1896,9 +2002,9 @@ static bool                         jo_point_light_polygon_detail(const int inde
             if (e->polygon == index && e->detail != JO_POINT_LIGHT_NO_DETAIL)
                 for (j = 0; j < JO_POINT_LIGHT_DETAIL_POINTS; ++j)
                 {
-                    grid->sums[j][0] += l->details[e->detail][j] * l->r * l->applied[m];
-                    grid->sums[j][1] += l->details[e->detail][j] * l->g * l->applied[m];
-                    grid->sums[j][2] += l->details[e->detail][j] * l->b * l->applied[m];
+                    grid->sums[j][0] += l->details[e->detail][j] * l->applied_color[m][0] * l->applied[m];
+                    grid->sums[j][1] += l->details[e->detail][j] * l->applied_color[m][1] * l->applied[m];
+                    grid->sums[j][2] += l->details[e->detail][j] * l->applied_color[m][2] * l->applied[m];
                 }
     }
     __jo_point_light_detail_of[m][k] = p->detail;
@@ -2758,11 +2864,11 @@ void                                jo_3d_point_lights_prepare(void)
     __jo_point_light_prepare_first = JO_MAX(next, 0);
 }
 
-/** @brief The intensity of a light is not the one in the sums of the polygons of a mesh seen
+/** @brief The intensity or the color of a light is not the one in the sums of the polygons of a mesh seen
  *  @param l Light
  *  @param late Set to false when the mesh has none of its light yet (a mesh seen again, a light switched on)
  */
-static bool                         jo_point_light_intensity_changed(const jo_point_light * const l, bool * const late)
+static bool                         jo_point_light_changed_on_meshes(const jo_point_light * const l, bool * const late)
 {
     int                             m;
     int                             intensity;
@@ -2773,7 +2879,9 @@ static bool                         jo_point_light_intensity_changed(const jo_po
     intensity = jo_point_light_intensity(l);
     changed = false;
     for (m = 0; m < __jo_point_light_mesh_count; ++m)
-        if (__jo_point_light_mesh_seen[m] && l->mesh_entries[m] != 0 && l->applied[m] != intensity)
+        if (__jo_point_light_mesh_seen[m] && l->mesh_entries[m] != 0 &&
+            (l->applied[m] != intensity || (intensity != 0 && (jo_point_light_color_changed(l, l->applied_color[m]) ||
+                                                               jo_point_light_far_change(l, m, intensity) >= JO_POINT_LIGHT_FAR_CHANGE))))
         {
             changed = true;
             if (l->applied[m] == 0)
@@ -2816,6 +2924,49 @@ static void                         jo_point_light_refresh_detail(const jo_point
     colors[JO_3D_LIGHT_DETAIL_PARTS] = (jo_color)needed;
 }
 
+/** @brief Write the colors of the polygons of the last update (see jo_point_light_write_job()): the polygons of a mesh follow
+ *  each other in the list, its tables are marked once */
+static void                         jo_point_light_write_polygons(void)
+{
+    const jo_point_light_polygon    *p;
+    jo_color                        *tables = JO_NULL;
+    int                             table_first = 0;
+    int                             mesh = -1;
+    int                             first = 0;
+    int                             last = -1;
+    int                             index;
+    int                             k;
+
+    for (k = 0; k < __jo_point_light_job_count; ++k)
+    {
+        p = &__jo_point_light_polygons[__jo_point_light_job_polygons[k]];
+        // (lit in detail: its colors are written by the update, the colors of its grid here)
+        if (p->detail != JO_POINT_LIGHT_NO_DETAIL)
+        {
+            jo_point_light_refresh_detail(p);
+            continue;
+        }
+        index = p->table;
+        if (p->mesh != mesh)
+        {
+            if (mesh >= 0)
+                jo_point_light_mark_tables(mesh, first - table_first, last - table_first);
+            mesh = p->mesh;
+            table_first = __jo_point_light_mesh_table_first[mesh];
+            tables = __jo_point_light_mesh_tables[mesh];
+            first = index;
+            last = index;
+        }
+        jo_point_light_write_corners(p, &tables[(index - table_first) * 4]);
+        if (index < first)
+            first = index;
+        if (index > last)
+            last = index;
+    }
+    if (mesh >= 0)
+        jo_point_light_mark_tables(mesh, first - table_first, last - table_first);
+}
+
 /** @brief The colors of the polygons whose lights changed written in the tables in the work RAM, then the tables changed
  *  copied into the VRAM by the DMA controller (the CPU goes on), into the copy that the frame drawn by the VDP1 doesn't
  *  read (see __jo_point_light_mesh_table_second): with the changes of the last update too. A job of the slave CPU for an update
@@ -2825,23 +2976,13 @@ static void                         jo_point_light_refresh_detail(const jo_point
  */
 static void                         jo_point_light_write_job(void *argument)
 {
-    const jo_point_light_polygon    *p;
-    int                             k;
     int                             m;
     int                             first;
     int                             last;
     unsigned short                  table;
     bool                            ready = false;
 
-    for (k = 0; k < __jo_point_light_job_count; ++k)
-    {
-        p = &__jo_point_light_polygons[__jo_point_light_job_polygons[k]];
-        // (lit in detail: its colors are written by the update, the colors of its grid here)
-        if (p->detail != JO_POINT_LIGHT_NO_DETAIL)
-            jo_point_light_refresh_detail(p);
-        else
-            jo_point_light_write_polygon(p);
-    }
+    jo_point_light_write_polygons();
     for (m = 0; m < __jo_point_light_mesh_count; ++m)
     {
         first = JO_SHARED(__jo_point_light_mesh_dirty_first[m]);
@@ -2929,11 +3070,11 @@ void                                jo_3d_point_lights_update(void)
         // (a light that moved: computed by jo_3d_point_lights_prepare() when the game calls it, put here at the next frame)
         else if (__jo_point_light_prepares && !l->urgent)
             stale = false;
-        if (!stale && !jo_point_light_intensity_changed(l, &late) && !l->recolor && !l->prepared)
+        if (!stale && !jo_point_light_changed_on_meshes(l, &late) && !l->prepared)
             continue;
         // (its work: the one of its last computation; the first light left of the last update is always done)
         cost = stale ? l->entry_count * JO_POINT_LIGHT_COMPUTE_WORK :
-               (l->recolor || l->prepared ? l->entry_count + l->ahead.entry_count : l->entry_count);
+               (l->prepared ? l->entry_count + l->ahead.entry_count : l->entry_count);
         if (late && work != 0 && work + cost > __jo_point_light_update_work)
         {
             if (next < 0)
@@ -2941,15 +3082,8 @@ void                                jo_3d_point_lights_update(void)
             continue;
         }
         work += JO_MAX(cost, 1);
-        if (stale || l->recolor || l->prepared)
+        if (stale || l->prepared)
             jo_point_light_remove(l);
-        if (l->recolor)
-        {
-            l->recolor = false;
-            l->r = l->next_color[0];
-            l->g = l->next_color[1];
-            l->b = l->next_color[2];
-        }
         if (stale)
         {
             l->coarse = !l->computed && l->moving;

@@ -2567,6 +2567,17 @@ static void                             __jo_vdp1_keep_window(void)
     frame->window_change_count = k + 1;
 }
 
+/** @brief Check if the current window is a screen of its own when it is clipped: its rectangle is the area the polygons are
+ *  culled in and cut at
+ *  @return true with windows apart (see jo_3d_window_clip()), and for the window drawn beside the screen (the transparency
+ *  layer): drawn after the others, never mixed with them. Culled against the whole frame buffer, its polygons beside it cost
+ *  the VDP1 all their pixels (the masks of the walls near the camera: up to 25000 pixels each for nothing)
+ */
+static  __jo_force_inline bool          jo_vdp1_is_window_a_screen(void)
+{
+    return (__jo_vdp1_windows_apart || __jo_vdp1_current_window == JO_VDP1_OFF_SCREEN_WINDOW);
+}
+
 void                                    __jo_vdp1_set_window(const short left, const short top, const short right, const short bottom,
                                                              const short zlimit, const short center_x, const short center_y)
 {
@@ -2585,7 +2596,7 @@ void                                    __jo_vdp1_set_window(const short left, c
     w->center_x = center_x;
     w->center_y = center_y;
     // (a clipped window of windows apart: its own screen, see jo_3d_window_clip())
-    w->screen = w->clip_mode != 0 && __jo_vdp1_windows_apart;
+    w->screen = w->clip_mode != 0 && jo_vdp1_is_window_a_screen();
     w->origin_x = w->screen ? left : 0;
     w->origin_y = w->screen ? top : 0;
     jo_vdp1_update_pre_clip_areas();
@@ -2603,10 +2614,10 @@ void                                    __jo_vdp1_set_window_clip(const bool cli
 
     w = &__jo_vdp1_windows[__jo_vdp1_current_window];
     // (the origin of the header changes with a screen of its own)
-    if ((clip && __jo_vdp1_windows_apart) != w->screen)
+    if ((clip && jo_vdp1_is_window_a_screen()) != w->screen)
         __jo_vdp1_keep_window();
     w->clip_mode = clip ? JO_VDP1_WINDOW_IN : 0;
-    w->screen = clip && __jo_vdp1_windows_apart;
+    w->screen = clip && jo_vdp1_is_window_a_screen();
     w->origin_x = w->screen ? w->left : 0;
     w->origin_y = w->screen ? w->top : 0;
     jo_vdp1_update_pre_clip_areas();
