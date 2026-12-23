@@ -140,6 +140,11 @@ void            *__jo_vdp2_nbg1_draw_address(void * const p);
  */
 void            __jo_vdp2_set_colors(const unsigned int index, const jo_color * const colors, const int count);
 
+/** @brief The 8 lines of a character of the font of jo_printf() (8 x 8 pixels: a bit for each one)
+ *  @param c Character (0 to 127)
+ */
+const unsigned char *__jo_vdp2_get_printf_glyph(const char c);
+
 /** @brief A scroll screen in cells of 256 or 16 colors for a tile map (Internal usage, see jo_tilemap_show_layer()): its
  *  cells and its map (64 x 64 entries of 1 word, character numbers of 12 bits) in the VRAM, the screen displayed
  *  @param screen JO_NBG1_SCREEN, JO_NBG2_SCREEN or JO_NBG3_SCREEN (NBG1: its bitmap freed), JO_NBG0_SCREEN without the text

@@ -5877,3 +5877,13 @@ void                                    jo_core_set_screen_palette(const int pal
     __jo_vdp2_screen_palette = palette_id;
     jo_vdp2_set_tv_mode();
 }
+
+#ifdef JO_COMPILE_WITH_PRINTF_SUPPORT
+
+const unsigned char                     *__jo_vdp2_get_printf_glyph(const char c)
+{
+    return (&__jo_vdp2_printf_font[JO_MULT_BY_8((int)c)]);
+}
+
+#endif
+

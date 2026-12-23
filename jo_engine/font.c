@@ -44,6 +44,7 @@
 #include "jo/colors.h"
 #include "jo/vdp1_command_pipeline.h"
 #include "jo/sprites.h"
+#include "internal/vdp2.h"
 
 #ifdef JO_COMPILE_WITH_FS_SUPPORT
 
@@ -281,6 +282,47 @@ void                jo_font_free(jo_font * const font)
         jo_sprite_free_from(first);
     jo_free(font->lookup_table);
     jo_free(font);
+}
+
+/** @brief The characters of jo_font_create_printf(): the ones of the ASCII code that are seen */
+# define JO_FONT_PRINTF_FIRST       (' ')
+# define JO_FONT_PRINTF_LAST        ('~')
+# define JO_FONT_PRINTF_SIZE        (8)
+
+jo_font             *jo_font_create_printf(const jo_color color)
+{
+    jo_color                pixels[JO_FONT_PRINTF_SIZE * JO_FONT_PRINTF_SIZE];
+    const unsigned char     *glyph;
+    jo_font                 *font;
+    jo_img                  image;
+    unsigned int            line;
+    int                     i;
+    int                     c;
+
+    font = (jo_font *)jo_malloc(sizeof(*font));
+    if (font == JO_NULL)
+        return (JO_NULL);
+    font->lookup_table = (short *)jo_malloc((JO_FONT_PRINTF_LAST - JO_FONT_PRINTF_FIRST + 1) * sizeof(*font->lookup_table));
+    if (font->lookup_table == JO_NULL)
+    {
+        jo_free(font);
+        return (JO_NULL);
+    }
+    font->start_ascii = JO_FONT_PRINTF_FIRST;
+    font->end_ascii = JO_FONT_PRINTF_LAST;
+    font->spacing = JO_FONT_PRINTF_SIZE;
+    font->z_index = 100;
+    image.width = image.height = JO_FONT_PRINTF_SIZE;
+    image.data = pixels;
+    for (c = JO_FONT_PRINTF_FIRST; c <= JO_FONT_PRINTF_LAST; ++c)
+    {
+        glyph = __jo_vdp2_get_printf_glyph((char)c);
+        for (JO_ZERO(i); i < JO_FONT_PRINTF_SIZE; ++i)
+            for (line = 0; line < JO_FONT_PRINTF_SIZE; ++line)
+                pixels[i * JO_FONT_PRINTF_SIZE + line] = glyph[i] & (0x80 >> line) ? color : JO_COLOR_Transparent;
+        font->lookup_table[c - JO_FONT_PRINTF_FIRST] = (short)jo_sprite_add_image_4bits_lut(&image);
+    }
+    return (font);
 }
 
 /*

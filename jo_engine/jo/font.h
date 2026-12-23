@@ -47,6 +47,13 @@ typedef struct
     int         z_index;
 }               jo_font;
 
+/** @brief The font of jo_printf() in sprites: for a text over the sprites, or when no NBG screen can be displayed
+ *  @param color Color of the text
+ *  @return The font (jo_font_printf()), JO_NULL if there is no memory left
+ *  @remarks 95 sprites of 8 x 8 pixels, 6 KB of the VRAM of the VDP1
+ */
+jo_font         *jo_font_create_printf(const jo_color color);
+
 /** @brief Print arguments using a specific font (using top-left screen coordinates)
  *  @param F The font (returned by jo_font_load())
  *  @param X Horizontal location from the left border of the screen
