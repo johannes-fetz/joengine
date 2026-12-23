@@ -255,6 +255,9 @@ void                            jo_vdp2_free(const void * const p)
         jo_vdp2_free_in(__jo_b1_segments, B1_SEGMENT_COUNT, &__jo_b1, p);
 }
 
+/** @brief The places of the cells in the maps are counted by 32 bytes */
+# define JO_VDP2_CELL_ALIGNMENT             (32)
+
 /** @brief The start of a new block: a map is aligned on its size (the map registers hold the number of the page: an
  *  unaligned map would be displayed from the start of its page)
  *  @param top The end of the used part of the bank
@@ -272,7 +275,8 @@ static  __jo_force_inline unsigned char *jo_vdp2_block_start(unsigned char *top,
         case JO_VDP2_RAM_MAP_RBG0:
             return ((unsigned char *)(((unsigned int)top + JO_VDP2_MAP_SIZE - 1) & ~(JO_VDP2_MAP_SIZE - 1)));
         default:
-            return (top);
+            // (the cells after a small table: the maps give their places by 32 bytes)
+            return ((unsigned char *)(((unsigned int)top + JO_VDP2_CELL_ALIGNMENT - 1) & ~(JO_VDP2_CELL_ALIGNMENT - 1)));
     }
 }
 
