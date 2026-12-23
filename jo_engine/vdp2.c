@@ -973,6 +973,18 @@ static unsigned int                 jo_vdp2_character_access_count(const jo_vdp2
     return (count);
 }
 
+/** @brief Get the VRAM accesses needed to read the map of a screen
+ *  @param s Screen configuration
+ *  @return 1, 2 for a reduction to 1/2, 4 to 1/4 (VDP2 manual, chapter 3.3, table 3.2)
+ */
+static unsigned int                 jo_vdp2_pattern_name_access_count(const jo_vdp2_screen *s)
+{
+    jo_fixed                        zoom;
+
+    zoom = __jo_screen.hires ? JO_DIV_BY_2(s->zoom_x) : s->zoom_x;
+    return (zoom > JO_FIXED_2 ? 4 : zoom > JO_FIXED_1 ? 2 : 1);
+}
+
 /** @brief Check if a VRAM bank is used by the rotation scroll screen
  *  @param bank Bank index (0 = A0, 1 = A1, 2 = B0, 3 = B1)
  *  @return true if RBG0 is displayed and reads this bank
@@ -1077,7 +1089,9 @@ static void                         jo_vdp2_update_cycle_patterns(void)
             if (slots[bank][0] == JO_VDP2_CYCLE_PATTERN_NAME(n) || slots[bank][1] == JO_VDP2_CYCLE_PATTERN_NAME(n) ||
                 slots[bank][2] == JO_VDP2_CYCLE_PATTERN_NAME(n) || slots[bank][3] == JO_VDP2_CYCLE_PATTERN_NAME(n))
                 continue;
-            if (used[bank] < 4)
+            // (a reduction reads its map 2 or 4 times; in high resolution, without the slots of the CPU for the characters,
+            // only once)
+            for (count = __jo_screen.hires ? 1 : jo_vdp2_pattern_name_access_count(s); count > 0 && used[bank] < 4; --count)
             {
                 pattern_name_slot = used[bank];
                 slots[bank][used[bank]++] = JO_VDP2_CYCLE_PATTERN_NAME(n);
