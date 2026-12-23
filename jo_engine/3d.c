@@ -16299,6 +16299,27 @@ void                                        jo_3d_orbit_camera_get_position(cons
     position->z = cam->target.z - jo_fixed_mult(jo_cos_angle(cam->yaw), cam->distance);
 }
 
+void                                        jo_3d_orbit_camera_get_axes(const jo_3d_orbit_camera * const cam, jo_vector_fixed * const right,
+                                                                        jo_vector_fixed * const down, jo_vector_fixed * const forward)
+{
+    jo_fixed                                sin_yaw;
+    jo_fixed                                cos_yaw;
+    jo_fixed                                sin_pitch;
+    jo_fixed                                cos_pitch;
+
+    jo_sincos_angle(cam->yaw, &sin_yaw, &cos_yaw);
+    jo_sincos_angle(jo_atan2_fixed(cam->height, cam->distance), &sin_pitch, &cos_pitch);
+    right->x = cos_yaw;
+    JO_ZERO(right->y);
+    right->z = -sin_yaw;
+    down->x = -jo_fixed_mult(sin_yaw, sin_pitch);
+    down->y = cos_pitch;
+    down->z = -jo_fixed_mult(cos_yaw, sin_pitch);
+    forward->x = jo_fixed_mult(sin_yaw, cos_pitch);
+    forward->y = sin_pitch;
+    forward->z = jo_fixed_mult(cos_yaw, cos_pitch);
+}
+
 void                                        jo_3d_orbit_camera_look_at(const jo_3d_orbit_camera * const cam)
 {
     jo_pos3D_fixed                          position;

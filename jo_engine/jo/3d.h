@@ -584,6 +584,15 @@ bool                                jo_3d_orbit_camera_move_with_pad(jo_3d_orbit
  */
 void                                jo_3d_orbit_camera_get_position(const jo_3d_orbit_camera * const cam, jo_pos3D_fixed * const position);
 
+/** @brief The view axes of an orbit camera, without the matrix of the 3D: for a software renderer, a sprite
+ *  @param cam Camera
+ *  @param right Direction of the right of the screen (length 1, in the world: Y down)
+ *  @param down Direction of its bottom
+ *  @param forward Direction of the view, from the camera to its target
+ */
+void                                jo_3d_orbit_camera_get_axes(const jo_3d_orbit_camera * const cam, jo_vector_fixed * const right,
+                                                                jo_vector_fixed * const down, jo_vector_fixed * const forward);
+
 /** @brief Look at the scene from an orbit camera (jo_3d_camera_look_at() from its position to its target)
  *  @param cam Orbit camera
  */
