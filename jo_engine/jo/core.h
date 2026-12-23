@@ -261,6 +261,8 @@ int     jo_core_balance_share(jo_core_balance * const balance, const int max);
 /** @brief Function of a job of the slave CPU (Internal usage) */
 typedef void	(*jo_slave_job_function)(void *argument);
 
+#endif
+
 /** @brief The work of jo_core_split_rows() on rows (lines of a picture, lines of blocks, any list of items)
  *  @param first_row First row
  *  @param end_row Row after the last one (first_row == end_row: no row)
@@ -292,11 +294,21 @@ typedef struct
  *  @param rows Row count
  *  @remarks Returns when both CPUs are done (jo_core_wait_for_slave(): the master CPU reads the data written by the slave
  *  CPU). The slave CPU purges its cache before its rows: it reads the data written by the master CPU before the call
- *  @remarks Without the slave CPU (it didn't start), the master CPU does all the rows
+ *  @remarks Without the slave CPU (it didn't start, or JO_COMPILE_WITH_DUAL_CPU_MODULE = 0), the master CPU does all the rows
  *  @remarks For a work whose cost moves slowly (a software renderer, a video decoder, a 2D effect drawn by the CPU): a
  *  sudden change of the cost of some rows is balanced at the next call
  */
+#ifdef JO_COMPILE_WITH_DUAL_CPU_SUPPORT
+
 void    jo_core_split_rows(jo_core_split * const split, const jo_core_rows_function function, void *data, const int rows);
+
+#else
+
+static  __jo_force_inline void  jo_core_split_rows(jo_core_split * const split, const jo_core_rows_function function, void *data, const int rows)
+{
+    (void)split;
+    function(0, rows, data);
+}
 
 #endif
 
