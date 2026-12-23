@@ -1000,7 +1000,8 @@ static bool                         jo_vdp2_is_bank_used_by_rotation(const unsig
 
 /** @brief Check the banks of the pattern name reads (once): 2 banks at most in a cycle, A0 or B0, and A1 or B1 (VDP2 manual,
  *  chapter 3.3; A or B when a bank is not split). The maps of the scroll screens in A0 and B0 (or A1 and B1): a console
- *  displays the character 0 everywhere, the emulators display them
+ *  displays the character 0 everywhere, or the same character on the whole line, the emulators display them. The map of
+ *  RBG0 counts too (its bank is not in the access slots)
  *  @param slots The access slots of each bank (see jo_vdp2_update_cycle_patterns())
  */
 static void                         jo_vdp2_check_pattern_name_banks(unsigned char slots[4][8])
@@ -1016,6 +1017,9 @@ static void                         jo_vdp2_check_pattern_name_banks(unsigned ch
         for (JO_ZERO(i); i < 8; ++i)
             if (slots[bank][i] <= JO_VDP2_CYCLE_PATTERN_NAME(3))
                 names[bank] = true;
+        if (jo_vdp2_is_bank_used_by_rotation(bank) &&
+            ((unsigned int)(JO_VDP2_GET(JO_VDP2_RAMCTL) >> JO_MULT_BY_2(bank)) & JO_VDP2_ROTATION_DATA_MASK) == JO_VDP2_ROTATION_DATA_PATTERN_NAME)
+            names[bank] = true;
     }
     if (!reported && ((names[0] && names[2]) || (names[1] && names[3])))
     {
