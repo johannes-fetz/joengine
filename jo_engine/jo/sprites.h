@@ -203,6 +203,13 @@ int     jo_sprite_replace(const jo_img * const img, const int sprite_id);
  */
 int     jo_sprite_replace_4bits_image(const jo_img_4bits * const img, const int sprite_id);
 
+/** @brief Replace the pixels of a 256 colors sprite (jo_sprite_add_8bits_image())
+ *  @param img Image of the same size
+ *  @param sprite_id Sprite Id
+ *  @return sprite_id
+ */
+int     jo_sprite_replace_8bits_image(const jo_img_8bits * const img, const int sprite_id);
+
 /** @brief Write the VDP1 end codes after the last visible pixel of each line of a sprite (RGB, 16 colors and 256 colors
  *  sprites)
  *  @param sprite_id Sprite Id

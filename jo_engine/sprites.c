@@ -527,6 +527,30 @@ int                         jo_sprite_replace_4bits_image(const jo_img_4bits * c
     return (__jo_sprite_replace((const jo_img *)&raw, sprite_id, false));
 }
 
+int                         jo_sprite_replace_8bits_image(const jo_img_8bits * const img, const int sprite_id)
+{
+    jo_raw_img              raw;
+
+#ifdef JO_DEBUG
+    if (img == JO_NULL)
+    {
+        jo_core_error("img is null");
+        return (sprite_id);
+    }
+    if (sprite_id < 0 || __JO_SPRITE_IS_MISSING(sprite_id))
+        return (sprite_id);
+    if (__jo_sprite_pic[sprite_id].color_mode != JO_VDP1_TEXTURE_SIZE_SHIFT_256_COLORS)
+    {
+        jo_core_error("Sprite %d is not a 256 colors sprite", sprite_id);
+        return (sprite_id);
+    }
+#endif
+    raw.width = img->width;
+    raw.height = img->height;
+    raw.data = img->data;
+    return (__jo_sprite_replace((const jo_img *)&raw, sprite_id, false));
+}
+
 JO_LOW_WORK_RAM_CODE
 int				            jo_sprite_add_8bits_image(const jo_img_8bits * const img)
 {
