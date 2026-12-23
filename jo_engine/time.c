@@ -36,6 +36,7 @@
 #include "jo/smpc.h"
 #include "jo/time.h"
 #include "jo/core.h"
+#include "jo/tools.h"
 #include "internal/core.h"
 
 JO_LOW_WORK_RAM_CODE
@@ -103,6 +104,18 @@ void                                    __jo_time_vblank(void)
     __jo_time_update_ticks((unsigned short)jo_time_get_frc());
 }
 
+/** @brief 32 cycles in milliseconds, 24 bits after the point: 320 and 640 pixels (26.85 MHz), 352 and 704 pixels (28.64 MHz) */
+# define JO_TIME_TICK_26_MHZ    (19998)
+# define JO_TIME_TICK_28_MHZ    (18748)
+
+jo_fixed        jo_time_ticks_to_milliseconds(const unsigned int ticks)
+{
+    unsigned int    tick;
+
+    tick = __jo_screen.width == 352 || __jo_screen.width == 704 ? JO_TIME_TICK_28_MHZ : JO_TIME_TICK_26_MHZ;
+    return ((jo_fixed)(((unsigned long long)ticks * tick) >> 8));
+}
+
 unsigned int                            jo_get_ticks(void)
 {
     unsigned int                        sr;
@@ -144,6 +157,23 @@ void                                    jo_fixed_point_time(void)
     delta_time = seconds - previous_seconds;
     time_in_seconds += delta_time;
     previous_seconds = seconds;
+}
+
+bool                                    jo_time_meter_end(jo_time_meter * const meter, const int frames)
+{
+    unsigned int                        ticks;
+
+    ticks = (unsigned short)(jo_time_get_frc() - meter->start);
+    meter->work += ticks;
+    meter->longest_ticks = JO_MAX(meter->longest_ticks, ticks);
+    if (++meter->count < frames)
+        return (false);
+    meter->average = jo_time_ticks_to_milliseconds(meter->work / meter->count);
+    meter->longest = jo_time_ticks_to_milliseconds(meter->longest_ticks);
+    JO_ZERO(meter->work);
+    JO_ZERO(meter->longest_ticks);
+    JO_ZERO(meter->count);
+    return (true);
 }
 
 /*

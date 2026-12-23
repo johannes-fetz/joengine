@@ -109,6 +109,41 @@ static  __jo_force_inline void jo_time_set_frc(unsigned short reg)
  */
 unsigned int    jo_get_ticks(void);
 
+/** @brief A time of the free running timer of a CPU (jo_time_get_frc(), a tick is 32 cycles) in milliseconds
+ *  @param ticks Ticks: (unsigned short)(jo_time_get_frc() - start) for less than 78 ms
+ *  @return Milliseconds (jo_printf(): %.2k)
+ */
+jo_fixed        jo_time_ticks_to_milliseconds(const unsigned int ticks);
+
+/** @brief The time of a work done at each frame (or the time of the CPU for a whole frame): its average and the longest one.
+ *  Zeroed at the start (static). The module profile.h measures the parts of the engine and of the game */
+typedef struct
+{
+    /** @brief Milliseconds of the last frames counted (jo_printf(): %.2k) */
+    jo_fixed        average;
+    jo_fixed        longest;
+    /** @brief The measure in progress (Internal usage) */
+    unsigned int    work;
+    unsigned int    longest_ticks;
+    unsigned short  start;
+    unsigned short  count;
+}                   jo_time_meter;
+
+/** @brief Start the measure of a frame
+ *  @param meter Meter
+ */
+static  __jo_force_inline void  jo_time_meter_begin(jo_time_meter * const meter)
+{
+    meter->start = (unsigned short)jo_time_get_frc();
+}
+
+/** @brief End the measure of a frame (less than 78 ms after jo_time_meter_begin(), on the same CPU)
+ *  @param meter Meter
+ *  @param frames The measures of this number of frames make a result
+ *  @return true when average and longest are new: the time to print them
+ */
+bool            jo_time_meter_end(jo_time_meter * const meter, const int frames);
+
 /*
 ████████╗██╗███╗   ███╗███████╗    ████████╗██████╗  █████╗  ██████╗██╗  ██╗██╗███╗   ██╗ ██████╗
 ╚══██╔══╝██║████╗ ████║██╔════╝    ╚══██╔══╝██╔══██╗██╔══██╗██╔════╝██║ ██╔╝██║████╗  ██║██╔════╝
