@@ -50,10 +50,6 @@
  */
 # define JO_READ_SPIN_WAIT                  (16)
 
-/** @brief Sector size
- */
-# define JO_SECTOR_SIZE                     (2048)
-
 /** @brief Max file opened at the same time
  */
 

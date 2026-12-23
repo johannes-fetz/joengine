@@ -162,6 +162,9 @@ static  __jo_force_inline char*             jo_fs_read_file(const char *const fi
  */
 bool                                        jo_fs_read_file_async_ptr(const char *const filename, jo_fs_async_read_callback callback, int optional_token, void *buf);
 
+/** @brief Bytes of a sector of the CD (the parts of jo_fs_read_part_async_ptr() start on one) */
+# define JO_SECTOR_SIZE                     (2048)
+
 /** @brief Read a part of a file on the CD asynchronously (a pack of the pieces of a big world: the piece of a place read
  *  when the player comes near, without a file of its own for each piece), like jo_fs_read_file_async_ptr()
  *  @param filename Filename (upper case and shorter as possible like "A.TXT")
