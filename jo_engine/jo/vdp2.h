@@ -1047,6 +1047,16 @@ typedef enum
     JO_VDP2_COLOR_RAM_1024_24_BITS = 2
 }                       jo_vdp2_color_ram_mode;
 
+/** @brief Colors of the color RAM (JO_VDP2_COLOR_RAM_2048): the 8 palettes of 256 colors, one after the other */
+# define JO_VDP2_ALL_COLORS         (2048)
+
+/** @brief Change all the colors of the VDP2 with the image of the frame
+ *  @param colors JO_VDP2_ALL_COLORS colors. Read when the image of the frame is displayed: don't change them before (2 tables, and
+ *  jo_vdp2_is_frame_displayed(), or 4 tables in turn)
+ *  @remarks The colors of jo_palette_set_colors() in the same frame are written over them
+ */
+void    jo_vdp2_set_all_colors(const jo_color * const colors);
+
 /** @brief Change the mode of the color RAM
  *  @param mode Mode
  *  @return false if a palette after the 4th one exists (the modes of 1024 colors: free it first, jo_palette_free_from()),
@@ -1275,6 +1285,17 @@ void                    jo_vdp2_rotate_frame_buffer(const jo_angle angle, const 
  *  @return Step for jo_vdp2_rotate_frame_buffer()
  */
 jo_fixed                jo_vdp2_fit_frame_buffer(const jo_angle angle);
+
+/** @brief The number of the frame the CPUs work on, to give to jo_vdp2_is_frame_displayed() */
+unsigned int            jo_vdp2_get_frame(void);
+
+/** @brief Are the changes of the VDP2 made in a frame (rotation parameters, scrolls, windows, colors) applied ?
+ *  @param frame Number given by jo_vdp2_get_frame() in this frame
+ *  @return true when its image, or a later one, is displayed
+ *  @remarks The image is 1 to 3 frames late: a table of the VRAM replaced by another one is still read until then. Write in it
+ *  only after it, or the image tears
+ */
+bool                    jo_vdp2_is_frame_displayed(const unsigned int frame);
 
 #ifdef __cplusplus
 }

@@ -406,6 +406,8 @@ static unsigned int                 __jo_vdp2_colors_head = 0;
 static unsigned int                 __jo_vdp2_colors_tail = 0;
 /** @brief Colors written by the current frame */
 static bool                         __jo_vdp2_frame_cram = false;
+/** @brief The table of jo_vdp2_set_all_colors() for the frame */
+static const jo_color               *__jo_vdp2_frame_all_colors = JO_NULL;
 
 /** @brief The text of jo_printf() (the map of NBG0) written with the image of its frame (see __jo_vdp2_print()): the next
  *  cell written in the ring (a counter, the ring wraps), text written by the current frame */
@@ -1533,6 +1535,7 @@ typedef struct
     unsigned int                    tag;            // Frame (see __jo_vdp1_frame_tag())
     unsigned int                    dirty;          // Registers (bits of jo_vdp2_frame_register())
     bool                            rparams;        // The rotation parameters
+    const jo_color                  *all_colors;    // JO_NULL, or the ones of jo_vdp2_set_all_colors()
     unsigned int                    colors_end;     // Colors (jo_palette_set_colors()) until this counter
     unsigned int                    cells_end;      // Text (jo_printf()) until this counter
     unsigned short                  registers[JO_VDP2_FRAME_REGISTERS];
@@ -1661,6 +1664,7 @@ void                                __jo_vdp2_end_frame(void)
         state = &__jo_vdp2_frame_states[(__jo_vdp2_frame_first + __jo_vdp2_frame_count) & (JO_VDP2_FRAME_STATES - 1)];
         JO_ZERO(state->dirty);
         state->rparams = false;
+        state->all_colors = JO_NULL;
         ++__jo_vdp2_frame_count;
     }
     else
@@ -1679,6 +1683,9 @@ void                                __jo_vdp2_end_frame(void)
         state->rparams = true;
         jo_memcpy(state->rparam, __jo_vdp2_rparams, sizeof(state->rparam));
     }
+    if (__jo_vdp2_frame_all_colors != JO_NULL)
+        state->all_colors = __jo_vdp2_frame_all_colors;
+    __jo_vdp2_frame_all_colors = JO_NULL;
     state->colors_end = __jo_vdp2_colors_head;
     state->cells_end = __jo_vdp2_cells_head;
     JO_ZERO(__jo_vdp2_frame_dirty);
@@ -1701,6 +1708,39 @@ static void                         jo_vdp2_apply_colors(const unsigned int end)
         entry = &__jo_vdp2_frame_colors[__jo_vdp2_colors_tail & (JO_VDP2_FRAME_COLORS - 1)];
         ((volatile jo_color *)JO_VDP2_CRAM)[entry->index] = entry->color;
     }
+}
+
+static void                         jo_vdp2_write_all_colors(const jo_color * const colors)
+{
+    volatile unsigned int           *cram;
+    const unsigned int              *source;
+    const unsigned int              *end;
+
+    cram = (volatile unsigned int *)JO_VDP2_CRAM;
+    // (written by the 2 CPUs: not through the cache)
+    source = (const unsigned int *)JO_CACHE_THROUGH(colors);
+    for (end = source + JO_VDP2_ALL_COLORS / 2; source < end; source += 4, cram += 4)
+    {
+        cram[0] = source[0];
+        cram[1] = source[1];
+        cram[2] = source[2];
+        cram[3] = source[3];
+    }
+}
+
+void                                jo_vdp2_set_all_colors(const jo_color * const colors)
+{
+    unsigned int                    sr;
+
+    sr = __jo_core_disable_interrupts();
+    if (jo_vdp2_in_frame(sr))
+    {
+        __jo_vdp2_frame_all_colors = colors;
+        __jo_vdp2_frame_cram = true;
+    }
+    else
+        jo_vdp2_write_all_colors(colors);
+    __jo_core_restore_interrupts(sr);
 }
 
 /** @brief Apply the states of the frames displayed from this field (see __jo_vdp2_end_frame())
@@ -1729,6 +1769,8 @@ static void                         jo_vdp2_frame_vblank(void)
                         state->registers[jo_vdp2_frame_register_slot(n) + i];
         if (state->rparams && rbg0_rtable != JO_NULL)
             jo_memcpy((void *)(JO_VDP2_VRAM + __jo_vdp2_rparams_offset), state->rparam, 2 * JO_VDP2_RPARAM_SIZE);
+        if (state->all_colors != JO_NULL)
+            jo_vdp2_write_all_colors(state->all_colors);
         jo_vdp2_apply_colors(state->colors_end);
 #ifdef JO_COMPILE_WITH_PRINTF_SUPPORT
         jo_vdp2_apply_text(state->cells_end);
@@ -1785,7 +1827,8 @@ void                                __jo_vdp2_set_colors(const unsigned int inde
 
 unsigned int                        __jo_vdp2_applied_frame_tag(void)
 {
-    return (__jo_vdp2_frame_applied);
+    // (read by the slave CPU too: not in its cache)
+    return (JO_SHARED(__jo_vdp2_frame_applied));
 }
 
 /** @brief Format a value for the rotation parameter table
@@ -5937,6 +5980,16 @@ jo_fixed                                jo_vdp2_fit_frame_buffer(const jo_angle 
     height = __jo_screen.height_2;
     return (JO_MIN(jo_fixed_div(JO_INT_TO_FIXED(width - 1), width * cosine + height * sine),
                    jo_fixed_div(JO_INT_TO_FIXED(height - 1), height * cosine + width * sine)));
+}
+
+unsigned int                            jo_vdp2_get_frame(void)
+{
+    return (__jo_vdp1_frame_tag());
+}
+
+bool                                    jo_vdp2_is_frame_displayed(const unsigned int frame)
+{
+    return ((int)(__jo_vdp2_applied_frame_tag() - frame) >= 0);
 }
 
 void                                    jo_core_set_screen_palette(const int palette_id)
