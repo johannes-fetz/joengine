@@ -101,6 +101,7 @@
 #include "software_renderer.h"
 #include "grid.h"
 #include "voxel.h"
+#include "maze.h"
 #include "profile.h"
 #include "dsp.h"
 

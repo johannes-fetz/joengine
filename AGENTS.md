@@ -43,6 +43,7 @@ engine. The details are plain Markdown files that any coding assistant can read 
   `Compiler/COMMON/jo_soft.py` (soft sprites `.SFT`: a transparency for each pixel, from a PNG with its alpha),
   `Compiler/COMMON/jo_normals.py` (an object that turns, lit by pixel: `jo_lit_sprite_load()`),
   `Compiler/COMMON/jo_relight.py` (a picture lit in N ways: one picture of the VDP2 and N tables of colors, a light by pixel),
+  `Compiler/COMMON/jo_maze.py` (a maze seen in 3D for `jo_vdp2_load_maze()`: its walls, its lamps, its light, from a text and 2 pictures),
   `Compiler/COMMON/jo_sprite_pack.py` (16 colors sprites with their anchors `.SPR`, from images or a Python program),
   `Compiler/COMMON/jo_lz.py` (compression). The formats: `Documentation/model_format.md`, `Documentation/level_format.md`,
   `Documentation/sprite_pack_format.md`. A level drawn by the engine (models, lamps, collisions): `Documentation/scene.md`.
