@@ -142,6 +142,44 @@ static  __jo_force_inline int   jo_sprite_add_rgb(const jo_color * const pixels,
     return (jo_sprite_add(&img));
 }
 
+/*
+** Soft sprites: a picture with its own transparency for each pixel (smoke, clouds, light, a shadow with soft edges)
+**
+** Each pixel has a color of a palette and one of 8 transparencies: the VDP2 mixes it with the screens behind it when it displays
+** the image. No cost for the VDP1 (it writes the pixels as they are), smooth edges without a grid of points. A soft sprite is mixed
+** with the screens of the VDP2, not with the sprites under it: it takes their place.
+** The pictures are made by Compiler/COMMON/jo_soft.py (a PNG with its alpha).
+*/
+
+/** @brief The transparency of a pixel of a soft sprite: 1 (a little transparent) to 7 (almost not seen), 0 is opaque */
+# define JO_SPRITE_SOFT_LEVELS              (8)
+
+/** @brief A pixel of a soft sprite: its transparency and its color (0: nothing is drawn) */
+# define JO_SPRITE_SOFT_PIXEL(LEVEL, COLOR) ((unsigned short)(((LEVEL) << 11) | (COLOR)))
+
+/** @brief The VDP2 mixes the soft sprites with the screens behind them
+ *  @remarks Once, before the first image with a soft sprite. The other sprites stay opaque. It uses the 8 blend ratios of the sprites (see
+ *  jo_vdp2_set_sprite_fine_blend()): not with the additive sprites or the glows, not in the 640 and 704 pixels modes
+ */
+void    jo_sprite_enable_soft(void);
+
+/** @brief Add a soft sprite from its pixels
+ *  @param pixels Pixels (JO_SPRITE_SOFT_PIXEL()): the palette is written in them
+ *  @param width Width (multiple of 8)
+ *  @param height Height (up to 255)
+ *  @param palette_id Id of its palette
+ *  @return Sprite Id or -1 if failed
+ */
+int     jo_sprite_add_soft(unsigned short * const pixels, const unsigned short width, const unsigned short height, const int palette_id);
+
+/** @brief Load a soft sprite made by jo_soft.py
+ *  @param filename File (8.3)
+ *  @param palette Its palette, made by the call when its data is JO_NULL
+ *  @return Sprite Id or -1 if failed
+ *  @remarks Its size: jo_sprite_get_width(), jo_sprite_get_height()
+ */
+int     jo_sprite_load_soft(const char * const filename, jo_palette * const palette);
+
 /** @brief Add a 8 bits sprite
  *  @param img Pointer to a 8 bits bits image struct
  *  @return Sprite Id or -1 if failed

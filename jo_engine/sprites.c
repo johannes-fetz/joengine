@@ -42,6 +42,8 @@
 #include "jo/malloc.h"
 #include "jo/fs.h"
 #include "jo/image.h"
+#include "jo/palette.h"
+#include "jo/vdp2.h"
 #include "jo/sprites.h"
 #include "jo/math.h"
 #include "jo/list.h"
@@ -559,6 +561,64 @@ int                         jo_sprite_replace_8bits_image(const jo_img_8bits * c
     raw.height = img->height;
     raw.data = img->data;
     return (__jo_sprite_replace((const jo_img *)&raw, sprite_id, JO_SPRITE_COPY_WAIT));
+}
+
+/** @brief The bit 14 of the pixels of a soft sprite: the VDP1 takes a pixel with the bits 15 and 14 clear for a transparent one */
+# define JO_SPRITE_SOFT_CODE            (0x4000)
+/** @brief The pixel that ends a line of a texture of 32768 colors */
+# define JO_VDP1_RGB_END_CODE           (0x7FFF)
+
+/** @brief The file of a soft sprite: the colors 1 to 255, then the pixels */
+typedef struct
+{
+    unsigned short                      width;
+    unsigned short                      height;
+    jo_color                            colors[JO_PALETTE_MAX_COLORS];
+    unsigned short                      pixels[];
+}                                       jo_sprite_soft_file;
+
+void                                    jo_sprite_enable_soft(void)
+{
+    int                                 i;
+
+    jo_vdp2_set_blend_mode(JO_VDP2_BLEND_RATIO);
+    jo_vdp2_enable_blend(JO_SPRITE_SCREEN, 0);
+    jo_vdp2_set_sprite_fine_blend(true);
+    for (JO_ZERO(i); i < JO_SPRITE_SOFT_LEVELS; ++i)
+        jo_vdp2_set_sprite_blend_ratio(i, (unsigned char)(i * (JO_VDP2_BLEND_RATIO_MAX + 1) / JO_SPRITE_SOFT_LEVELS));
+}
+
+int                                     jo_sprite_add_soft(unsigned short * const pixels, const unsigned short width, const unsigned short height,
+                                                           const int palette_id)
+{
+    const unsigned short                code = (unsigned short)(JO_SPRITE_SOFT_CODE | JO_MULT_BY_256(palette_id));
+    int                                 i;
+
+    for (JO_ZERO(i); i < width * height; ++i)
+        if (pixels[i] != 0)
+        {
+            pixels[i] |= code;
+            // (the end code of the VDP1: the color next to it)
+            if (pixels[i] == JO_VDP1_RGB_END_CODE)
+                --pixels[i];
+        }
+    return (jo_sprite_add_rgb(pixels, width, height));
+}
+
+int                                     jo_sprite_load_soft(const char * const filename, jo_palette * const palette)
+{
+    jo_sprite_soft_file                 *file;
+    int                                 id;
+
+    file = (jo_sprite_soft_file *)jo_fs_read_file(filename, JO_NULL);
+    if (file == JO_NULL)
+        return (-1);
+    if (palette->data == JO_NULL)
+        jo_create_palette(palette);
+    jo_palette_set_colors(palette, 1, file->colors, JO_PALETTE_MAX_COLORS);
+    id = jo_sprite_add_soft(file->pixels, file->width, file->height, palette->id);
+    jo_free(file);
+    return (id);
 }
 
 JO_LOW_WORK_RAM_CODE
