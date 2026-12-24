@@ -37,6 +37,8 @@ engine. The details are plain Markdown files that any coding assistant can read 
   | Measures | `JO_COMPILE_WITH_PROFILER_MODULE = 1`, `jo_profile_print()` (`profile.h`) |
 
 - **The assets go through the tools of the engine**, never a file format written by hand:
+  `Compiler/COMMON/jo_tools.py` (all the converters for a user without a command line, new projects, `check FOLDER`: what is wrong
+  in a project; `Documentation/tools.md`),
   `Compiler/COMMON/jo_model.py` (OBJ + MTL → `.JOM` models, `--check-sort` for the glitches),
   `Compiler/COMMON/jo_mesh.py` (models built by a Python program), `Compiler/COMMON/jo_level` (levels `.JOL`),
   `Compiler/COMMON/jo_photo.py` (textures drawn as photos by a Python program: a relief, its light, its shadows),

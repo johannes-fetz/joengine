@@ -29,6 +29,10 @@ Documentation: https://www.jo-engine.org/doxygen/
 3. Build it with `compile.bat` (Windows) or `compile.sh` (Linux, macOS).
 4. Run it in an emulator with one of the `run_with_*` scripts, or burn it on a CD and play it on a Saturn.
 
+**The easy way**: double-click `Jo Tools.bat` (Windows) or type `./jo_tools.sh` (Linux, macOS). It makes examples to play with, turns
+your images, 3D models, sounds and maps into files of the Saturn (drop them on it), and tells what is wrong in a project:
+[Documentation/tools.md](Documentation/tools.md).
+
 The [FAQ](FAQ.TXT) answers the usual questions (memory, resolution, frame rate, CD audio, porting from SGL).
 
 ## Coding with an AI assistant
