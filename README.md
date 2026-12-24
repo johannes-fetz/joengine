@@ -28,6 +28,7 @@ Documentation: https://www.jo-engine.org/doxygen/
 2. Copy a sample of [Samples/](Samples) (one sample per feature: `demo - minimal`, `demo - 3D model`, `demo - shooter`...) into `Projects/`.
 3. Build it with `compile.bat` (Windows) or `compile.sh` (Linux, macOS).
 4. Run it in an emulator with one of the `run_with_*` scripts, or burn it on a CD and play it on a Saturn.
+   What changes between the two: [Documentation/emulators_and_console.md](Documentation/emulators_and_console.md).
 
 **The easy way**: double-click `Jo Tools.bat` (Windows) or type `./jo_tools.sh` (Linux, macOS). It makes examples to play with, turns
 your images, 3D models, sounds and maps into files of the Saturn (drop them on it), and tells what is wrong in a project:
