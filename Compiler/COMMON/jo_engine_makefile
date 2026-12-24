@@ -161,7 +161,7 @@ ifeq (1,${JO_COMPILE_WITH_TGA_MODULE})
 	SRCS += $(JO_ENGINE_SRC_DIR)/tga.c
 endif
 
-SRCS += $(JO_ENGINE_SRC_DIR)/software_renderer.c $(JO_ENGINE_SRC_DIR)/grid.c $(JO_ENGINE_SRC_DIR)/voxel.c $(JO_ENGINE_SRC_DIR)/maze.c $(JO_ENGINE_SRC_DIR)/tilemap.c
+SRCS += $(JO_ENGINE_SRC_DIR)/software_renderer.c $(JO_ENGINE_SRC_DIR)/grid.c $(JO_ENGINE_SRC_DIR)/voxel.c $(JO_ENGINE_SRC_DIR)/maze.c $(JO_ENGINE_SRC_DIR)/ray_tracing.c $(JO_ENGINE_SRC_DIR)/tilemap.c
 
 ifeq (1,${JO_COMPILE_WITH_AUDIO_MODULE})
 	CCFLAGS += -DJO_COMPILE_WITH_AUDIO_SUPPORT
@@ -646,7 +646,7 @@ endif
 # files of the loops on each pixel or sample (with -Os a line of a bitmap of the VDP2 takes 3 times longer, printf 15 %
 # longer). A game sets JO_ENGINE_SIZE_OPTIMIZE to nothing in its makefile for -O2 in every file
 JO_ENGINE_SIZE_OPTIMIZE ?= -Os
-JO_ENGINE_SPEED_FILES = vdp2 tools math software_renderer voxel maze mode7 video audio
+JO_ENGINE_SPEED_FILES = vdp2 tools math software_renderer voxel maze ray_tracing mode7 video audio
 $(JO_ENGINE_SRC_DIR)/%.o: JO_ENGINE_OPTIMIZE = $(JO_ENGINE_SIZE_OPTIMIZE)
 $(foreach f,$(JO_ENGINE_SPEED_FILES),$(JO_ENGINE_SRC_DIR)/$(f).o): JO_ENGINE_OPTIMIZE =
 

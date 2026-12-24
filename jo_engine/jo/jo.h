@@ -102,6 +102,7 @@
 #include "grid.h"
 #include "voxel.h"
 #include "maze.h"
+#include "ray_tracing.h"
 #include "profile.h"
 #include "dsp.h"
 

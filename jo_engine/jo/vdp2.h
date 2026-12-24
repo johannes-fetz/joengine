@@ -1465,6 +1465,17 @@ void                    jo_vdp2_rotation_show_depth_bank(const int bank);
  */
 void                    jo_vdp2_set_rotation_window(const int window, const jo_vdp2_window_area area);
 
+/** @brief The planes of a rotation parameter */
+# define JO_VDP2_ROTATION_PLANES                 (16)
+
+/** @brief The page of each plane of a rotation parameter (4 lines of 4 planes of 512 x 512 pixels): the same page can come several times, with
+ *  another palette for its cells in another page (the same floor in the light and in the shadow)
+ *  @param parameter 0: A, 1: B
+ *  @param pages Pages of 64 x 64 entries (jo_vdp2_map_entry()), all of them in the bank of jo_vdp2_rotation_screen.map
+ *  @remarks After jo_vdp2_enable_rotation_screen() with a map of 1 page
+ */
+void                    jo_vdp2_set_rotation_planes(const int parameter, const unsigned short * const pages[JO_VDP2_ROTATION_PLANES]);
+
 /** @brief Hide the screen of jo_vdp2_enable_rotation_screen(): RBG0 is again the one of jo_vdp2_enable_rbg0() */
 void                    jo_vdp2_disable_rotation_screen(void);
 

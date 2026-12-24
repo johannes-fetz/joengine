@@ -6064,6 +6064,22 @@ static bool                             jo_vdp2_malloc_rotation_parameters(void)
     return (true);
 }
 
+void                                    jo_vdp2_set_rotation_planes(const int parameter, const unsigned short * const pages[JO_VDP2_ROTATION_PLANES])
+{
+    unsigned int                        scale;
+    unsigned int                        low;
+    unsigned int                        high;
+    int                                 i;
+
+    scale = jo_vdp2_page_scale(&__jo_vdp2_screens[JO_VDP2_SCREEN_RBG0]);
+    for (JO_ZERO(i); i < JO_VDP2_ROTATION_PLANES / 2; ++i)
+    {
+        low = jo_vdp2_page_number(jo_vdp2_vram_offset(pages[2 * i]), scale) & JO_VDP2_MAP_ADDRESS_MASK;
+        high = jo_vdp2_page_number(jo_vdp2_vram_offset(pages[2 * i + 1]), scale) & JO_VDP2_MAP_ADDRESS_MASK;
+        jo_vdp2_shadow_set((parameter ? JO_VDP2_REG_INDEX(JO_VDP2_MPABRB) : JO_VDP2_REG_INDEX(JO_VDP2_MPABRA)) + i, (unsigned short)(high << 8 | low));
+    }
+}
+
 bool                                    jo_vdp2_enable_frame_buffer_rotation(void)
 {
     if (__jo_screen.hires || !jo_vdp2_malloc_rotation_parameters())

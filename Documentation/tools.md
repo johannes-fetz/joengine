@@ -22,6 +22,7 @@ from (an image, a text, a model...). Change it, drop it on Jo Tools, choose the 
 | An image: `.png`, `.jpg`, `.bmp`, `.gif`, `.tga` | a sprite, a background or a soft sprite | Jo Tools asks which one. A sprite: a character, an object. A soft sprite: smoke, light, half transparent |
 | 2 images: `STONE.PNG` and `STONE_height.PNG` | a texture with a relief | The second one is the height in grey: white is high. Dropping one of them is enough |
 | A maze: a `.txt` | a maze in 3D | See below. Your own walls and floor: `WALLS.PNG` (512 x 128) and `FLOOR.PNG` (128 x 128) next to the text |
+| Mirrors, gold, glass: a `.txt` | ray traced pictures | A text says what is in the picture: [ray_tracing.md](ray_tracing.md) |
 | A folder of a project | its check | What is missing, what will not work, and how to fix it |
 | Another file | the same, compressed | `jo_fs_read_file()` reads it as if it was not |
 
@@ -70,7 +71,7 @@ that cannot be read, something loaded at each frame. "Build and run" explains th
 jo_tools.sh FILE...                 convert (the same as dropping it)
 jo_tools.sh check FOLDER            check a project
 jo_tools.sh new NAME                a new project
-jo_tools.sh example KIND            maze, model, map, sprite, background, soft, relief, sound
+jo_tools.sh example KIND            maze, rays, model, map, sprite, background, soft, relief, sound
 jo_tools.sh --kind KIND FILE        when the file could be several things
 jo_tools.sh --yes --out FOLDER ...  no question: for a script
 ```

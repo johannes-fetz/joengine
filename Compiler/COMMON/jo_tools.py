@@ -502,6 +502,40 @@ void                    jo_main(void)
 '''
 
 
+CODE_RAYS = '''#define TEXT_LEFT       (8)
+#define TEXT_TOP        (8)
+#define TEXT_LINE       (10)
+
+static jo_ray_tracing_view  view;
+static jo_font          *text;
+
+static void             draw(void)
+{
+    int                 current;
+
+    // First: a scene that moves is written during the VBLANK
+    jo_ray_tracing_draw(&view);
+    jo_ray_tracing_move_with_pad(&view);
+    if (jo_is_pad1_key_down(JO_KEY_A))
+        jo_ray_tracing_show(jo_ray_tracing_get_current() + 1);
+    current = jo_ray_tracing_get_current();
+    jo_font_printf(text, TEXT_LEFT, TEXT_TOP, 1.0f, "%%s %%d/%%d %%s", jo_ray_tracing_get_name(current), current + 1, jo_ray_tracing_get_count(),
+                   jo_ray_tracing_is_ready() ? "" : "LOADING...");
+    jo_font_printf(text, TEXT_LEFT, TEXT_TOP + TEXT_LINE, 1.0f, "PAD: MOVE  A: NEXT  START: AUTO");
+}
+
+void                    jo_main(void)
+{
+    jo_core_init(JO_COLOR_Black);
+    text = jo_font_create_printf(JO_COLOR_DarkBlue);
+    if (!jo_ray_tracing_load("%(file)s"))
+        return;
+    jo_core_add_callback(draw);
+    jo_core_run();
+}
+'''
+
+
 # ---- The converters -------------------------------------------------------------------------------------------------
 
 def convert_model(paths):
@@ -845,6 +879,33 @@ def convert_maze(paths):
                   'maze = jo_vdp2_load_maze("%s", 64, 190);\njo_vdp2_maze_draw(maze, player.x, player.z, player.yaw);   // each frame' % name, notes)
 
 
+def is_rays(path):
+    """The text of ray traced pictures: a line scene or shape"""
+    return re.search(r'^\s*(scene|shape)\b', read_text(path), re.M | re.I) is not None
+
+
+# (the test of the tools: fast, not beautiful)
+RAYS_DRAFT = False
+
+
+def convert_rays(paths):
+    import jo_ray
+    text = next(p for p in paths if p.lower().endswith('.txt'))
+    name = cd_name(text, 'RAY')
+    say('Tracing the rays... (some seconds for a picture, some minutes for a scene that moves)')
+    with tempfile.TemporaryDirectory() as folder:
+        path = os.path.join(folder, name)
+        try:
+            count = len(jo_ray.make(text, path, RAYS_DRAFT, say))
+        except jo_ray.RayError as e:
+            raise Problem(str(e))
+        with open(path, 'rb') as f:
+            data = f.read()
+    return Result('Ray traced pictures', {name: data}, CODE_RAYS % {'file': name}, ['JO_LOW_WORK_RAM_FOR_MALLOC = 1', 'JO_COMPILE_WITH_DUAL_CPU_MODULE = 1'],
+                  'jo_ray_tracing_load("%s");              // once\njo_ray_tracing_move_with_pad(&view);        // each frame\njo_ray_tracing_draw(&view);' % name,
+                  ['%d picture%s. What can be written in the text: Documentation/ray_tracing.md' % (count, 's' if count > 1 else '')])
+
+
 def read_wav(data):
     """The format of a WAV file: (format, channels, rate, bits, its samples), or None"""
     if data[:4] != b'RIFF' or data[8:12] != b'WAVE':
@@ -946,9 +1007,10 @@ KINDS = {
     'soft': ('a soft sprite (smoke, light: half transparent)', convert_soft),
     'relief': ('a texture with a relief for the 3D', convert_relief),
     'maze': ('a maze in 3D', convert_maze),
+    'rays': ('ray traced pictures (mirrors, gold, glass)', convert_rays),
     'data': ('a file of data, compressed', convert_data),
 }
-ALREADY = {'.jom': 'a 3D model', '.jtm': 'a map', '.jot': 'a song', '.sft': 'a soft sprite', '.jbm': 'a texture with a relief', '.spr': 'a pack of sprites', '.jol': 'a level'}
+ALREADY = {'.jom': 'a 3D model', '.jtm': 'a map', '.jot': 'a song', '.sft': 'a soft sprite', '.jbm': 'a texture with a relief', '.spr': 'a pack of sprites', '.jol': 'a level', '.ray': 'a file of ray traced pictures'}
 
 
 def other_half(path):
@@ -969,6 +1031,8 @@ def find_kind(paths):
     extensions = [os.path.splitext(p)[1].lower() for p in paths]
     if extensions[0] in ALREADY and len(paths) == 1:
         raise Problem('%s is already converted (%s of the Jo Engine): copy it in the folder "cd" of your project.' % (os.path.basename(paths[0]), ALREADY[extensions[0]]))
+    if '.txt' in extensions and is_rays(paths[extensions.index('.txt')]):
+        return 'rays'
     if '.txt' in extensions and is_maze(paths[extensions.index('.txt')]):
         return 'maze'
     for kind, known in (('model', MODELS), ('map', ('.tmx',)), ('song', SONGS), ('sound', ('.wav',) + SOUNDS)):
@@ -1399,6 +1463,29 @@ STARTER_MAZE = '''################
 '''
 
 
+STARTER_RAYS = '''# What is in the picture: change a line, drop this file on Jo Tools, choose the project
+#
+# what  matter   right  up  forward  size
+#
+# what:   ball, box, ring, knot, cone, letter-j, letter-o, picture LOGO.PNG (black on white)
+# matter: chrome, gold, copper, glass, red, green, blue, orange, yellow, white, black
+# moves:  orbit=1.8  turn=1  spin=1  bounce=1  swing=30  float=.1    (with a line: poses 32)
+
+scene CHROME AND GOLD
+ball  chrome    0     floor   0.6   1
+ring  gold     -1.7   floor   0.2   0.45   thick=.35 yaw=25
+ball  glass     1.6   floor  -0.6   0.6
+ball  red      -0.6   floor  -1.5   0.35
+cone  blue      0.7   floor  -1.6   0.6
+
+scene THE RED BALL TURNS
+poses 32
+frames 3
+ball  gold      0     floor   0.5   0.9
+ball  red       0     floor   0.5   0.35   orbit=1.6
+'''
+
+
 def make_starter(kind, folder):
     """The files of an example: something to draw on"""
     import numpy as np
@@ -1411,6 +1498,9 @@ def make_starter(kind, folder):
         for name, pixels in zip(('WALLS.PNG', 'FLOOR.PNG'), sample_maze_textures()):
             Image.fromarray(pixels).save(path(name))
         return [path('MAZE.TXT'), path('WALLS.PNG'), path('FLOOR.PNG')]
+    if kind == 'rays':
+        write_text(path('RAYS.TXT'), STARTER_RAYS)
+        return [path('RAYS.TXT')]
     if kind == 'sprite':
         image = Image.new('RGBA', (48, 48))
         draw = ImageDraw.Draw(image)
@@ -1467,7 +1557,7 @@ def make_starter(kind, folder):
     raise Problem('There is no example for this.')
 
 
-EXAMPLES = ('maze', 'model', 'map', 'sprite', 'background', 'soft', 'relief', 'sound')
+EXAMPLES = ('maze', 'rays', 'model', 'map', 'sprite', 'background', 'soft', 'relief', 'sound')
 
 
 def example(kind=None):
@@ -1490,7 +1580,8 @@ def example(kind=None):
 
 def test():
     """Each converter on a small file, and the check of what it gives"""
-    bad = 0
+    global RAYS_DRAFT
+    bad, RAYS_DRAFT = 0, True
     say('Python %s, %s' % (sys.version.split()[0], sys.platform))
     for name in ('numpy', 'PIL'):
         try:
