@@ -164,6 +164,17 @@ int     jo_sprite_add_8bits_image(const jo_img_8bits * const img);
 int     jo_sprite_add_4bits_lut(const unsigned char * const pixels, const unsigned short width, const unsigned short height,
                                 const jo_color * const lut);
 
+/** @brief Add the shape of something as a sprite of one color
+ *  @param pixels 2 pixels per byte (the left pixel in the high bits): 1 in the shape, 0 out of it
+ *  @param width Width (multiple of 8)
+ *  @param height Height
+ *  @param color 0: a mask, the sprites under it are erased and the screens of the VDP2 are seen again (a column of a picture of the VDP2 that hides a
+ *  character to the pixel: the mask drawn over him, at its own depth). JO_VDP2_SHADOW_COLOR: a shadow on the screens (jo_vdp2_enable_shadow()).
+ *  Or an RGB color
+ *  @return Sprite Id or -1 if failed
+ */
+int     jo_sprite_add_shape(const unsigned char * const pixels, const unsigned short width, const unsigned short height, const jo_color color);
+
 /** @brief Add an RGB image of 14 colors at most (the index 15 is the end code of the VDP1) as a 16 colors texture with its color lookup table (see
  *  jo_sprite_add_4bits_lut()): the same pixels for 4 times less VRAM (a grey detail texture tinted by the gouraud shading
  *  has a few levels of grey)

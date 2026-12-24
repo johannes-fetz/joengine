@@ -504,6 +504,15 @@ int                         jo_sprite_add_4bits_image(const jo_img_4bits * const
     return (__internal_jo_sprite_add(img->data, img->width, img->height, JO_VDP1_TEXTURE_SIZE_SHIFT_16_COLORS));
 }
 
+int                         jo_sprite_add_shape(const unsigned char * const pixels, const unsigned short width, const unsigned short height,
+                                                const jo_color color)
+{
+    jo_color                lut[16] = {0};
+
+    lut[1] = color;
+    return (jo_sprite_add_4bits_lut(pixels, width, height, lut));
+}
+
 int                         jo_sprite_replace_4bits_image(const jo_img_4bits * const img, const int sprite_id)
 {
     jo_raw_img              raw;
