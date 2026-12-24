@@ -7295,7 +7295,8 @@ static int                                  jo_3d_emit_cells(const jo_3d_subdivi
     cc.th = th;
     cc.bits = line_bytes == JO_MULT_BY_2(texture->width) ? 16 : (line_bytes == texture->width ? 8 : 4);
     cc.grow = grow;
-    cc.error = s->tiles->error != 0 ? s->tiles->error : JO_3D_SUBDIVISION_ERROR;
+    // (drawn in bands or as a grid: no tiles, see jo_3d_init_parts())
+    cc.error = s->tiles != JO_NULL && s->tiles->error != 0 ? s->tiles->error : JO_3D_SUBDIVISION_ERROR;
     JO_ZERO(cc.drawn);
     c.c0 = 0;
     c.c1 = (short)texture->width;
