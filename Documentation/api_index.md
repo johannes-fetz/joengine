@@ -2110,7 +2110,7 @@ In the makefile of the game: JO_COMPILE_WITH_3D_MODULE = 1; JO_COMPILE_WITH_FS_M
 - `JO_SPRITE_SOFT_PIXEL(LEVEL, COLOR)`: A pixel of a soft sprite: its transparency and its color (0: nothing is drawn)
 - `jo_sprite_enable_soft(void) -> void`: The VDP2 mixes the soft sprites with the screens behind them
 - `jo_sprite_add_soft(unsigned short * const pixels, const unsigned short width, const unsigned short height, const int palette_id) -> int`: Add a soft sprite from its pixels
-- `jo_sprite_load_soft(const char * const filename, jo_palette * const palette) -> int`: Load a soft sprite made by jo_soft.py
+- `jo_sprite_load_soft(const char * const filename, jo_palette * const palette) -> int` (JO_COMPILE_WITH_FS_MODULE, on by default): Load a soft sprite made by jo_soft.py
 - `jo_sprite_add_8bits_image(const jo_img_8bits * const img) -> int`: Add a 8 bits sprite
 - `jo_sprite_add_4bits_lut(const unsigned char * const pixels, const unsigned short width, const unsigned short height, const jo_color * const lut) -> int`: Add a 16 colors texture with its color lookup table: 4 bits per pixel (4 times less VRAM than an RGB texture), drawn like an RGB texture (the colors of the table are RGB: gouraud shading, half...
 - `jo_sprite_add_shape(const unsigned char * const pixels, const unsigned short width, const unsigned short height, const jo_color color) -> int`: Add the shape of something as a sprite of one color

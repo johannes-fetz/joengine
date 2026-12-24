@@ -605,6 +605,8 @@ int                                     jo_sprite_add_soft(unsigned short * cons
     return (jo_sprite_add_rgb(pixels, width, height));
 }
 
+#ifdef JO_COMPILE_WITH_FS_SUPPORT
+
 int                                     jo_sprite_load_soft(const char * const filename, jo_palette * const palette)
 {
     jo_sprite_soft_file                 *file;
@@ -620,6 +622,8 @@ int                                     jo_sprite_load_soft(const char * const f
     jo_free(file);
     return (id);
 }
+
+#endif /* !JO_COMPILE_WITH_FS_SUPPORT */
 
 JO_LOW_WORK_RAM_CODE
 int				            jo_sprite_add_8bits_image(const jo_img_8bits * const img)

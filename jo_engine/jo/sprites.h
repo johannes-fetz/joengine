@@ -172,6 +172,8 @@ void    jo_sprite_enable_soft(void);
  */
 int     jo_sprite_add_soft(unsigned short * const pixels, const unsigned short width, const unsigned short height, const int palette_id);
 
+#ifdef JO_COMPILE_WITH_FS_SUPPORT
+
 /** @brief Load a soft sprite made by jo_soft.py
  *  @param filename File (8.3)
  *  @param palette Its palette, made by the call when its data is JO_NULL
@@ -179,6 +181,8 @@ int     jo_sprite_add_soft(unsigned short * const pixels, const unsigned short w
  *  @remarks Its size: jo_sprite_get_width(), jo_sprite_get_height()
  */
 int     jo_sprite_load_soft(const char * const filename, jo_palette * const palette);
+
+#endif /* !JO_COMPILE_WITH_FS_SUPPORT */
 
 /** @brief Add a 8 bits sprite
  *  @param img Pointer to a 8 bits bits image struct
