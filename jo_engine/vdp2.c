@@ -5406,6 +5406,9 @@ static unsigned short                   *jo_vdp2_line_window_table(const int win
     return (__jo_vdp2_line_window[window] + __jo_vdp2_line_window_current[window] * JO_VDP2_LINE_WINDOW_LINES * 2);
 }
 
+/** @brief A line of a window table without pixel: its left and its right after the screen */
+# define JO_VDP2_NO_WINDOW_LINE         (JO_VDP2_WINDOW_COORDINATE_MASK << 16 | JO_VDP2_WINDOW_COORDINATE_MASK)
+
 /** @brief A horizontal coordinate of a window: in the normal resolutions (320 and 352 pixels), the bit 0 is not used */
 static  __jo_force_inline unsigned short jo_vdp2_window_x(const int x)
 {
@@ -5477,31 +5480,48 @@ void                                    jo_vdp2_set_window(const int window, int
 
 bool                                    jo_vdp2_set_window_lines(const int window, const int top, const int count, const short * const left, const short * const right)
 {
+    volatile unsigned int               *line;
     unsigned short                      *table;
     unsigned int                        offset;
-    int                                 line;
+    int                                 unit;
+    int                                 last;
+    int                                 first_line;
+    int                                 end_line;
+    int                                 start;
+    int                                 stop;
     int                                 i;
 
     if (window != JO_VDP2_WINDOW_0 && window != JO_VDP2_WINDOW_1)
         return (false);
     if ((table = jo_vdp2_line_window_table(window)) == JO_NULL)
         return (false);
-    for (JO_ZERO(line); line < JO_VDP2_LINE_WINDOW_LINES; ++line)
+    line = (volatile unsigned int *)table;
+    last = __jo_screen.width - 1;
+    // (see jo_vdp2_window_x(): the left and the right in 1 write)
+    unit = __jo_screen.hires ? 1 : 2;
+    first_line = JO_CLAMP(top, 0, JO_VDP2_LINE_WINDOW_LINES);
+    end_line = JO_CLAMP(top + count, first_line, JO_VDP2_LINE_WINDOW_LINES);
+    for (JO_ZERO(i); i < first_line; ++i)
+        *line++ = JO_VDP2_NO_WINDOW_LINE;
+    for (; i < end_line; ++i)
     {
-        i = line - top;
+        start = left[i - top];
+        stop = right[i - top];
         // (in the screen: a right end after the screen was wrapped by the 10 bits of the coordinate, a line out of the
         // screen at the left was shown as a column of 1 pixel)
-        if (i >= 0 && i < count && left[i] <= right[i] && right[i] >= 0 && left[i] < __jo_screen.width)
+        if (start > stop || stop < 0 || start > last)
         {
-            table[line * 2] = jo_vdp2_window_x(JO_MAX(left[i], 0));
-            table[line * 2 + 1] = jo_vdp2_window_x(JO_MIN(right[i], __jo_screen.width - 1));
+            *line++ = JO_VDP2_NO_WINDOW_LINE;
+            continue;
         }
-        else
-        {
-            table[line * 2] = JO_VDP2_WINDOW_COORDINATE_MASK;
-            table[line * 2 + 1] = JO_VDP2_WINDOW_COORDINATE_MASK;
-        }
+        if (start < 0)
+            JO_ZERO(start);
+        if (stop > last)
+            stop = last;
+        *line++ = (unsigned int)((start << 16 | stop) * unit);
     }
+    for (; i < JO_VDP2_LINE_WINDOW_LINES; ++i)
+        *line++ = JO_VDP2_NO_WINDOW_LINE;
     jo_vdp2_set_window_registers(window, 0, 0, __jo_screen.width - 1, __jo_screen.height - 1);
     offset = jo_vdp2_vram_offset(table) >> 1;
     if (window == JO_VDP2_WINDOW_0)
