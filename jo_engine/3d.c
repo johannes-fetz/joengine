@@ -17359,6 +17359,30 @@ unsigned int                                jo_3d_get_fog_polygon_count(void)
 }
 #endif /* JO_COMPILE_WITH_3D_FOG_SUPPORT */
 
+/** @brief A point or an axis made flat along the light: y goes down */
+static  __jo_force_inline void      jo_3d_flatten(const jo_pos3D_fixed * const from, jo_pos3D_fixed * const to, const jo_fixed light_x, const jo_fixed light_z)
+{
+    to->x = from->x - jo_fixed_mult(from->y, light_x);
+    JO_ZERO(to->y);
+    to->z = from->z - jo_fixed_mult(from->y, light_z);
+}
+
+void                                jo_3d_place_shadow_matrix(const jo_pos3D_fixed * const position, const jo_pos3D_fixed * const x_axis,
+                                                              const jo_pos3D_fixed * const y_axis, const jo_pos3D_fixed * const z_axis,
+                                                              const jo_fixed light_x, const jo_fixed light_z, const jo_fixed ground_y)
+{
+    jo_pos3D_fixed                  place[4];
+
+    place[0] = *position;
+    place[0].y -= ground_y;
+    jo_3d_flatten(&place[0], &place[0], light_x, light_z);
+    place[0].y = ground_y;
+    jo_3d_flatten(x_axis, &place[1], light_x, light_z);
+    jo_3d_flatten(y_axis, &place[2], light_x, light_z);
+    jo_3d_flatten(z_axis, &place[3], light_x, light_z);
+    jo_3d_place_matrix(&place[0], &place[1], &place[2], &place[3]);
+}
+
 #endif /* !JO_COMPILE_WITH_3D_SUPPORT */
 
 /*

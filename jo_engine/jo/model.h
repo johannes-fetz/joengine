@@ -778,6 +778,12 @@ static  __jo_force_inline void              jo_3d_model_draw(const jo_3d_model *
         jo_3d_mesh_draw(model->mesh);
 }
 
+/** @brief Make a model a shadow: its polygons do not appear, they darken the screens of the VDP2 under them
+ *  @param model Model kept for the shadow (another one than the model displayed: jo_3d_load_model() again)
+ *  @remarks See jo_3d_place_shadow_matrix(), and jo_vdp2_enable_shadow() for the screens that take the shadow
+ */
+void                                jo_3d_model_make_shadow(jo_3d_model * const model);
+
 #endif /* !JO_COMPILE_WITH_3D_SUPPORT */
 
 #ifdef __cplusplus

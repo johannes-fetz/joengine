@@ -47,6 +47,7 @@
 #include "jo/sprites.h"
 #include "jo/fs.h"
 #include "jo/math.h"
+#include "jo/vdp2.h"
 #include "jo/list.h"
 #include "jo/image.h"
 #include "jo/tga.h"
@@ -2718,6 +2719,18 @@ void                                        jo_3d_model_pool_free(jo_3d_model_po
 #endif /* JO_COMPILE_WITH_FS_SUPPORT */
 
 #endif /* JO_COMPILE_WITH_3D_SUPPORT */
+
+void                                jo_3d_model_make_shadow(jo_3d_model * const model)
+{
+    unsigned int                    i;
+
+    for (JO_ZERO(i); i < model->mesh->data.polygon_count; ++i)
+    {
+        jo_3d_set_mesh_polygon_color(model->mesh, JO_VDP2_SHADOW_COLOR, i);
+        // (made flat, a half of the polygons are seen from their back)
+        model->mesh->data.attributes[i].plane = JO_3D_DUAL_PLANE;
+    }
+}
 
 /*
 ** END OF FILE

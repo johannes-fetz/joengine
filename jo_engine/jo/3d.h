@@ -2618,6 +2618,21 @@ bool                                jo_3d_set_texture_mipmap_copies(const int sp
 ** The slave CPU starts with the matrix of the camera given to jo_3d_slave_begin(), it has its own (small) matrix stack
 */
 
+/** @brief Place a model as jo_3d_place_matrix(), made flat on the ground along the light: drawn there, it is its exact shadow
+ *  @param position Position of the object (16.16)
+ *  @param x_axis Its X axis
+ *  @param y_axis Its Y axis
+ *  @param z_axis Its Z axis
+ *  @param light_x Move of the shadow for a height of 1 over the ground (0: the sun at the zenith), along X
+ *  @param light_z The same along Z
+ *  @param ground_y The Y of the ground (a horizontal plane)
+ *  @remarks Between jo_3d_push_matrix() and jo_3d_pop_matrix(), with a model of jo_3d_model_make_shadow() and a depth bias that
+ *  puts it behind the objects (jo_3d_set_depth_bias()). A shadow costs the same as the model: a model with fewer polygons
+ */
+void                                jo_3d_place_shadow_matrix(const jo_pos3D_fixed * const position, const jo_pos3D_fixed * const x_axis,
+                                                              const jo_pos3D_fixed * const y_axis, const jo_pos3D_fixed * const z_axis,
+                                                              const jo_fixed light_x, const jo_fixed light_z, const jo_fixed ground_y);
+
 /** @brief Prepare the 3D drawing of the slave CPU (call it on the master CPU, before jo_core_exec_on_slave())
  *  @remarks The slave CPU uses a copy of the current matrix, the current depth bias and the current window
  *  @remarks A second drawing of the slave CPU in a frame (a split screen): after jo_core_wait_for_slave() of the first one
