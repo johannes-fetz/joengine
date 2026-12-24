@@ -167,7 +167,7 @@ static void                     jo_3d_render_to_image_vblank(void)
     // (the image read by the master CPU: the lines in its cache are older than the copy of the DMA)
     jo_cpu_cache_purge();
     if (render_sprite >= 0)
-        __jo_sprite_replace(&render_image, render_sprite, true);
+        __jo_sprite_replace(&render_image, render_sprite, JO_SPRITE_COPY_BACKGROUND);
     arm_sprite_end_read(render_table);
 }
 

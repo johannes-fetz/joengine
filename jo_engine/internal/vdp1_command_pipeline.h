@@ -64,6 +64,16 @@ void                        __jo_vdp1_init(void);
 
 /** @brief Sort the commands of the frame and copy them into the VDP1 VRAM (internal usage) */
 void                        __jo_vdp1_end_frame(void);
+
+/** @brief Copy a texture in the VDP1 VRAM with the SCU DMA, finished when the function returns (internal usage)
+ *  @param src Pixels in the high work RAM (the SCU DMA can't read the low work RAM)
+ *  @param dest Address in the VDP1 VRAM
+ *  @param size Bytes
+ *  @return false: nothing copied (not in the high work RAM, or not a multiple of 4 bytes)
+ *  @remarks Master CPU, not from an interrupt. About 5 times faster than the DMA controller of the CPU, and the VDP1 waits
+ *  less: it doesn't draw while its VRAM is written
+ */
+bool                        __jo_vdp1_copy_texture(const void * const src, void * const dest, const unsigned int size);
 /** @brief A frame of the game starts (internal usage, the master CPU after the VBLANK it waited for): the table of the
  *  frame is sent in its last field at the earliest (a frame rate of 2 or more, see __jo_vdp1_end_frame()) */
 void                        __jo_vdp1_frame_start(void);

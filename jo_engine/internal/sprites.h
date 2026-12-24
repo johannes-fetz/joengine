@@ -126,13 +126,24 @@ static  __jo_force_inline void   __jo_sprite_attributes_of_state(jo_vdp1_sprite_
  */
 int     __jo_sprite_add_4bits(const void * const pixels, const unsigned short width, const unsigned short height, const unsigned short lut);
 
+/** @brief How __jo_sprite_replace() copies the pixels in the VRAM of the VDP1 */
+typedef enum
+{
+    /** @brief The DMA controller of the CPU, finished when the function returns */
+    JO_SPRITE_COPY_WAIT,
+    /** @brief The DMA controller of the CPU in the background (see jo_dma_wait()) */
+    JO_SPRITE_COPY_BACKGROUND,
+    /** @brief The SCU DMA (see __jo_vdp1_copy_texture()), else JO_SPRITE_COPY_BACKGROUND. Not from an interrupt */
+    JO_SPRITE_COPY_FAST
+}       jo_sprite_copy;
+
 /** @brief Replace a sprite (internal usage)
  *  @param img Pointer to a image struct
  *  @param sprite_id Sprite ID to replace
- *  @param async true: the copy is done by the DMA controller in the background (see jo_dma_wait())
+ *  @param copy How the pixels are copied
  *  @return sprite_id
  */
-int     __jo_sprite_replace(const jo_img * const img, const int sprite_id, const bool async);
+int     __jo_sprite_replace(const jo_img * const img, const int sprite_id, const jo_sprite_copy copy);
 
 #ifdef JO_COMPILE_WITH_VIDEO_SUPPORT
 /** @brief Forget the sprites of the movie that are freed (internal usage, called by jo_sprite_free_from(), see video.c)

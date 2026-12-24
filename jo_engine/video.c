@@ -1084,9 +1084,9 @@ static void			            jo_video_callback(void)
         {
             // The new frame goes in the hidden sprite, then the sprites are swapped
             __jo_video_movie.img.data = __jo_video_movie.decode_buffer;
-            // The frame is copied by the DMA controller while the game continues (jo_dma_wait() before the next decoding
-            // and before the end of the frame)
-            __jo_sprite_replace(&__jo_video_movie.img, __jo_video_back_sprite_id, true);
+            // The VDP1 doesn't draw while its VRAM is written: at 60 frames per second, the copy of a full screen frame by
+            // the DMA controller of the CPU (about a field) cut the image drawn (black flashes)
+            __jo_sprite_replace(&__jo_video_movie.img, __jo_video_back_sprite_id, JO_SPRITE_COPY_FAST);
             frame_sprite_id = __jo_video_back_sprite_id;
             __jo_video_back_sprite_id = __jo_video_sprite_id;
             __jo_video_sprite_id = frame_sprite_id;

@@ -424,6 +424,13 @@ static void                             jo_vdp1_write_jump(const unsigned int ta
     head->ctrl = JO_VDP1_CMD_SKIP_ASSIGN;
 }
 
+/** @brief A texture is copied by the SCU DMA: the table waiting for its VBLANK is already in the VRAM (see
+ *  __jo_vdp1_copy_texture()) */
+static volatile bool                    __jo_vdp1_texture_copy = false;
+/** @brief Bytes of a texture copied at once by the SCU DMA: the CPUs wait for the bus meanwhile, the VBLANK interrupt is
+ *  taken between 2 pieces (late, the VDP1 misses the change of its frame buffers) */
+# define JO_VDP1_TEXTURE_COPY_PIECE         (8192u)
+
 /** @brief TVMR of the screen mode (without the VBLANK erase) */
 # define JO_VDP1_TVMR_MODE                  (JO_VDP1_HIRES ? JO_VDP1_TVMR_HIRES : 0)
 
@@ -1792,6 +1799,43 @@ int                                     jo_3d_get_auto_depth_limit(void)
     return (__jo_vdp1_auto_zlimit == JO_VDP1_NO_Z_LIMIT ? -1 : JO_FIXED_TO_INT(__jo_vdp1_auto_zlimit));
 }
 
+/** @brief Wait until the slave CPU gave all the frames sent to the SCU DMA */
+static  __jo_force_inline void          jo_vdp1_wait_frames_sent(void)
+{
+#ifdef JO_COMPILE_WITH_DUAL_CPU_SUPPORT
+    while (__jo_vdp1_frames_sent != JO_SHARED(__jo_vdp1_frames_done))
+        ;
+#endif
+}
+
+bool                                    __jo_vdp1_copy_texture(const void * const src, void * const dest, const unsigned int size)
+{
+    unsigned int                        done;
+    unsigned int                        piece;
+
+    if (!JO_IS_PTR_IN_HIGH_WORK_RAM(src) || (((unsigned int)src | (unsigned int)dest | size) & 3) != 0)
+        return (false);
+    jo_vdp1_wait_frames_sent();
+    while (jo_vdp1_dma_busy())
+        ;
+    JO_SHARED(__jo_vdp1_texture_copy) = true;
+    for (JO_ZERO(done); done < size; done += piece)
+    {
+        piece = JO_MIN(size - done, JO_VDP1_TEXTURE_COPY_PIECE);
+        JO_SCU_DMA_ENABLE(JO_VDP1_SCU_DMA_LEVEL) = 0;
+        JO_SCU_DMA_READ(JO_VDP1_SCU_DMA_LEVEL) = JO_SCU_ADDRESS(src) + done;
+        JO_SCU_DMA_WRITE(JO_VDP1_SCU_DMA_LEVEL) = JO_SCU_ADDRESS(dest) + done;
+        JO_SCU_DMA_COUNT(JO_VDP1_SCU_DMA_LEVEL) = piece;
+        JO_SCU_DMA_ADD(JO_VDP1_SCU_DMA_LEVEL) = JO_SCU_DMA_ADD_READ4_WRITE2;
+        JO_SCU_DMA_MODE(JO_VDP1_SCU_DMA_LEVEL) = JO_SCU_DMA_MODE_DIRECT;
+        JO_SCU_DMA_ENABLE(JO_VDP1_SCU_DMA_LEVEL) = JO_SCU_DMA_ENABLE_START;
+        while (jo_vdp1_dma_busy())
+            ;
+    }
+    JO_SHARED(__jo_vdp1_texture_copy) = false;
+    return (true);
+}
+
 void                                    __jo_vdp1_frame_start(void)
 {
     JO_SHARED(__jo_vdp1_frame_field) = JO_SHARED(__jo_vdp1_vblank_fields);
@@ -1807,10 +1851,7 @@ void                                    __jo_vdp1_end_frame(void)
     if (__jo_vdp1_erase_measure &&
         JO_SHARED(__jo_vdp1_vblank_fields) - __jo_vdp1_erase_measure_field >= JO_VDP1_VBLANK_ERASE_DELAY)
     {
-#ifdef JO_COMPILE_WITH_DUAL_CPU_SUPPORT
-        while (__jo_vdp1_frames_sent != JO_SHARED(__jo_vdp1_frames_done))
-            ;
-#endif
+        jo_vdp1_wait_frames_sent();
         while (JO_SHARED(__jo_vdp1_pending_table) || jo_vdp1_dma_busy())
             ;
         jo_vdp1_measure_vblank_erase();
@@ -1893,10 +1934,7 @@ void                                    __jo_vdp1_set_framerate_mode(void)
     unsigned int                        sr;
 
     // The frames sent are in the VRAM (the slave CPU copies them), given to the VDP1 (at a VBLANK) and drawn
-#ifdef JO_COMPILE_WITH_DUAL_CPU_SUPPORT
-    while (__jo_vdp1_frames_sent != JO_SHARED(__jo_vdp1_frames_done))
-        ;
-#endif
+    jo_vdp1_wait_frames_sent();
     while (JO_SHARED(__jo_vdp1_pending_table) || jo_vdp1_dma_busy())
         ;
     field = JO_SHARED(__jo_vdp1_vblank_fields);
@@ -2013,7 +2051,7 @@ void                                    __jo_vdp1_vblank(void)
         __jo_vdp1_test_last_state = 4;
     ++__jo_vdp1_test_vblanks[__jo_vdp1_test_last_state];
 #endif
-    if (!table || jo_vdp1_dma_busy())
+    if (!table || (jo_vdp1_dma_busy() && !JO_SHARED(__jo_vdp1_texture_copy)))
         return;
     if (JO_VDP1_MANUAL_CHANGE)
     {
