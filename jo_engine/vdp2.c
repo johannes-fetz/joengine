@@ -6071,6 +6071,18 @@ bool                                    jo_vdp2_is_frame_displayed(const unsigne
     return ((int)(__jo_vdp2_applied_frame_tag() - frame) >= 0);
 }
 
+/*
+** The scroll screens driven by the game
+*/
+
+void                                    jo_vdp2_move_printf_to_nbg2(void)
+{
+    __jo_vdp2_screens[JO_VDP2_SCREEN_NBG2] = __jo_vdp2_screens[JO_VDP2_SCREEN_NBG0];
+    jo_vdp2_set_character_mode(JO_VDP2_SCREEN_NBG2, __jo_vdp2_screens[JO_VDP2_SCREEN_NBG0].color, 0);
+    jo_vdp2_set_plane_size(JO_VDP2_SCREEN_NBG2, 0);
+    __jo_vdp2_set_priority(JO_NBG2_SCREEN, __jo_vdp2_get_priority(JO_NBG0_SCREEN));
+}
+
 void                                    jo_core_set_screen_palette(const int palette_id)
 {
 #ifdef JO_DEBUG

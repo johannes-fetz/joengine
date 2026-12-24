@@ -1297,6 +1297,11 @@ unsigned int            jo_vdp2_get_frame(void);
  */
 bool                    jo_vdp2_is_frame_displayed(const unsigned int frame);
 
+/** @brief The text of jo_printf() is shown by NBG2: NBG0, the screen that can zoom and scroll by lines, is free for the game
+ *  @remarks Once, at the start. The priority of NBG2 is the one NBG0 had
+ */
+void                    jo_vdp2_move_printf_to_nbg2(void);
+
 #ifdef __cplusplus
 }
 #endif
