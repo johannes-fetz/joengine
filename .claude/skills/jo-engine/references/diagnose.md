@@ -30,8 +30,10 @@ guesses about speed are wrong.
    (`jo_core_get_late_frame_count()`). Optimize the biggest one.
 6. **A loading too long**: `jo_fs_get_read_stats()` and `jo_core_get_vblank_count()` around it; reading the CD is
    usually most of it: compress the files (`performance.md`, the loadings).
-7. **Check in Mednafen** (timings close to the console). A real console also pays for the VDP1 pixels walked out of the
-   screen: keep a margin.
+7. **Check in Mednafen, then on a console.** Mednafen is too fast: a console takes up to 28 % more CPU time (the products,
+   the code out of the cache: `performance.md`), so 2 versions with more or fewer products compare wrongly. It also pays
+   for the VDP1 pixels walked out of the screen. A frame rate that holds in Mednafen with less than a quarter of the time
+   free can be lost on a console.
 
 ## The game crashes or shows an error
 
@@ -62,6 +64,10 @@ guesses about speed are wrong.
 - **A black screen from the start, even the text**: an error of `JO_DEBUG` (`jo_core_error()`) hidden by a fade to black
   (`jo_effect_fade()`) set before it. Read `__jo_last_error` in a save state: its address in `game.map`, the work RAM of
   Mednafen stored by words of 16 bits in little endian (swap each pair of bytes).
+- **Black flashes, or the bottom of the sprites missing, on a console and not in Mednafen** (`JO_FRAMERATE = 1`): a big
+  copy in the VDP1 VRAM while it draws (`performance.md`, the VDP1). Mednafen counts these writes only for the games of a
+  list, found by their product number (flag `VDP1RWDRAWSLOWDOWN` in its source `ss/db`): put one of these numbers in
+  `JO_GAME_PRODUCT_NUMBER` of a test build to see the flashes there, never in a release. They stop at `JO_FRAMERATE = 2`.
 - **A sprite cut or squeezed**: its width not a multiple of 8, or a texture bigger than the VDP1 allows.
 - **A level seen half loaded before its opening**: a call that displays its layer when it sets it (`performance.md`,
   the VDP2), or a screen loaded in the frame that hides it (its VRAM is written at once, the screen hidden with the image
@@ -69,6 +75,13 @@ guesses about speed are wrong.
 - **A flash, a text, a color or a screen a frame or two before the sprites**: changed out of a frame of `jo_core_run()`
   (before it or in a VBLANK callback: at the next VBLANK), or written directly (`palette->data[k]`, the VRAM): see
   `performance.md` (in step with the sprites).
+- **A screen of the VDP2 right in the emulator, wrong on a console** (`Documentation/vdp2_memory.md`):
+  - the same cell everywhere, or a screen that disappears: the maps in A0 and B0, or in A1 and B1 (RBG1 has its own in B1);
+  - the image cut along a diagonal when the camera moves, and a CPU time of a whole frame: a table written while the VDP2 reads
+    its bank. Copy it in the VBLANK;
+  - RBG1 in vertical stripes or not displayed: its depths in the color RAM. Put them in the VRAM;
+  - RBG1 flat where RBG0 has a relief: it has one depth per line;
+  - the left of the image wrong: a copy at the HBLANK too long.
 - **A mixed effect flat or opaque**: the extended color calculation over a palette layer (`performance.md`, the VDP2).
 - Look at the data before the code: the VDP1 command table of a save state at the place of the glitch tells which
   polygon is drawn, with which texture and where.

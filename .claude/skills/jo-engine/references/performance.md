@@ -7,6 +7,63 @@ changing anything.
 Costs of common calls on the CPU (measured in Mednafen, release build; a frame at 60 images per second is about 447 000
 cycles of a CPU at 26.8 MHz, 894 000 at 30):
 
+**A real console is slower than Mednafen**, measured on a PAL console:
+
+| Work | Time on the console, against Mednafen |
+|---|---|
+| Pure computing (64 bits products, tables, branches: a ray tracer), 1 CPU | + 27 % (92 700 rays per second, not 117 550) |
+| The same with the 2 CPUs | + 28 % (172 350, not 220 850) |
+| The frame of an ordinary demo (3D points, commands of the VDP1, tables) | + 10 to 15 % |
+| Reading the fast work RAM without the cache | + 1 % |
+
+The second CPU gives the same gain on both (1.85). So 78 % of the speed of Mednafen is the case to plan for: a work of 26 ms
+in Mednafen fills a frame of 33 ms on a console. Give the times of a game from a console.
+
+The cause, instruction by instruction (cycles on a PAL console and in Mednafen 1.29.0, each case alone in a loop):
+
+| Instructions | Console | Mednafen |
+|---|---|---|
+| A product and its result at once: `dmuls.l` or `mul.l`, then `sts` | 7 | 4 |
+| The same with 2 other instructions between them | 7 | 6 |
+| The same with 4 | 8 | 8 |
+| A product of 16 bits: `muls.w`, `sts` | 4 | 2 |
+| `jo_fixed_mult()`: `dmuls.l`, 2 `sts`, `xtrct` | 11 | 6 |
+| 3 products added (`dmuls.l`, `sts mach`, `add`) | 24 | 13 |
+| `mac.l`, operands in the cache | 4 | 2 |
+| An instruction out of the cache (fast work RAM) | 1.9 | 1 (1.9 with the product number below) |
+| A division of the unit, or a division with 30 instructions in the meantime | 43 to 44 | 42.5 |
+| 32 bits read from the VRAM of the VDP1, of the VDP2 | 46, 46 | 29, 41 |
+| 32 bits written to the VRAM of the VDP1, of the VDP2 | 12, 7 | 12, 6 |
+| Loads, stores, branches, calls, slow work RAM | the same | + 0 to 4 % on the console |
+
+- **Read the result of a product 3 instructions later**: they are free when they only use registers (a load costs a cycle,
+  another product waits). The compiler does not do it: most results are read at once. In a hot loop, start the product, do
+  something else, then read it.
+- **A sum of products: `mac.l`** (`jo_fixed_dot()`): 4 cycles for each one, not 8.
+- **A hot loop shorter than the cache** (4 KB, its data included): a code that does not fit costs twice as much. An unrolled
+  loop or a big inlined function can lose on a console what it wins in Mednafen.
+- **Never read the VRAM**: keep a copy in the work RAM.
+
+**In a 3D game, the code out of the cache costs more than the products** (3 demos, both CPUs, Mednafen corrected with the
+cycles above: it finds the ray tracer 2.5 % too fast instead of 28 %):
+
+| Added to the work of the CPUs | |
+|---|---|
+| The code read again in the cache | + 10 to 23 % |
+| The products | + 2 to 6 % |
+
+- **Mednafen counts the code out of the cache for a few discs only**, by their product number:
+  `JO_GAME_PRODUCT_NUMBER = T-37401G` in the makefile turns it on. The CPU time of a 3D demo was then 3 % under the corrected
+  one, instead of 21 %. For the tests only: take it out of the game that is published.
+- **Each object costs about 0.15 ms by itself** (0.1 ms in Mednafen): the test of its box, its matrix, its vertices, its
+  polygons are about 4 KB of code, read again for each one. When both CPUs work, a line of 16 bytes takes 15 to 29 cycles.
+  A few big meshes, not many small ones.
+- **One kind of work on all the objects, then the next one**: `scene.h` tests all the boxes, then draws what is seen (1 %
+  less work for the CPUs in a level of 20 pieces than a test and a draw for each one). The same for the enemies of a game:
+  all the thinking, then all the drawing.
+- **The RAM of the cache (2 KB) for the loops of the 3D loses**: + 4 to 15 % with them in it, + 18 % with half of the cache
+  only. `-Os` and `-O2` give the same speed on the engine; the order of the functions in the program changes nothing.
+
 | Call | Cycles (about) |
 |---|---|
 | `jo_sprite_draw3D()` (no rotation) | 400 |
@@ -117,6 +174,11 @@ Other rules:
   that doesn't turn with it. An object with a symmetry repeats: a gear of N teeth with N / k holes or spokes looks the same
   after k teeth, so k times the steps of a tooth are enough frames, and the gears of the same tooth step that mesh share
   the frame index (each one turns by the same part of a tooth per frame).
+- **The VDP1 doesn't draw while its VRAM is written.** A picture of 320 x 224 in 32768 colors (143 KB) copied by
+  `jo_sprite_replace()` takes about a VBLANK. At `JO_FRAMERATE = 1` the frame buffers change at each VBLANK: the drawing
+  is cut, the bottom of the image is black. From 2, or with `JO_FRAMERATE_DYNAMIC = 1`, the image waits for the end of the
+  drawing. So: the textures loaded before the scene, small copies (16 colors: 4 times less), or `jo_core_set_framerate(2)`
+  for that scene. A video doesn't need it: its images are copied by the SCU DMA, much faster.
 - Mednafen counts the VDP1 time well for the pixels on the screen; a real console also pays for the pixels walked out of
   the screen and for the texture lines skipped: keep a margin.
 
@@ -137,6 +199,12 @@ Other rules:
 - Some calls display their layer when they set it (`jo_vdp2_set_nbg1_8bits_bitmap()`; `jo_vdp2_set_nbg2_8bits_image()`
   and `jo_vdp2_set_nbg3_8bits_image()` with `enabled` true): to load behind a loading screen, set the layers hidden
   (`enabled` false, `jo_set_displayed_screens()` after the bitmap) and show them when everything is ready.
+- **A rotation screen with a depth for each pixel** (RBG0): the VDP2 textures the pixels, the CPUs only write the depths. A table
+  that never changes costs nothing (a ball, a tunnel: the matrix moves). A table that changes: a depth for each column or
+  for 2 pixels before one for each pixel, and a color added in the depth instead of a second screen for a light.
+- **A bank of depths read for each pixel has no time left for a CPU or a DMA** while the image is displayed: 20 KB take a
+  whole image on a console (nothing to see in an emulator). Copy in the VBLANK (10 KB are fine), or write in another bank.
+- **A DMA of the SCU at each HBLANK** slows the 2 CPUs: 25 % for 320 bytes per line, 63 % for 640 (measured on a console).
 - **In step with the sprites**: in a frame callback of `jo_core_run()`, what the VDP2 shows changes with the image of
   the VDP1 of the frame (the CPUs are up to 3 frames ahead of it): the scroll and the zoom, the screens displayed
   (`jo_set_displayed_screens()`) with their VRAM cycles, the windows (a line window table per frame), the color offsets

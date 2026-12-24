@@ -87,6 +87,8 @@ engine. The details are plain Markdown files that any coding assistant can read 
   polygon in its reach: one or two at most, small, never for a flash** (`jo_effect_flash()`). The same hall with 7 lamps:
   about 13 ms of each CPU per frame baked, about 29 ms with point lights. See `Documentation/lighting.md`.
 - **Static backgrounds on the VDP2** (planes, bitmaps, the 3D planes of `background.h`), not with sprites.
+- **The VDP2 and the emulators**: a wrong place in its VRAM, or a table written while the VDP2 reads it, is right in an emulator and wrong on a
+  console. Read "What a console does" in `Documentation/vdp2_memory.md` before writing the maps or the depths of a rotation screen.
 - **`JO_FRAMERATE`** in the makefile: the game runs every n VBLANK (1: 60 images per second in NTSC, 2: 30, 3: 20).
   Choose the one the game holds everywhere; `jo_core_get_fps()` and `jo_core_get_late_frame_count()` tell if it does.
 - **Measure before optimizing**: the profiler gives the time of each CPU and of the VDP1 per frame, the polygons and the
