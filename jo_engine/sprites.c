@@ -625,6 +625,276 @@ int                                     jo_sprite_load_soft(const char * const f
 
 #endif /* !JO_COMPILE_WITH_FS_SUPPORT */
 
+#ifdef JO_COMPILE_WITH_FS_SUPPORT
+
+/*
+** Lit sprites
+*/
+
+# define JO_LIT_SPRITE_CODES            (2048)
+/** @brief The directions of a row of the work shared by the CPUs */
+# define JO_LIT_SPRITE_ROW              (64)
+# define JO_LIT_SPRITE_TABLES           (4)
+/** @brief The directions have 7 bits after the point */
+# define JO_LIT_SPRITE_ONE              (127)
+
+/** @brief The start of the file, then for each view its first sector and its bytes, the directions, the materials */
+typedef struct
+{
+    int                                 width;
+    int                                 height;
+    int                                 views;
+    int                                 turn;
+    int                                 sectors;
+    int                                 materials;
+    int                                 unused[2];
+    int                                 parts[][2];
+}                                       jo_lit_sprite_file;
+
+/** @brief A line of a view: its first pixel, its pixels */
+typedef struct
+{
+    short                               x;
+    short                               count;
+}                                       jo_lit_sprite_line;
+
+static void                             jo_lit_sprite_read_done(char *contents, int length, int token)
+{
+    (void)contents;
+    (void)length;
+    (void)token;
+}
+
+static unsigned char                    *jo_lit_sprite_read(const char * const filename, const int sector, const int bytes)
+{
+    unsigned char                       *data;
+
+    data = (unsigned char *)jo_malloc((unsigned int)bytes + 1);
+    if (data == JO_NULL)
+        return (JO_NULL);
+    if (!jo_fs_read_part_async_ptr(filename, (unsigned int)sector, (unsigned int)bytes, jo_lit_sprite_read_done, 0, data))
+    {
+        jo_free(data);
+        return (JO_NULL);
+    }
+    jo_fs_wait_background_jobs();
+    return (data);
+}
+
+void                                    jo_lit_sprite_free(jo_lit_sprite * const sprite)
+{
+    int                                 i;
+
+    if (sprite->pixels != JO_NULL)
+        for (i = sprite->views - 1; i >= 0; --i)
+            if (sprite->pixels[i] != JO_NULL)
+                jo_free(sprite->pixels[i]);
+    if (sprite->pixels != JO_NULL)
+        jo_free(sprite->pixels);
+    if (sprite->header != JO_NULL)
+        jo_free(sprite->header);
+    sprite->pixels = JO_NULL;
+    sprite->header = JO_NULL;
+}
+
+bool                                    jo_lit_sprite_load(jo_lit_sprite * const sprite, const char * const filename)
+{
+    const jo_lit_sprite_file            *file;
+    unsigned char                       *start;
+    unsigned int                        size;
+    int                                 sectors;
+    int                                 i;
+
+    jo_lit_sprite_free(sprite);
+    start = jo_lit_sprite_read(filename, 0, JO_SECTOR_SIZE);
+    if (start == JO_NULL)
+        return (false);
+    sectors = ((const jo_lit_sprite_file *)start)->sectors;
+    jo_free(start);
+    sprite->header = jo_lit_sprite_read(filename, 0, sectors * JO_SECTOR_SIZE);
+    if (sprite->header == JO_NULL)
+        return (false);
+    file = (const jo_lit_sprite_file *)sprite->header;
+    sprite->views = file->views;
+    sprite->turn = file->turn;
+    sprite->materials = file->materials;
+    sprite->view = -1;
+    sprite->directions = (const signed char (*)[4])&file->parts[file->views];
+    sprite->material = (const jo_lit_sprite_material *)(sprite->directions + JO_LIT_SPRITE_CODES);
+    if (sprite->buffer == JO_NULL)
+    {
+        sprite->width = file->width;
+        sprite->height = file->height;
+        size = (unsigned int)(sprite->width * sprite->height) * sizeof(*sprite->buffer);
+        sprite->buffer = (unsigned short *)jo_malloc(size);
+        sprite->tables = (jo_color *)jo_malloc(JO_LIT_SPRITE_TABLES * JO_LIT_SPRITE_CODES * sizeof(*sprite->tables));
+        if (sprite->buffer == JO_NULL || sprite->tables == JO_NULL)
+            return (false);
+        jo_memset(sprite->buffer, 0, size);
+        for (JO_ZERO(i); i < JO_COUNT_OF(sprite->sprites); ++i)
+            if ((sprite->sprites[i] = jo_sprite_add_rgb(sprite->buffer, (unsigned short)sprite->width, (unsigned short)sprite->height)) < 0)
+                return (false);
+        sprite->sprite = sprite->sprites[0];
+        jo_sprite_enable_soft();
+    }
+#ifdef JO_DEBUG
+    if (sprite->width != file->width || sprite->height != file->height)
+    {
+        jo_core_error("%s: %d x %d pixels, not %d x %d", filename, file->width, file->height, sprite->width, sprite->height);
+        return (false);
+    }
+#endif
+    sprite->pixels = (unsigned char **)jo_malloc((unsigned int)sprite->views * sizeof(*sprite->pixels));
+    if (sprite->pixels == JO_NULL)
+        return (false);
+    jo_memset(sprite->pixels, 0, (unsigned int)sprite->views * sizeof(*sprite->pixels));
+    for (JO_ZERO(i); i < sprite->views; ++i)
+        if ((sprite->pixels[i] = jo_lit_sprite_read(filename, file->parts[i][0], file->parts[i][1])) == JO_NULL)
+            return (false);
+    return (true);
+}
+
+int                                     jo_lit_sprite_show(jo_lit_sprite * const sprite, const jo_angle angle)
+{
+    const jo_lit_sprite_line            *lines;
+    const unsigned char                 *pixels;
+    unsigned short                      *row;
+    jo_img                              picture;
+    int                                 view;
+    int                                 i;
+
+    view = (int)((unsigned int)(((unsigned short)angle % (unsigned int)sprite->turn) * (unsigned int)sprite->views) / (unsigned int)sprite->turn);
+    if (view == sprite->view)
+        return (sprite->sprite);
+    sprite->view = view;
+    lines = (const jo_lit_sprite_line *)sprite->pixels[view];
+    pixels = (const unsigned char *)(lines + sprite->height);
+    row = sprite->buffer;
+    jo_memset(row, 0, (unsigned int)(sprite->width * sprite->height) * sizeof(*row));
+    for (JO_ZERO(i); i < sprite->height; ++i, row += sprite->width)
+        if (lines[i].count > 0)
+        {
+            jo_memcpy(row + lines[i].x, pixels, (unsigned int)lines[i].count * sizeof(*row));
+            pixels += lines[i].count * (int)sizeof(*row);
+        }
+    for (JO_ZERO(i); i < JO_COUNT_OF(sprite->sprites) - 1; ++i)
+        if (sprite->sprites[i] == sprite->sprite)
+            break;
+    // (the VDP1 can still draw the 2 ones before)
+    sprite->sprite = sprite->sprites[i == JO_COUNT_OF(sprite->sprites) - 1 ? 0 : i + 1];
+    picture.width = (unsigned short)sprite->width;
+    picture.height = (unsigned short)sprite->height;
+    picture.data = sprite->buffer;
+    jo_sprite_replace(&picture, sprite->sprite);
+    return (sprite->sprite);
+}
+
+/** @brief The colors of some directions */
+static void                             jo_lit_sprite_light_rows(const int first, const int end, void *data)
+{
+    const jo_lit_sprite                 *sprite;
+    const signed char                   *direction;
+    const unsigned char                 *color;
+    const int                           *v;
+    jo_color                            *out;
+    int                                 red;
+    int                                 green;
+    int                                 blue;
+    int                                 light;
+    int                                 i;
+    int                                 l;
+
+    sprite = (const jo_lit_sprite *)data;
+    direction = sprite->directions[first * JO_LIT_SPRITE_ROW];
+    color = sprite->material->colors[first * JO_LIT_SPRITE_ROW];
+    out = sprite->tables + sprite->table * JO_LIT_SPRITE_CODES + first * JO_LIT_SPRITE_ROW;
+    for (i = (end - first) * JO_LIT_SPRITE_ROW; i > 0; --i, direction += 4, color += 4)
+    {
+        red = color[0] << 8;
+        green = color[1] << 8;
+        blue = color[2] << 8;
+        for (JO_ZERO(l); l < sprite->count; ++l)
+        {
+            // (what faces the light, less in the hollows, then the shine: what faces the middle of the light and of the eye)
+            v = sprite->facing[l];
+            light = direction[0] * v[0] + direction[1] * v[1] + direction[2] * v[2];
+            if (light <= 0)
+                continue;
+            light = (int)((unsigned int)light >> 8) * direction[3];
+            light = (int)((unsigned int)light >> 6);
+            v = sprite->light[l];
+            red += light * v[0];
+            green += light * v[1];
+            blue += light * v[2];
+            v = sprite->middle[l];
+            light = direction[0] * v[0] + direction[1] * v[1] + direction[2] * v[2];
+            if (light <= 0)
+                continue;
+            light = (int)((unsigned int)light >> 8);
+            light = sprite->material->powers[light >= JO_LIT_SPRITE_POWERS ? JO_LIT_SPRITE_POWERS - 1 : light];
+            if (light == 0)
+                continue;
+            v = sprite->shine[l];
+            red += light * v[0];
+            green += light * v[1];
+            blue += light * v[2];
+        }
+        red = JO_MIN((unsigned int)red, 0xFFFFu);
+        green = JO_MIN((unsigned int)green, 0xFFFFu);
+        blue = JO_MIN((unsigned int)blue, 0xFFFFu);
+        *out++ = (jo_color)(0x8000u | (((unsigned int)blue >> 11) << 10) | (((unsigned int)green >> 11) << 5) | ((unsigned int)red >> 11));
+    }
+}
+
+/** @brief A direction of length 1, scaled so that its product with the ones of the file is 64 x 256 when they are the same */
+static void                             jo_lit_sprite_set_direction(int * const out, const jo_fixed x, const jo_fixed y, const jo_fixed z)
+{
+    jo_vector_fixed                     v;
+
+    v.x = x;
+    v.y = y;
+    v.z = z;
+    jo_vector_fixed_normalize(&v, &v);
+    out[0] = v.x * JO_LIT_SPRITE_POWERS / (JO_LIT_SPRITE_ONE << 8);
+    out[1] = v.y * JO_LIT_SPRITE_POWERS / (JO_LIT_SPRITE_ONE << 8);
+    out[2] = v.z * JO_LIT_SPRITE_POWERS / (JO_LIT_SPRITE_ONE << 8);
+}
+
+void                                    jo_lit_sprite_light(jo_lit_sprite * const sprite, const int material, const jo_lit_sprite_light_source * const lights, const int count)
+{
+    const jo_lit_sprite_material        *m;
+    jo_vector_fixed                     v;
+    int                                 power[3];
+    int                                 i;
+    int                                 k;
+
+    m = (const jo_lit_sprite_material *)(sprite->directions + JO_LIT_SPRITE_CODES) + material;
+    sprite->material = m;
+    sprite->count = JO_MIN(count, JO_LIT_SPRITE_LIGHTS);
+    for (JO_ZERO(i); i < sprite->count; ++i)
+    {
+        v.x = lights[i].x;
+        v.y = lights[i].y;
+        v.z = lights[i].z;
+        jo_vector_fixed_normalize(&v, &v);
+        jo_lit_sprite_set_direction(sprite->facing[i], v.x, v.y, v.z);
+        jo_lit_sprite_set_direction(sprite->middle[i], v.x, v.y, v.z + JO_FIXED_1);
+        power[0] = lights[i].red;
+        power[1] = lights[i].green;
+        power[2] = lights[i].blue;
+        for (JO_ZERO(k); k < 3; ++k)
+        {
+            sprite->light[i][k] = m->diffuse[k] * power[k] / JO_LIT_SPRITE_ONE;
+            sprite->shine[i][k] = m->shine[k] * power[k] >> 8;
+        }
+    }
+    sprite->table = (sprite->table + 1) % JO_LIT_SPRITE_TABLES;
+    jo_core_split_rows(&sprite->split, jo_lit_sprite_light_rows, sprite, JO_LIT_SPRITE_CODES / JO_LIT_SPRITE_ROW);
+    jo_vdp2_set_all_colors(sprite->tables + sprite->table * JO_LIT_SPRITE_CODES);
+}
+
+#endif /* !JO_COMPILE_WITH_FS_SUPPORT */
+
 JO_LOW_WORK_RAM_CODE
 int				            jo_sprite_add_8bits_image(const jo_img_8bits * const img)
 {

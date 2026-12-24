@@ -184,6 +184,104 @@ int     jo_sprite_load_soft(const char * const filename, jo_palette * const pale
 
 #endif /* !JO_COMPILE_WITH_FS_SUPPORT */
 
+#ifdef JO_COMPILE_WITH_FS_SUPPORT
+
+/*
+** Lit sprites: an object that turns, with a light by pixel
+**
+** The pixels of the pictures are not colors: each one is a direction of the surface (2047 of them) and how much light goes in its hollows. The
+** game lights the 2047 directions (jo_lit_sprite_light()), not the pixels: all the pixels that look the same way have their light, their shine
+** and their reflections, whatever the size and the number of the sprites. The edges are soft.
+** The files are made by Compiler/COMMON/jo_normals.py.
+*/
+
+/** @brief Lights that move, at most */
+# define JO_LIT_SPRITE_LIGHTS               (3)
+# define JO_LIT_SPRITE_POWERS               (64)
+
+/** @brief A material of the file: what is still in its light (the place around it, reflected) is already in its colors */
+typedef struct
+{
+    char                name[8];
+    /** @brief What the lights that move add (0 to 255 and more, red, green, blue): on what faces them, the shine */
+    short               diffuse[3];
+    short               shine[3];
+    int                 unused;
+    unsigned char       powers[JO_LIT_SPRITE_POWERS];
+    /** @brief Red, green, blue (0 to 255) and a free byte for each direction */
+    unsigned char       colors[2048][4];
+}                       jo_lit_sprite_material;
+
+/** @brief A light that moves */
+typedef struct
+{
+    /** @brief The direction of the light from the object (16.16, any length): to the right, up, to the eye */
+    jo_fixed            x;
+    jo_fixed            y;
+    jo_fixed            z;
+    /** @brief Its light (0 to 256) */
+    short               red;
+    short               green;
+    short               blue;
+}                       jo_lit_sprite_light_source;
+
+/** @brief An object seen from many sides */
+typedef struct
+{
+    int                             width;
+    int                             height;
+    int                             views;
+    int                             materials;
+    /** @brief The sprite of the view (jo_lit_sprite_show()): any function that draws a sprite */
+    int                             sprite;
+    /** @brief (internal) */
+    unsigned char                   *header;
+    /** @brief The turn that all the views make (65536: a whole turn) */
+    int                             turn;
+    const signed char               (*directions)[4];
+    const jo_lit_sprite_material    *material;
+    unsigned char                   **pixels;
+    unsigned short                  *buffer;
+    jo_color                        *tables;
+    int                             sprites[3];
+    int                             view;
+    int                             table;
+    int                             count;
+    int                             facing[JO_LIT_SPRITE_LIGHTS][3];
+    int                             middle[JO_LIT_SPRITE_LIGHTS][3];
+    int                             light[JO_LIT_SPRITE_LIGHTS][3];
+    int                             shine[JO_LIT_SPRITE_LIGHTS][3];
+    jo_core_split                   split;
+}                                   jo_lit_sprite;
+
+/** @brief Load an object
+ *  @param sprite Object. Loaded before: its memory is used again
+ *  @param filename File (8.3)
+ *  @return false if the file is not found or if there is no memory
+ *  @remarks All the colors of the VDP2 are taken: the other sprites are in RGB, no jo_printf(). It calls jo_sprite_enable_soft()
+ */
+bool    jo_lit_sprite_load(jo_lit_sprite * const sprite, const char * const filename);
+
+/** @brief Free the memory of an object (not its sprites: the next object loaded in it takes them) */
+void    jo_lit_sprite_free(jo_lit_sprite * const sprite);
+
+/** @brief Choose the side seen
+ *  @param sprite Object
+ *  @param angle Its turn around its vertical axis
+ *  @return Its sprite for the frame
+ */
+int     jo_lit_sprite_show(jo_lit_sprite * const sprite, const jo_angle angle);
+
+/** @brief Light the object for the frame (the work of the 2 CPUs)
+ *  @param sprite Object
+ *  @param material 0 to sprite->materials - 1
+ *  @param lights Lights that move
+ *  @param count Up to JO_LIT_SPRITE_LIGHTS
+ */
+void    jo_lit_sprite_light(jo_lit_sprite * const sprite, const int material, const jo_lit_sprite_light_source * const lights, const int count);
+
+#endif /* !JO_COMPILE_WITH_FS_SUPPORT */
+
 /** @brief Add a 8 bits sprite
  *  @param img Pointer to a 8 bits bits image struct
  *  @return Sprite Id or -1 if failed
