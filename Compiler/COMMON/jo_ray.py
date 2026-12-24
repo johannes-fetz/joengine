@@ -475,7 +475,9 @@ def shape_rays(parts):
     # The direction on the floor: what is left of the ray without the axis from the eye to the middle
     way = d - EYE * (d[..., 1:2] / EYE[1])
     c = (q * way).sum(-1) / np.maximum((way * way).sum(-1), 1e-9)
-    return c, (e[..., 1] > 1e-3) & (np.linalg.norm(q, axis=-1) < FARTHEST) & (np.linalg.norm(way, axis=-1) > 1e-3), hit
+    # On the axis, the ray does not move sideways: any coefficient is right except 0 (the sky). Take the one of the next pixel
+    c = np.where(np.linalg.norm(way, axis=-1) > 1e-3, c, np.roll(c, 1, 1))
+    return c, (e[..., 1] > 1e-3) & (np.linalg.norm(q, axis=-1) < FARTHEST), hit
 
 
 def shape_picture(parts, samples, photons):

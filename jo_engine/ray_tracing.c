@@ -132,6 +132,26 @@
 /** @brief How many pixels the slave CPU writes during a VBLANK of 240 lines displayed (measured on a PAL console, computed for NTSC) */
 # define JO_RAY_PIXELS_PAL              (5000)
 # define JO_RAY_PIXELS_NTSC             (1500)
+/** @brief The lines of a frame, the last ones where a pose may start (after them, it waits for the next VBLANK) */
+# define JO_RAY_LINES_PAL               (313)
+# define JO_RAY_LINES_NTSC              (263)
+# define JO_RAY_LAST_START              (JO_TV_HEIGHT + 7)
+/** @brief The lines kept free at the end of the VBLANK */
+# define JO_RAY_LINES_KEPT              (4)
+/** @brief TVSTAT: in the VBLANK. VCNT: its bits, after the synchronization it counts to 512 at the end of the frame */
+# define JO_RAY_TVSTAT_VBLANK           (1 << 3)
+# define JO_RAY_VCNT_MASK               (0x3FF)
+# define JO_RAY_VCNT_END                (512)
+
+/** @brief The picture leaves the floor and comes back from it: lines per tick. Between 2 files, the floor goes in a mist: levels per tick */
+# define JO_RAY_OPEN_LINES              (9)
+# define JO_RAY_MIST_STEP               (12)
+# define JO_RAY_MIST_MOST               (255)
+# define JO_RAY_MIST_SCREENS            (JO_RBG0_SCREEN | JO_NBG1_SCREEN)
+/** @brief A reading stops the game: the transition does not jump after it */
+# define JO_RAY_TRANSITION_TICKS_MOST   (2)
+/** @brief Frames before the memory of a hidden picture changes: the screen is late on the program */
+# define JO_RAY_HIDDEN_FRAMES           (3)
 
 /** @brief The part of the speed lost at each tick: 1 / 32 */
 # define JO_RAY_SPEED_LOST_SHIFT        (5)
@@ -143,6 +163,8 @@
 # define JO_RAY_AUTO_TURN_WAVE          (37)
 # define JO_RAY_AUTO_ASIDE_WAVE         (150)
 # define JO_RAY_AUTO_WAVE               (47)
+/** @brief Ticks without the pad before it travels by itself again */
+# define JO_RAY_PAD_IDLE                (120)
 
 enum {JO_RAY_SHAPES, JO_RAY_SCENES};
 enum {JO_RAY_BANK_RAYS, JO_RAY_BANK_RAYS_END, JO_RAY_BANK_FLOOR, JO_RAY_BANKS};
@@ -264,6 +286,10 @@ typedef struct
     /** @brief The next picture asked, -1: none */
     int                                 waiting;
     int                                 next_part;
+    /** @brief The lines of the picture that are shown, from the last one. The mist on the floor, the frames without picture */
+    int                                 shown_lines;
+    int                                 mist;
+    int                                 hidden_frames;
     jo_palette                          palettes[JO_RAY_PALETTES];
     int                                 palettes_count;
     /** @brief Scenes: the colors of the palettes, until they are in the color RAM */
@@ -284,16 +310,34 @@ typedef struct
     void                                *pose_memory;
     int                                 ready;
     int                                 next_pose;
+    /** @brief The poses are displayed: before the end of their reading, that started at this VBLANK */
+    bool                                moving;
+    /** @brief A pose was not started: too late in the VBLANK */
+    bool                                late;
+    unsigned int                        read_start;
     int                                 speed;
     int                                 wait;
     /** @brief The pose is written in 1, 2, 4 or 8 images */
     int                                 parts;
+    /** @brief The parts of the file that are written (JO_RAY_POSE_PARTS), in how many images until now */
     int                                 part;
+    int                                 images;
     const unsigned int                  *next_spans[JO_RAY_KINDS];
     int                                 spans_left[JO_RAY_KINDS];
 }                                       jo_ray_data;
 
 static jo_ray_data                      *__jo_ray = JO_NULL;
+/** @brief The next file, and its picture (see jo_ray_tracing_change()) */
+static char                             __jo_ray_next_file[JO_FS_MAX_FILENAME_LENGTH + 1] = "";
+static int                              __jo_ray_next_index = 0;
+
+/** @brief The window of the picture: its last lines, on the floor that goes on without it */
+static void                             jo_ray_set_window(const int left, const int top, const int width, const int height)
+{
+    const int                           lines = JO_MIN(__jo_ray->shown_lines, height);
+
+    jo_vdp2_set_window(JO_VDP2_WINDOW_0, left, top + height - lines, width, lines);
+}
 
 static void                             jo_ray_close(void)
 {
@@ -475,10 +519,10 @@ static bool                             jo_ray_load_shapes(void)
     screen.depths = (const unsigned short *)__jo_ray->rays;
     screen.long_depths = screen.depths_in_2_banks = true;
     screen.split = JO_VDP2_ROTATION_B_IN_WINDOW_0;
-    jo_vdp2_set_window(JO_VDP2_WINDOW_0, JO_RAY_TABLE_LEFT, JO_RAY_SHAPE_FIRST_BAND * JO_RAY_BAND_LINES, JO_RAY_TABLE_WIDTH,
-                       (JO_RAY_SHAPE_BANDS - JO_RAY_SHAPE_FIRST_BAND) * JO_RAY_BAND_LINES);
     if (!jo_vdp2_enable_rotation_screen(&screen))
         return (false);
+    // (the sky of the shape: hidden with it)
+    jo_vdp2_enable_window(JO_NBG1_SCREEN, JO_VDP2_WINDOW_0, JO_VDP2_WINDOW_SHOW_INSIDE);
     jo_set_displayed_screens(JO_SPRITE_SCREEN | JO_NBG0_SCREEN | JO_NBG1_SCREEN | JO_RBG0_SCREEN);
     return (true);
 }
@@ -516,8 +560,8 @@ static void                             jo_ray_draw_shape(const jo_ray_tracing_v
     jo_vdp2_rotation_set_long_depths(&around, __jo_ray->rays, 1, 0);
     jo_vdp2_rotation_set_long_depths(&inside, __jo_ray->rays + JO_RAY_ASIDE_MOST - pixels, JO_RAY_TABLE_WIDTH, JO_FIXED_1);
     // (the window and the sky in the shape: moved with it)
-    jo_vdp2_set_window(JO_VDP2_WINDOW_0, JO_RAY_TABLE_LEFT + pixels, JO_RAY_SHAPE_FIRST_BAND * JO_RAY_BAND_LINES,
-                       JO_MIN(JO_RAY_TABLE_WIDTH, JO_TV_WIDTH - JO_RAY_TABLE_LEFT - pixels), (JO_RAY_SHAPE_BANDS - JO_RAY_SHAPE_FIRST_BAND) * JO_RAY_BAND_LINES);
+    jo_ray_set_window(JO_RAY_TABLE_LEFT + pixels, JO_RAY_SHAPE_FIRST_BAND * JO_RAY_BAND_LINES,
+                      JO_MIN(JO_RAY_TABLE_WIDTH, JO_TV_WIDTH - JO_RAY_TABLE_LEFT - pixels), (JO_RAY_SHAPE_BANDS - JO_RAY_SHAPE_FIRST_BAND) * JO_RAY_BAND_LINES);
     jo_vdp2_move_nbg1(-pixels, 0);
     jo_vdp2_set_rotation(&around, &inside);
 }
@@ -595,13 +639,64 @@ static void                             jo_ray_write_black_spans(const int limit
     __jo_ray->spans_left[1] = spans;
 }
 
-/** @brief The next part of the pixels that change. After the last one, the DMA copies the next pose in the fast memory */
+static  __jo_force_inline int           jo_ray_frame_lines(void)
+{
+    return (jo_core_get_refresh_rate() == 50 ? JO_RAY_LINES_PAL : JO_RAY_LINES_NTSC);
+}
+
+/** @brief The line of the VBLANK, 0 out of it. The read of EXTEN keeps it in VCNT, unless it is kept by a light gun: the first one then */
+static int                              jo_ray_vblank_line(void)
+{
+    int                                 line;
+
+    if (!(JO_VDP2_TVSTAT & JO_RAY_TVSTAT_VBLANK))
+        return (0);
+    if (JO_VDP2_EXTEN & JO_VDP2_EXTEN_EXLTEN)
+        return (JO_TV_HEIGHT);
+    line = JO_VDP2_VCNT & JO_RAY_VCNT_MASK;
+    return (line > JO_RAY_LINES_PAL ? line + jo_ray_frame_lines() - JO_RAY_VCNT_END : line);
+}
+
+/** @brief Is it the start of the VBLANK? A frame that read the CD ends anywhere */
+static bool                             jo_ray_is_vblank_start(void)
+{
+    const int                           line = jo_ray_vblank_line();
+
+    return (line && line <= JO_RAY_LAST_START);
+}
+
+/** @brief The coefficients are read by the VDP2 for each pixel: they are written in the VBLANK only */
+static void                             jo_ray_wait_vblank(void)
+{
+    if (jo_ray_is_vblank_start())
+        return;
+    while (JO_VDP2_TVSTAT & JO_RAY_TVSTAT_VBLANK)
+        jo_cpu_pause();
+    while (!(JO_VDP2_TVSTAT & JO_RAY_TVSTAT_VBLANK))
+        jo_cpu_pause();
+}
+
+static void                             jo_ray_write_part(const jo_ray_pose * const pose)
+{
+    const int                           limit = __jo_ray->part == JO_RAY_POSE_PARTS - 1 ? JO_RAY_NO_LIMIT : pose->limits[__jo_ray->part];
+
+    jo_ray_write_spans(limit);
+    jo_ray_write_black_spans(limit);
+    ++__jo_ray->part;
+}
+
+/** @brief The next pixels that change, until the end of the VBLANK. After the last ones, the DMA copies the next pose in the fast memory */
 static void                             jo_ray_write_pose(void)
 {
     const jo_ray_pose                   *pose;
-    int                                 limit;
+    int                                 most;
+    int                                 last;
+    int                                 line;
+    int                                 before;
+    int                                 lines;
 
     jo_dma_wait();
+    jo_ray_wait_vblank();
     pose = (const jo_ray_pose *)__jo_ray->pose_ready[__jo_ray->ready];
     if (!__jo_ray->part)
     {
@@ -609,12 +704,22 @@ static void                             jo_ray_write_pose(void)
         __jo_ray->next_spans[1] = __jo_ray->next_spans[0] + pose->black_start;
         __jo_ray->spans_left[0] = pose->spans;
         __jo_ray->spans_left[1] = pose->black_spans;
+        JO_ZERO(__jo_ray->images);
     }
-    ++__jo_ray->part;
-    limit = __jo_ray->part == __jo_ray->parts ? JO_RAY_NO_LIMIT : pose->limits[__jo_ray->part * (JO_RAY_POSE_PARTS / __jo_ray->parts) - 1];
-    jo_ray_write_spans(limit);
-    jo_ray_write_black_spans(limit);
-    if (__jo_ray->part < __jo_ray->parts)
+    // (the same number of pixels in each image, less when there is no time: the other CPU and its DMA slow this one)
+    ++__jo_ray->images;
+    most = JO_MIN(__jo_ray->images * (JO_RAY_POSE_PARTS / __jo_ray->parts), JO_RAY_POSE_PARTS);
+    last = jo_ray_frame_lines() - JO_RAY_LINES_KEPT;
+    line = jo_ray_vblank_line();
+    JO_ZERO(lines);
+    do
+    {
+        jo_ray_write_part(pose);
+        before = line;
+        line = jo_ray_vblank_line();
+        lines = JO_MAX(lines, line - before);
+    } while (__jo_ray->part < most && line && line + lines <= last);
+    if (__jo_ray->part < JO_RAY_POSE_PARTS)
         return;
     JO_ZERO(__jo_ray->part);
     if (++__jo_ray->next_pose == __jo_ray->scene.poses)
@@ -623,21 +728,31 @@ static void                             jo_ray_write_pose(void)
     jo_dma_copy_async(__jo_ray->poses[__jo_ray->next_pose], __jo_ray->pose_ready[__jo_ray->ready], (unsigned int)__jo_ray->scene.pose_sizes[__jo_ray->next_pose]);
 }
 
+/** @brief Is the pose after the next one in the memory? (it is copied at the end of the next one) */
+static  __jo_force_inline bool          jo_ray_is_next_pose_read(void)
+{
+    return (__jo_ray->state == JO_RAY_READY || __jo_ray->next_pose + 1 < __jo_ray->next_part);
+}
+
 static void                             jo_ray_move_scene(void)
 {
     int                                 frames;
 
-    if (__jo_ray->state != JO_RAY_READY || !__jo_ray->scene.poses)
+    if (!__jo_ray->moving)
         return;
 #ifdef JO_COMPILE_WITH_DUAL_CPU_SUPPORT
     jo_core_wait_for_slave();
 #endif
+    // (after a pose that waited for the VBLANK, the next one waits for it too, and the main CPU for both: a frame without pose stops it)
+    __jo_ray->late = !__jo_ray->late && __jo_ray->state == JO_RAY_READY && !jo_ray_is_vblank_start();
+    if (__jo_ray->late)
+        return;
     ++__jo_ray->wait;
     if (!__jo_ray->part)
     {
         // (the parts of a pose follow each other)
         frames = JO_MAX(__jo_ray->scene.pose_frames, __jo_ray->parts);
-        if (!__jo_ray->speed || __jo_ray->wait < JO_MAX(frames, __jo_ray->speed))
+        if (!__jo_ray->speed || __jo_ray->wait < JO_MAX(frames, __jo_ray->speed) || !jo_ray_is_next_pose_read())
             return;
         JO_ZERO(__jo_ray->wait);
     }
@@ -662,6 +777,7 @@ static void                             jo_ray_free_poses(void)
             __jo_ray->poses[i] = JO_NULL;
         }
     JO_ZERO(__jo_ray->scene.poses);
+    __jo_ray->moving = false;
 }
 
 /** @brief The next 8 lines of the first pose */
@@ -704,11 +820,13 @@ static bool                             jo_ray_open_scene(void)
             jo_fs_read_exact(&__jo_ray->cd, &__jo_ray->scene, sizeof(__jo_ray->scene)));
 }
 
-/** @brief All the poses are there: the first one in the fast memory, in how many parts it is written */
+/** @brief The first pose in the fast memory, in how many parts it is written */
 static void                             jo_ray_start_scene(void)
 {
     int                                 pixels;
 
+    if (__jo_ray->moving || !__jo_ray->scene.poses)
+        return;
     pixels = jo_core_get_refresh_rate() == 50 ? JO_RAY_PIXELS_PAL : JO_RAY_PIXELS_NTSC;
     __jo_ray->parts = 1;
     while (__jo_ray->parts < JO_RAY_POSE_PARTS && __jo_ray->scene.pose_pixels > pixels * __jo_ray->parts)
@@ -717,8 +835,18 @@ static void                             jo_ray_start_scene(void)
     JO_ZERO(__jo_ray->next_pose);
     JO_ZERO(__jo_ray->wait);
     JO_ZERO(__jo_ray->ready);
-    if (__jo_ray->scene.poses)
-        jo_dma_copy(__jo_ray->poses[0], __jo_ray->pose_ready[0], (unsigned int)__jo_ray->scene.pose_sizes[0]);
+    jo_dma_copy(__jo_ray->poses[0], __jo_ray->pose_ready[0], (unsigned int)__jo_ray->scene.pose_sizes[0]);
+    __jo_ray->moving = true;
+}
+
+/** @brief Is the end of the reading shorter than the poses to show? The scene moves before all of them are read */
+static bool                             jo_ray_can_start(void)
+{
+    const int                           time = (int)(jo_core_get_vblank_count() - __jo_ray->read_start);
+    const int                           poses = __jo_ray->scene.poses;
+    const int                           read = __jo_ray->next_part;
+
+    return (read > 1 && (poses - read) * time <= read * poses * __jo_ray->scene.pose_frames);
 }
 
 /** @brief A part of the scene per frame: the floor moves during the loading */
@@ -739,6 +867,8 @@ static void                             jo_ray_load_part(void)
     }
     else
     {
+        if (!__jo_ray->next_part)
+            __jo_ray->read_start = jo_core_get_vblank_count();
         done = __jo_ray->next_part >= __jo_ray->scene.poses || jo_ray_read_pose();
         parts = __jo_ray->scene.poses;
     }
@@ -753,7 +883,11 @@ static void                             jo_ray_load_part(void)
         JO_ZERO(parts);
     }
     if (++__jo_ray->next_part < parts)
+    {
+        if (__jo_ray->state == JO_RAY_READ_POSES && jo_ray_can_start())
+            jo_ray_start_scene();
         return;
+    }
     JO_ZERO(__jo_ray->next_part);
     ++__jo_ray->state;
     if (__jo_ray->state != JO_RAY_READY)
@@ -850,7 +984,6 @@ static bool                             jo_ray_load_scenes(void)
     screen.depths = (const unsigned short *)__jo_ray->rays;
     screen.long_depths = screen.depths_in_2_banks = true;
     screen.split = JO_VDP2_ROTATION_B_IN_WINDOW_0;
-    jo_vdp2_set_window(JO_VDP2_WINDOW_0, JO_RAY_AREA_LEFT, 0, JO_RAY_AREA_WIDTH, JO_RAY_SCENE_BANDS * JO_RAY_BAND_LINES);
     if (!jo_vdp2_enable_rotation_screen(&screen))
         return (false);
     jo_vdp2_set_rotation_planes(1, planes);
@@ -882,12 +1015,49 @@ static void                             jo_ray_draw_scene(const jo_ray_tracing_v
     jo_vdp2_rotation_init(&inside, 0, 0, JO_RAY_WAY_FOCAL);
     jo_vdp2_rotation_set_axes(&inside, &column, &row, view->x, view->y);
     jo_vdp2_rotation_set_long_depths(&inside, __jo_ray->rays, JO_RAY_AREA_WIDTH, JO_FIXED_1);
+    jo_ray_set_window(JO_RAY_AREA_LEFT, 0, JO_RAY_AREA_WIDTH, JO_RAY_SCENE_BANDS * JO_RAY_BAND_LINES);
     jo_vdp2_set_rotation(&around, &inside);
 }
 
 /*
 ** ALL TOGETHER
 */
+
+/** @brief Another picture is asked, in this file or in another one */
+static  __jo_force_inline bool          jo_ray_is_leaving(void)
+{
+    return (__jo_ray->waiting >= 0 || __jo_ray_next_file[0]);
+}
+
+/** @brief The screens of the picture. The filter B: the A is the one of the flashes and of the fades of the game */
+static void                             jo_ray_set_mist(const int mist)
+{
+    if (mist)
+        jo_set_screen_color_filter_b(JO_RAY_MIST_SCREENS, (short)mist, (short)mist, (short)mist);
+    else if (__jo_ray->mist)
+        jo_disable_screen_color_filter(JO_RAY_MIST_SCREENS);
+    __jo_ray->mist = mist;
+}
+
+/** @brief The picture is hidden while its memory changes: only the floor is seen */
+static void                             jo_ray_move_transition(void)
+{
+    int                                 ticks;
+    int                                 step;
+    bool                                shown;
+
+    ticks = JO_MIN(jo_core_get_frame_ticks(), JO_RAY_TRANSITION_TICKS_MOST);
+    shown = __jo_ray->state >= JO_RAY_READ_POSES && !jo_ray_is_leaving();
+    step = shown ? ticks * JO_RAY_OPEN_LINES : -ticks * JO_RAY_OPEN_LINES;
+    __jo_ray->shown_lines = JO_CLAMP(__jo_ray->shown_lines + step, 0, JO_RAY_SCENE_BANDS * JO_RAY_BAND_LINES);
+    step = __jo_ray_next_file[0] ? ticks * JO_RAY_MIST_STEP : -ticks * JO_RAY_MIST_STEP;
+    step = JO_CLAMP(__jo_ray->mist + step, 0, JO_RAY_MIST_MOST);
+    if (__jo_ray->shown_lines || (__jo_ray_next_file[0] && step < JO_RAY_MIST_MOST))
+        JO_ZERO(__jo_ray->hidden_frames);
+    else
+        ++__jo_ray->hidden_frames;
+    jo_ray_set_mist(step);
+}
 
 void                                    jo_ray_tracing_show(const int index)
 {
@@ -907,8 +1077,11 @@ static void                             jo_ray_continue(void)
         jo_ray_set_palette();
         return;
     }
-    if (__jo_ray->state == JO_RAY_READY && __jo_ray->waiting >= 0)
+    // (asked during the reading of the poses: the rest of them is not read)
+    if (__jo_ray->state >= JO_RAY_READ_POSES && jo_ray_is_leaving())
     {
+        if (__jo_ray->hidden_frames < JO_RAY_HIDDEN_FRAMES || __jo_ray_next_file[0])
+            return;
         __jo_ray->current = __jo_ray->waiting;
         __jo_ray->waiting = -1;
         JO_ZERO(__jo_ray->next_part);
@@ -924,18 +1097,47 @@ static void                             jo_ray_continue(void)
         jo_ray_write_band();
 }
 
-void                                    jo_ray_tracing_draw(const jo_ray_tracing_view * const view)
+/** @brief The other file, when nothing of this one is seen
+ *  @return true if a file was read
+ */
+static bool                             jo_ray_change_file(void)
 {
-    if (__jo_ray == JO_NULL)
-        return;
+    char                                filename[JO_FS_MAX_FILENAME_LENGTH + 1];
+
+    if (!__jo_ray_next_file[0] || (__jo_ray != JO_NULL && __jo_ray->hidden_frames < JO_RAY_HIDDEN_FRAMES))
+        return (false);
+    jo_snprintf(filename, sizeof(filename), "%s", __jo_ray_next_file);
+    if (jo_ray_tracing_load(filename))
+        jo_ray_tracing_show(__jo_ray_next_index);
+    return (true);
+}
+
+static void                             jo_ray_draw_floor(const jo_ray_tracing_view * const view)
+{
     if (__jo_ray->file->kind == JO_RAY_SCENES)
-    {
-        jo_ray_move_scene();
         jo_ray_draw_scene(view);
-    }
     else
         jo_ray_draw_shape(view);
-    jo_ray_continue();
+}
+
+void                                    jo_ray_tracing_draw(const jo_ray_tracing_view * const view)
+{
+    const bool                          changed = jo_ray_change_file();
+
+    if (__jo_ray == JO_NULL)
+        return;
+    jo_ray_move_scene();
+    jo_ray_move_transition();
+    jo_ray_draw_floor(view);
+    // (its first colors wait for the VBLANK, there is no place for more of them)
+    if (!changed)
+        jo_ray_continue();
+}
+
+void                                    jo_ray_tracing_change(const char * const filename, const int index)
+{
+    jo_snprintf(__jo_ray_next_file, sizeof(__jo_ray_next_file), "%s", filename);
+    __jo_ray_next_index = index;
 }
 
 /** @brief What is behind everything: the sky without its reflections */
@@ -965,6 +1167,8 @@ static bool                             jo_ray_read_file(const char * const file
     __jo_ray->rays = (unsigned int *)__jo_ray->vram[JO_RAY_BANK_RAYS];
     __jo_ray->state = JO_RAY_READY;
     __jo_ray->speed = 1;
+    __jo_ray->hidden_frames = JO_RAY_HIDDEN_FRAMES;
+    jo_ray_set_mist(JO_RAY_MIST_MOST);
     jo_ray_show_sky();
     if (!jo_vdp2_set_depth_colors(__jo_ray->file->light_colors))
         return (false);
@@ -973,6 +1177,9 @@ static bool                             jo_ray_read_file(const char * const file
 
 bool                                    jo_ray_tracing_load(const char * const filename)
 {
+    static const jo_ray_tracing_view    start = {0};
+
+    JO_ZERO(__jo_ray_next_file[0]);
     jo_ray_tracing_free();
     __jo_ray = (jo_ray_data *)jo_malloc(sizeof(*__jo_ray));
     if (__jo_ray == JO_NULL)
@@ -984,6 +1191,7 @@ bool                                    jo_ray_tracing_load(const char * const f
         return (false);
     }
     jo_ray_close();
+    jo_ray_draw_floor(&start);
     return (true);
 }
 
@@ -994,6 +1202,10 @@ void                                    jo_ray_tracing_free(void)
     if (__jo_ray == JO_NULL)
         return;
     jo_vdp2_disable_rotation_screen();
+    jo_ray_set_mist(0);
+    jo_vdp2_disable_window(JO_NBG1_SCREEN);
+    // (without the sky of the shapes: its cells are freed)
+    jo_set_displayed_screens(JO_SPRITE_SCREEN | JO_NBG0_SCREEN);
     jo_ray_free_poses();
     jo_dma_wait();
     jo_ray_close();
@@ -1035,7 +1247,7 @@ int                                     jo_ray_tracing_get_current(void)
 
 bool                                    jo_ray_tracing_is_ready(void)
 {
-    return (__jo_ray != JO_NULL && __jo_ray->state == JO_RAY_READY && __jo_ray->waiting < 0);
+    return (__jo_ray != JO_NULL && __jo_ray->state == JO_RAY_READY && !jo_ray_is_leaving());
 }
 
 void                                    jo_ray_tracing_set_pose_frames(const int frames)
@@ -1052,7 +1264,8 @@ void                                    jo_ray_tracing_set_metal(const jo_color 
     int                                 k;
     int                                 i;
 
-    if (__jo_ray == JO_NULL || __jo_ray->file->kind != JO_RAY_SCENES)
+    // (hidden: the colors of the file may still wait for the VBLANK)
+    if (__jo_ray == JO_NULL || __jo_ray->file->kind != JO_RAY_SCENES || !__jo_ray->shown_lines)
         return;
     light = 256;
     for (k = JO_RAY_GOLD; k <= JO_RAY_DARK_GOLD; ++k)
@@ -1122,10 +1335,10 @@ void                                    jo_ray_tracing_move_with_pad(jo_ray_trac
     forward = JO_RAY_PAD_SPEED * (jo_is_pad1_key_pressed(JO_KEY_UP) - jo_is_pad1_key_pressed(JO_KEY_DOWN));
     turn = JO_RAY_PAD_TURN * (jo_is_pad1_key_pressed(JO_KEY_R) - jo_is_pad1_key_pressed(JO_KEY_L));
     if (right || forward || turn)
-        view->manual = true;
-    if (jo_is_pad1_key_down(JO_KEY_START))
-        view->manual = false;
-    if (!view->manual)
+        view->idle = JO_RAY_PAD_IDLE;
+    else
+        view->idle = JO_MAX(view->idle - jo_core_get_frame_ticks(), 0);
+    if (!view->manual && !view->idle)
     {
         view->ticks += (unsigned int)jo_core_get_frame_ticks();
         if (__jo_ray != JO_NULL && __jo_ray->file->kind == JO_RAY_SHAPES)

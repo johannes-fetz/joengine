@@ -1651,15 +1651,16 @@ In the makefile of the game: JO_COMPILE_WITH_FS_MODULE, on by default.
 - `JO_RAY_TRACING_MOST`: The most pictures in a file
 - `jo_ray_tracing_view`: What the camera sees: 0 at the start
 - `jo_ray_tracing_load(const char * const filename) -> bool`: Load a file and show its first picture
+- `jo_ray_tracing_change(const char * const filename, const int index) -> void`: Another file, with a transition: the picture leaves, the floor goes in a mist, then the new ones come out of it
 - `jo_ray_tracing_free(void) -> void`: Hide the picture and free its memory
 - `jo_ray_tracing_get_count(void) -> int`: The number of pictures of the file
 - `jo_ray_tracing_get_name(const int index) -> const char *`: The name of a picture, from the text given to jo_ray.py
 - `jo_ray_tracing_get_current(void) -> int`: The picture displayed (or the one that is coming)
-- `jo_ray_tracing_show(const int index) -> void`: Show another picture. It takes the place of the other one line by line, while the floor moves
-- `jo_ray_tracing_is_ready(void) -> bool`: Is the picture completely there?
+- `jo_ray_tracing_show(const int index) -> void`: Show another picture: the one before goes down in the floor, that goes on moving, then the new one comes out of it
+- `jo_ray_tracing_is_ready(void) -> bool`: Is the picture completely read? (it is seen, and it moves, before the end of the reading)
 - `jo_ray_tracing_draw(const jo_ray_tracing_view * const view) -> void`: Draw, once per frame, at the start of the first callback (a scene that moves is written during the VBLANK, by the slave CPU)
 - `jo_ray_tracing_move(jo_ray_tracing_view * const view, const jo_fixed right, const jo_fixed forward, const int turn) -> void`: Move the camera: it slides, and slows down by itself
-- `jo_ray_tracing_move_with_pad(jo_ray_tracing_view * const view) -> void`: The pad moves the camera, L and R turn it (shapes). Until a key is pressed, or after Start, it travels by itself
+- `jo_ray_tracing_move_with_pad(jo_ray_tracing_view * const view) -> void`: The pad moves the camera, L and R turn it (shapes). Without the pad, it travels by itself, unless view->manual is true
 - `jo_ray_tracing_set_pose_frames(const int frames) -> void`: Scenes that move: how many frames each pose stays
 - `jo_ray_tracing_set_metal(const jo_color color) -> void`: Scenes: the color of the gold (another metal), seen on the floor in it. Nothing is traced again
 

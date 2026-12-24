@@ -74,10 +74,11 @@ typedef struct
     jo_angle                        yaw;
     /** @brief Shapes: the place of the object, to the right of the middle of the screen (pixels, 16.16, 72 at most) */
     jo_fixed                        aside;
-    /** @brief The pad is not used: it moves by itself */
+    /** @brief true: only the pad moves it (see jo_ray_tracing_move_with_pad()) */
     bool                            manual;
     /** @brief (internal) */
     unsigned int                    ticks;
+    int                             idle;
 }                                   jo_ray_tracing_view;
 
 /** @brief Load a file and show its first picture
@@ -88,8 +89,17 @@ typedef struct
  */
 bool                                jo_ray_tracing_load(const char * const filename);
 
+/** @brief Another file, with a transition: the picture leaves, the floor goes in a mist, then the new ones come out of it
+ *  @param filename File (8.3) made by jo_ray.py
+ *  @param index Its first picture
+ *  @remarks Done by jo_ray_tracing_draw(). The reading of the file stops the game half a second to a second, in the mist. Not found:
+ *  jo_ray_tracing_get_count() is 0
+ */
+void                                jo_ray_tracing_change(const char * const filename, const int index);
+
 /** @brief Hide the picture and free its memory
  *  @remarks Its palettes too, if the game created no other one after them (jo_palette_free_from())
+ *  @remarks Only the sprites and NBG0 are displayed after it: see jo_set_displayed_screens()
  */
 void                                jo_ray_tracing_free(void);
 
@@ -104,13 +114,14 @@ const char                          *jo_ray_tracing_get_name(const int index);
 /** @brief The picture displayed (or the one that is coming) */
 int                                 jo_ray_tracing_get_current(void);
 
-/** @brief Show another picture. It takes the place of the other one line by line, while the floor moves
+/** @brief Show another picture: the one before goes down in the floor, that goes on moving, then the new one comes out of it
  *  @param index A number too low or too high goes round: jo_ray_tracing_show(jo_ray_tracing_get_current() + 1)
- *  @remarks Shapes: half a second. Scenes: read on the CD, some seconds when they move. Asked before the end of the one before: it waits for it
+ *  @remarks Shapes: a second. Scenes: read on the CD, a second to two. One that moves starts as soon as it is seen, the rest of its moves is
+ *  read during the first ones
  */
 void                                jo_ray_tracing_show(const int index);
 
-/** @brief Is the picture completely there? */
+/** @brief Is the picture completely read? (it is seen, and it moves, before the end of the reading) */
 bool                                jo_ray_tracing_is_ready(void);
 
 /** @brief Draw, once per frame, at the start of the first callback (a scene that moves is written during the VBLANK, by the slave CPU)
@@ -126,7 +137,8 @@ void                                jo_ray_tracing_draw(const jo_ray_tracing_vie
  */
 void                                jo_ray_tracing_move(jo_ray_tracing_view * const view, const jo_fixed right, const jo_fixed forward, const int turn);
 
-/** @brief The pad moves the camera, L and R turn it (shapes). Until a key is pressed, or after Start, it travels by itself */
+/** @brief The pad moves the camera, L and R turn it (shapes). Without the pad, it travels by itself, unless
+ *  view->manual is true */
 void                                jo_ray_tracing_move_with_pad(jo_ray_tracing_view * const view);
 
 /** @brief Scenes that move: how many frames each pose stays
