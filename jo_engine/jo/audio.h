@@ -60,7 +60,8 @@ typedef struct
     jo_sound_mode   mode;
     unsigned char   current_playing_channel;
     unsigned int    sample_rate; // Sampling rate (Hz, 0: 44100), 1378 to 88200 (see jo_audio_set_channel_sample_rate())
-    unsigned char   volume; // Change volume: 0 (JO_MIN_AUDIO_VOLUME) -> 127 (JO_MAX_AUDIO_VOLUME)
+    unsigned char   volume; // Change volume: 0 (JO_MIN_AUDIO_VOLUME) -> 127 (JO_MAX_AUDIO_VOLUME), 0.75 dB a step (8 less:
+                            // half the amplitude; 64 is 47 dB lower, hardly heard)
     char            pan; // Adjust stereo: -128 (left speaker) -> 127 (right speaker)
     unsigned int    resident; // Kept in the sound RAM (jo_audio_make_resident()): its offset there + 1, 0: not resident
     unsigned char   reverb; // Its send to the reverberation (JO_COMPILE_WITH_AUDIO_DSP_MODULE): 0 (none), 1 to 7 (-36 to 0 dB, 6 dB steps)
@@ -406,6 +407,7 @@ void    jo_audio_set_listener(const jo_fixed x, const jo_fixed z, const int yaw)
  *  @param z Position on the ground
  *  @param volume Volume near the listener (0 to JO_MAX_AUDIO_VOLUME)
  *  @param range Distance where it is not heard any more (world units)
+ *  @remarks 5 dB lower at a quarter of the range, 12 dB at half (about half as loud to the ear), 24 dB at three quarters
  */
 void    jo_audio_set_sound_position(jo_sound * const sound, const jo_fixed x, const jo_fixed z, const int volume, const int range);
 

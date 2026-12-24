@@ -1997,6 +1997,40 @@ static __attribute__((noinline)) void   t_sorted_with_previous(void)
 }
 #endif
 
+#ifdef JO_COMPILE_WITH_AUDIO_SUPPORT
+/** @brief jo_audio_set_sound_position(): a step of the volume is 0.75 dB, a sound at half of its range was 48 dB lower (not
+ *  heard) */
+static __attribute__((noinline)) void   t_sound_distance(void)
+{
+    static const int    range = 1000;
+    jo_sound            sound;
+    int                 last;
+    int                 d;
+    bool                lower;
+
+    jt_group("bugs.sound_distance");
+    jo_memset(&sound, 0, sizeof(sound));
+    jo_audio_set_listener(0, 0, 0);
+    jo_audio_set_sound_position(&sound, 0, 0, JO_MAX_AUDIO_VOLUME, range);
+    JT_EQ(sound.volume, JO_MAX_AUDIO_VOLUME);
+    jo_audio_set_sound_position(&sound, 0, jo_int2fixed(range / 2), JO_MAX_AUDIO_VOLUME, range);
+    JT_EQ(sound.volume, JO_MAX_AUDIO_VOLUME - 16);
+    jo_audio_set_sound_position(&sound, 0, jo_int2fixed(range), JO_MAX_AUDIO_VOLUME, range);
+    JT_EQ(sound.volume, JO_MIN_AUDIO_VOLUME);
+    jo_audio_set_sound_position(&sound, 0, jo_int2fixed(2 * range), JO_MAX_AUDIO_VOLUME, range);
+    JT_EQ(sound.volume, JO_MIN_AUDIO_VOLUME);
+    jo_audio_set_sound_position(&sound, 0, 0, JO_MAX_AUDIO_VOLUME, 0);
+    JT_EQ(sound.volume, JO_MIN_AUDIO_VOLUME);
+    for (lower = true, last = JO_MAX_AUDIO_VOLUME, d = 0; d <= range; d += 50)
+    {
+        jo_audio_set_sound_position(&sound, 0, jo_int2fixed(d), JO_MAX_AUDIO_VOLUME, range);
+        lower = lower && sound.volume <= last;
+        last = sound.volume;
+    }
+    JT_TRUE(lower);
+}
+#endif
+
 void                    t_bugs(void)
 {
     t_3d_bugs();
@@ -2034,5 +2068,8 @@ void                    t_bugs(void)
     t_cell_floor_far();
     t_plane_attribute();
     t_sorted_with_previous();
+#endif
+#ifdef JO_COMPILE_WITH_AUDIO_SUPPORT
+    t_sound_distance();
 #endif
 }

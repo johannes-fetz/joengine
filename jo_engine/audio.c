@@ -1662,17 +1662,37 @@ void                        jo_audio_set_listener(const jo_fixed x, const jo_fix
     __jo_audio_listener_yaw = yaw;
 }
 
+/** @brief The way left to the range of a sound, in 64ths (see jo_audio_distance_steps) */
+# define JO_AUDIO_DISTANCE_LEVELS   (64)
+
+/** @brief The steps of volume lost by a sound for the way left to its range: 16 x log2(64 / i), a step is 0.75 dB. The volume is a
+ *  number of dB, not a part of the amplitude: lowered in proportion to the distance, a sound was 48 dB lower at half of its
+ *  range, not heard */
+static const unsigned char  jo_audio_distance_steps[JO_AUDIO_DISTANCE_LEVELS + 1] =
+{
+    127,  96,  80,  71,  64,  59,  55,  51,  48,  45,  43,  41,  39,  37,  35,  33,
+     32,  31,  29,  28,  27,  26,  25,  24,  23,  22,  21,  20,  19,  18,  17,  17,
+     16,  15,  15,  14,  13,  13,  12,  11,  11,  10,  10,   9,   9,   8,   8,   7,
+      7,   6,   6,   5,   5,   4,   4,   3,   3,   3,   2,   2,   1,   1,   1,   0,
+      0
+};
+
 void                        jo_audio_set_sound_position(jo_sound * const sound, const jo_fixed x, const jo_fixed z, const int volume,
                                                         const int range)
 {
     const int               dx = jo_fixed2int(x - __jo_audio_listener_x);
     const int               dz = jo_fixed2int(z - __jo_audio_listener_z);
     const int               distance = (int)jo_sqrt((unsigned int)(dx * dx + dz * dz));
+    unsigned int            left;
 
     // (the right of the listener: (cos yaw, -sin yaw); a sound on his right louder in the right speaker)
     sound->pan = (char)(distance > 0 ? jo_fixed2int(dx * jo_cos(__jo_audio_listener_yaw) - dz * jo_sin(__jo_audio_listener_yaw)) *
                                        JO_AUDIO_SIDE_PAN / distance : 0);
-    sound->volume = (unsigned char)JO_MAX(JO_MIN_AUDIO_VOLUME, JO_MIN(JO_MAX_AUDIO_VOLUME, volume * JO_MAX(0, range - distance) / range));
+    sound->volume = JO_MIN_AUDIO_VOLUME;
+    if (distance >= range)
+        return;
+    left = (unsigned int)jo_fixed_div(range - distance, range) / (JO_FIXED_1 / JO_AUDIO_DISTANCE_LEVELS);
+    sound->volume = (unsigned char)JO_CLAMP(volume - jo_audio_distance_steps[left], JO_MIN_AUDIO_VOLUME, JO_MAX_AUDIO_VOLUME);
 }
 
 void	                    jo_audio_play_sound(jo_sound * const sound)
