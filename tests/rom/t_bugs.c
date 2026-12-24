@@ -1884,6 +1884,119 @@ static void __attribute__((noinline))   t_model_textures_freed(void)
 }
 #endif
 
+#ifdef JO_COMPILE_WITH_3D_SUPPORT
+/** @brief A quad facing the camera of the tests of the chains (see t_sorted_with_previous()) */
+typedef struct
+{
+    int                 x;          // Its center
+    int                 z;
+    int                 half;       // Half of its size
+    bool                back;       // Its corners turned: a single plane quad seen from its back, not drawn
+    unsigned char       sort;
+    bool                tip;        // Standing on a corner: cut by the edges of the screen in more than 4 corners
+}                       t_chain_quad;
+
+# define T_CHAIN_KEYS   (8)
+
+/** @brief Draw a mesh of quads
+ *  @param quads Its quads
+ *  @param count How many
+ *  @param keys Output: the sort keys of its commands (T_CHAIN_KEYS at most)
+ *  @return Its command count, -1: no memory
+ */
+static __attribute__((noinline)) int    t_chain_draw(const t_chain_quad * const quads, const int count, int * const keys)
+{
+    static const signed char    corner_x[4] = {-1, 1, 1, -1};
+    static const signed char    corner_y[4] = {-1, -1, 1, 1};
+    static const signed char    tip_x[4] = {0, 1, 0, -1};
+    static const signed char    tip_y[4] = {-1, 0, 1, 0};
+    jo_3d_mesh          *mesh;
+    unsigned short      *frame_keys;
+    unsigned int        reserved;
+    int                 before;
+    int                 used;
+    int                 i;
+    int                 k;
+    int                 side;
+
+    if ((mesh = jo_3d_create_mesh(count)) == JO_NULL)
+        return (-1);
+    for (i = 0; i < count; ++i)
+    {
+        side = quads[i].back ? -quads[i].half : quads[i].half;
+        for (k = 0; k < 4; ++k)
+            jo_3d_set_mesh_vertice(mesh, jo_int2fixed(quads[i].x + (quads[i].tip ? tip_x[k] : corner_x[k]) * side),
+                                   jo_int2fixed((quads[i].tip ? tip_y[k] : corner_y[k]) * quads[i].half), jo_int2fixed(quads[i].z),
+                                   i * 4 + k);
+        jo_3d_set_mesh_polygon_color(mesh, JO_COLOR_Black, i);
+        mesh->data.attributes[i].plane = JO_3D_SINGLE_PLANE;
+        jo_3d_set_mesh_polygon_sort(mesh, quads[i].sort, i);
+    }
+    before = __jo_vdp1_frame_command_count();
+    __jo_vdp1_reserve_commands(0, &frame_keys, &reserved);
+    jo_3d_mesh_draw(mesh);
+    used = __jo_vdp1_frame_command_count() - before;
+    for (i = 0; i < used && i < T_CHAIN_KEYS; ++i)
+        keys[i] = frame_keys[i];
+    jo_3d_free_mesh(mesh);
+    return (used);
+}
+
+/** @brief JO_3D_SORT_PREVIOUS after a polygon that is not drawn (out of the screen, seen from its back): the next ones took
+ *  the depth of the last polygon drawn before it, of another object. After a polygon sorted with the previous one and cut
+ *  at the edges of the screen, the next one took the depth of its nearest corner
+ */
+static __attribute__((noinline)) void   t_sorted_with_previous(void)
+{
+    static const t_chain_quad   nearest = {0, 100, 2, false, JO_3D_SORT_CENTER, false};
+    static const t_chain_quad   seen[3] = {{0, 800, 40, false, JO_3D_SORT_CENTER, false},
+                                           {0, 790, 20, false, JO_3D_SORT_PREVIOUS, false}, {0, 780, 10, false, JO_3D_SORT_PREVIOUS, false}};
+    static const t_chain_quad   out[3] = {{-5000, 800, 40, false, JO_3D_SORT_CENTER, false}, {0, 790, 20, false, JO_3D_SORT_PREVIOUS, false},
+                                          {0, 780, 10, false, JO_3D_SORT_PREVIOUS, false}};
+    static const t_chain_quad   turned[4] = {{0, 800, 40, true, JO_3D_SORT_MAX, false}, {-5000, 795, 20, false, JO_3D_SORT_PREVIOUS, false},
+                                             {0, 790, 20, false, JO_3D_SORT_PREVIOUS, false}, {0, 780, 10, false, JO_3D_SORT_PREVIOUS, false}};
+    static const t_chain_quad   cut[3] = {{0, 800, 40, false, JO_3D_SORT_CENTER, false}, {-2990, 300, 3000, false, JO_3D_SORT_PREVIOUS, true},
+                                          {0, 780, 10, false, JO_3D_SORT_PREVIOUS, false}};
+    static const t_chain_quad   with_object[2] = {{0, 500, 20, false, JO_3D_SORT_PREVIOUS, false}, {0, 520, 10, false, JO_3D_SORT_PREVIOUS, false}};
+    int                 keys[T_CHAIN_KEYS];
+    int                 count;
+    int                 i;
+    bool                same;
+
+    jt_group("bugs.sort_previous");
+    jo_3d_push_matrix();
+    JT_EQ(t_chain_draw(&nearest, 1, keys), 1);
+    JT_EQ(keys[0], 100);
+    JT_EQ(t_chain_draw(seen, 3, keys), 3);
+    JT_TRUE(keys[0] == 800 && keys[1] == 800 && keys[2] == 800);
+    // The first polygon out of the screen, then seen from its back (and the second one out of the screen)
+    t_chain_draw(&nearest, 1, keys);
+    JT_EQ(t_chain_draw(out, 3, keys), 2);
+    JT_EQ(keys[0], 800);
+    JT_EQ(keys[1], 800);
+    t_chain_draw(&nearest, 1, keys);
+    JT_EQ(t_chain_draw(turned, 4, keys), 2);
+    JT_EQ(keys[0], 800);
+    JT_EQ(keys[1], 800);
+    // A polygon of the chain cut at the edges of the screen
+    count = t_chain_draw(cut, 3, keys);
+    JT_TRUE(count >= 3 && count <= T_CHAIN_KEYS);
+    for (same = true, i = 0; i < count && i < T_CHAIN_KEYS; ++i)
+        same = same && keys[i] == 800;
+    JT_TRUE(same);
+    // A whole object sorted with the object drawn before it; not drawn: with its own first polygon
+    t_chain_draw(seen, 1, keys);
+    JT_EQ(t_chain_draw(with_object, 2, keys), 2);
+    JT_TRUE(keys[0] == 800 && keys[1] == 800);
+    t_chain_draw(&nearest, 1, keys);
+    JT_EQ(t_chain_draw(out, 1, keys), 0);
+    JT_EQ(t_chain_draw(with_object, 2, keys), 2);
+    JT_EQ(keys[0], 500);
+    JT_EQ(keys[1], 500);
+    jo_3d_pop_matrix();
+}
+#endif
+
 void                    t_bugs(void)
 {
     t_3d_bugs();
@@ -1920,5 +2033,6 @@ void                    t_bugs(void)
 #ifdef JO_COMPILE_WITH_3D_SUPPORT
     t_cell_floor_far();
     t_plane_attribute();
+    t_sorted_with_previous();
 #endif
 }

@@ -303,6 +303,9 @@ typedef struct
 }                                           jo_3d_smooth_light;
 #endif
 
+/** @brief jo_3d_cpu_context.previous_polygon_z: no polygon drawn before (a key is never negative) */
+# define JO_3D_NO_PREVIOUS_KEY              (-1)
+
 /** @brief State of the drawing of the 3D polygons by a CPU: the master CPU (jo_3d_mesh_draw(), etc) or the slave CPU
  *  (jo_3d_slave_mesh_draw()) draw at the same time with their own state (internal usage)
  */
@@ -312,7 +315,8 @@ typedef struct
     unsigned int                            max_vertices;
     jo_3d_view_position                     *view;              // View space positions of the vertices with JO_3D_CODE_VIEW
     jo_fixed                                (*matrix)[3];       // Current matrix
-    jo_fixed                                previous_polygon_z;
+    jo_fixed                                previous_polygon_z; // Sort key of the last polygon drawn (JO_3D_SORT_PREVIOUS),
+                                                                // JO_3D_NO_PREVIOUS_KEY: none
     jo_fixed                                forced_key;         // See jo_3d_emit_subdivided_polygon(), -1: none
     int                                     *depth_bias;
     unsigned int                            clip_table_first;   // Gouraud tables of the clipped and subdivided polygons: the master
@@ -333,8 +337,10 @@ typedef struct
                                                                 // 0: the texture of the polygon
     unsigned int                            pixels;             // Pixels drawn by the VDP1 for the object (see JO_PROFILE_3D_PIXELS)
     unsigned short                          gouraud_offset;     // Added to the gouraud tables of the object: its tinted copy (see jo_3d_set_tint())
-    int                                     environment;        // The environment map of the object (see jo_3d_set_mesh_environment()), -1: none
     unsigned short                          sliver_color;       // The polygon is drawn as a polygon of this color (see jo_3d_emit_sliver()), 0: none
+    int                                     environment;        // The environment map of the object (see jo_3d_set_mesh_environment()), -1: none
+    const jo_3d_polygon_attribute           *previous_attribute; // The last polygon of the object sorted with the previous one (see
+                                                                // __jo_3d_previous_key()), JO_NULL: none
     const jo_pos3D_fixed                    *points;            // Points of the current object (model space) and their count: the
     unsigned int                            point_count;        // exact view space positions of its vertices (see jo_3d_vertex_view())
     const jo_fixed                          *projection_distance; // See jo_3d_set_fov() and its near clipping distance (the slave
@@ -1910,10 +1916,12 @@ static volatile unsigned int                __jo_3d_smooth_tables_used[2] = {0, 
 #endif
 
 /* State of the master CPU */
-static jo_3d_cpu_context                    __jo_3d_master = {__jo_3d_vertices, JO_3D_MAX_VERTICES, __jo_3d_view, JO_NULL, 0, -1, &__jo_vdp1_depth_bias, 0, 0,
+static jo_3d_cpu_context                    __jo_3d_master = {__jo_3d_vertices, JO_3D_MAX_VERTICES, __jo_3d_view, JO_NULL,
+                                                              JO_3D_NO_PREVIOUS_KEY, -1, &__jo_vdp1_depth_bias, 0, 0,
                                                               JO_3D_CLIP_GOURAUD_TABLES,
                                                               &__jo_3d_polygon_count, &__jo_3d_vertice_count, &__jo_3d_displayed_polygon_count, false,
-                                                              false, 0, JO_NULL, 0, -1, &__jo_3d_guard_band, &__jo_3d_light_direction, 0, 0, 0, -1, 0,
+                                                              false, 0, JO_NULL, 0, -1, &__jo_3d_guard_band, &__jo_3d_light_direction, 0, 0, 0, 0, -1,
+                                                              JO_NULL,
                                                               JO_NULL, 0, &__jo_vdp1_projection_distance, &__jo_vdp1_near_z,
 #ifdef JO_COMPILE_WITH_3D_FOG_SUPPORT
                                                               &__jo_3d_fog, 0, 0,
@@ -4088,8 +4096,8 @@ static void                                 jo_3d_ready_clip_context(const jo_3d
     context->planes[3] = jo_fixed_div(JO_MULT_BY_65536(bottom + JO_3D_CLIP_MARGIN - JO_3D_WINDOW_CY(w)), pd);
 }
 
-/** @brief The sort key of all the parts of a polygon for JO_3D_SORT_MIN and JO_3D_SORT_MAX (ctx->forced_key, -1: each part
- *  its own key) */
+/** @brief The sort key of all the parts of a polygon for JO_3D_SORT_MIN, JO_3D_SORT_MAX and JO_3D_SORT_PREVIOUS
+ *  (ctx->forced_key, -1: each part its own key) */
 static void                                 jo_3d_set_forced_key(jo_3d_cpu_context * const ctx, jo_3d_vertex * const v[4],
                                                                  const jo_3d_polygon_attribute * const a)
 {
@@ -4100,6 +4108,9 @@ static void                                 jo_3d_set_forced_key(jo_3d_cpu_conte
             break;
         case JO_3D_SORT_MAX:
             ctx->forced_key = JO_MAX(JO_MAX(v[0]->zc, v[1]->zc), JO_MAX(v[2]->zc, v[3]->zc)) & ~JO_3D_CODE_MASK;
+            break;
+        case JO_3D_SORT_PREVIOUS:
+            ctx->forced_key = ctx->previous_polygon_z;
             break;
         default:
             ctx->forced_key = -1;
@@ -5427,8 +5438,9 @@ static bool                                 jo_3d_emit_clipped_polygon(jo_3d_cpu
             return (false);
     }
     // The polygon after this one sorted with it (JO_3D_SORT_PREVIOUS: a picture on a wall) is drawn after all the parts of
-    // the fan: the key of the nearest vertex (see jo_3d_emit_subdivided_polygon())
-    if (ctx->forced_key < 0 && n > 4)
+    // the fan: the key of the nearest vertex (see jo_3d_emit_subdivided_polygon()). (sorted with the previous one itself: its
+    // key kept for the next ones)
+    if (ctx->forced_key < 0 && n > 4 && (a->sort & JO_3D_SORT_MASK) != JO_3D_SORT_PREVIOUS)
     {
         k = screen[0].zc;
         for (i = 1; i < n; ++i)
@@ -10252,7 +10264,7 @@ typedef struct
 # define JO_3D_LOOP_MIRRORED                (-1)
 
 /** @brief Parameters of __jo_3d_polygon_loop() (the offsets are used by the assembly) */
-typedef struct
+typedef struct                              jo_3d_polygon_loop_parameters
 {
     jo_3d_vertex                            *vertices;      // 0: transformed vertices of the CPU
     jo_fixed                                zlimit;         // 4: depth limit of the window
@@ -10295,6 +10307,8 @@ typedef struct
 #endif
 }                                           jo_3d_polygon_loop;
 _Static_assert(__builtin_offsetof(jo_3d_polygon_loop, gouraud_offset) == 52, "__jo_3d_polygon_loop: offset of gouraud_offset");
+_Static_assert(__builtin_offsetof(jo_3d_cpu_context, previous_attribute) - __builtin_offsetof(jo_3d_cpu_context, previous_polygon_z) == 76,
+               "__jo_3d_polygon_loop: offset of previous_attribute");
 _Static_assert(__builtin_offsetof(jo_3d_polygon_loop, no_subdivision) == 56, "__jo_3d_polygon_loop: offset of no_subdivision");
 _Static_assert(__builtin_offsetof(jo_3d_polygon_loop, window_left) == 64 && __builtin_offsetof(jo_3d_polygon_loop, window_bottom) == 70,
                "__jo_3d_polygon_loop: offset of the window");
@@ -11750,15 +11764,12 @@ static bool                                 jo_3d_draw_environment_polygon(const
     return (result);
 }
 
-/** @brief Draw one polygon: the general case (see __jo_3d_polygon_loop()), or with the tile of the environment map
- *  @param k Parameters of the loop
- *  @param p Polygon
- *  @param a Its attribute
- *  @return false if the command table is full (or an index is invalid)
- *  @remarks Called by the assembly loop: not static (not inlined, kept by the link time optimization)
- */
-bool __attribute__((noinline, used, externally_visible)) __jo_3d_draw_polygon_slow(const jo_3d_polygon_loop * const k, const jo_3d_polygon * const p,
-                                                                      const jo_3d_polygon_attribute * const a)
+jo_fixed                                    __jo_3d_previous_key(const jo_3d_polygon_loop * const k,
+                                                                 const jo_3d_polygon_attribute * const a);
+
+/** @brief Draw one polygon: see __jo_3d_draw_polygon_slow(), its key ready */
+static  __jo_force_inline bool              jo_3d_draw_polygon_with_key(const jo_3d_polygon_loop * const k, const jo_3d_polygon * const p,
+                                                                        const jo_3d_polygon_attribute * const a)
 {
     jo_3d_cpu_context                       *ctx;
 
@@ -11774,6 +11785,29 @@ bool __attribute__((noinline, used, externally_visible)) __jo_3d_draw_polygon_sl
     return (__jo_3d_environment_polygon(k, p, a));
 }
 
+/** @brief Draw one polygon sorted with the previous one (not inlined: no stack frame for the others) */
+static bool __attribute__((noinline))       jo_3d_draw_polygon_with_previous_key(const jo_3d_polygon_loop * const k, const jo_3d_polygon * const p,
+                                                                                 const jo_3d_polygon_attribute * const a)
+{
+    __jo_3d_previous_key(k, a);
+    return (jo_3d_draw_polygon_with_key(k, p, a));
+}
+
+/** @brief Draw one polygon: the general case (see __jo_3d_polygon_loop()), or with the tile of the environment map
+ *  @param k Parameters of the loop
+ *  @param p Polygon
+ *  @param a Its attribute
+ *  @return false if the command table is full (or an index is invalid)
+ *  @remarks Called by the assembly loop: not static (not inlined, kept by the link time optimization)
+ */
+bool __attribute__((noinline, used, externally_visible)) __jo_3d_draw_polygon_slow(const jo_3d_polygon_loop * const k, const jo_3d_polygon * const p,
+                                                                      const jo_3d_polygon_attribute * const a)
+{
+    if ((a->sort & JO_3D_SORT_MASK) == JO_3D_SORT_PREVIOUS)
+        return (jo_3d_draw_polygon_with_previous_key(k, p, a));
+    return (jo_3d_draw_polygon_with_key(k, p, a));
+}
+
 /** @brief The polygon of an attribute of the range of the assembly loop (the loop walks the vertex indexes, in the polygons
  *  or apart, see jo_3d_set_polygon_indexes())
  *  @param k Parameters of the loop
@@ -11783,6 +11817,85 @@ bool __attribute__((noinline, used, externally_visible)) __jo_3d_draw_polygon_sl
 static  __jo_force_inline const jo_3d_polygon *jo_3d_loop_polygon(const jo_3d_polygon_loop * const k, const jo_3d_polygon_attribute * const a)
 {
     return (k->polygons + (a - k->attributes));
+}
+
+/** @brief Sort key of a polygon from its 4 depths
+ *  @param k Parameters of the loop
+ *  @param p The polygon
+ *  @param sort JO_3D_SORT_MIN, JO_3D_SORT_MAX, else its center
+ *  @param drawn The key kept when it is one of this polygon (between its nearest and its farthest corners: drawn in parts, its
+ *  key is the one of its nearest corner), JO_3D_NO_PREVIOUS_KEY: none
+ */
+static jo_fixed                             jo_3d_key_of_polygon(const jo_3d_polygon_loop * const k, const jo_3d_polygon * const p,
+                                                                 const int sort, const jo_fixed drawn)
+{
+    const jo_fixed                          near_z = *k->state->ctx->near_z;
+    jo_fixed                                nearest;
+    jo_fixed                                farthest;
+    jo_fixed                                center;
+    jo_fixed                                z;
+    int                                     i;
+
+    nearest = JO_FIXED_MAX;
+    farthest = near_z;
+    JO_ZERO(center);
+    for (JO_ZERO(i); i < 4; ++i)
+    {
+        if (p->vertices[i] >= k->count)
+            return (JO_MAX(near_z, drawn));
+        z = JO_3D_VERTEX_Z(&k->vertices[p->vertices[i]]);
+        nearest = JO_MIN(nearest, z);
+        farthest = JO_MAX(farthest, z);
+        center += JO_DIV_BY_4(z);
+    }
+    nearest = JO_MAX(nearest, near_z);
+    // (1 unit: the corners cut by the edges of the screen are rounded)
+    if (drawn >= nearest - JO_FIXED_1 && drawn <= farthest + JO_FIXED_1)
+        return (drawn);
+    if (sort == JO_3D_SORT_MIN)
+        return (nearest);
+    return (sort == JO_3D_SORT_MAX ? farthest : JO_MAX(near_z, center & ~JO_3D_CODE_MASK));
+}
+
+/** @brief Sort key of a polygon sorted with the previous one (JO_3D_SORT_PREVIOUS): the key of the polygon before it, drawn or
+ *  not. A polygon out of the screen or seen from its back is dropped before its key: the next one took the key of the last
+ *  polygon drawn, of any object (a floor drawn over the whole scene). Its depths are known (all the vertices are transformed),
+ *  its key is found here: nothing more to do for the other polygons
+ *  @param k Parameters of the loop
+ *  @param a The attribute of the polygon
+ *  @return The key. The polygons of the range before it all sorted with the previous one: the key of the object drawn before,
+ *  the center of this polygon when that one was not drawn
+ *  @remarks Called by the assembly loop: not static (not inlined, kept by the link time optimization)
+ */
+jo_fixed __attribute__((noinline, used, externally_visible)) __jo_3d_previous_key(const jo_3d_polygon_loop * const k,
+                                                                                  const jo_3d_polygon_attribute * const a)
+{
+    jo_3d_cpu_context                       *ctx;
+    const jo_3d_polygon_attribute           *last;
+    const jo_3d_polygon_attribute           *before;
+    int                                     sort;
+
+    ctx = k->state->ctx;
+    last = ctx->previous_attribute;
+    ctx->previous_attribute = a;
+    // (the last one sorted here: the key of the CPU is still the right one. The polygon itself: its next parts)
+    for (before = a; before != last; )
+    {
+        if (before == k->attributes)
+        {
+            if (ctx->previous_polygon_z == JO_3D_NO_PREVIOUS_KEY)
+                ctx->previous_polygon_z = jo_3d_key_of_polygon(k, jo_3d_loop_polygon(k, a), JO_3D_SORT_CENTER, JO_3D_NO_PREVIOUS_KEY);
+            break;
+        }
+        --before;
+        sort = before->sort & JO_3D_SORT_MASK;
+        if (sort != JO_3D_SORT_PREVIOUS)
+        {
+            ctx->previous_polygon_z = jo_3d_key_of_polygon(k, jo_3d_loop_polygon(k, before), sort, ctx->previous_polygon_z);
+            break;
+        }
+    }
+    return (ctx->previous_polygon_z);
 }
 
 /** @brief Draw one polygon of the assembly loop by the slow path (see __jo_3d_draw_polygon_slow())
@@ -12226,9 +12339,9 @@ __asm__(
 "    bt 1f\n"                          /* the default sort: center */
 "    tst r0, r0\n"
 "    bf 70f\n"
+"    bra 71f\n"                       /* (sorted with the previous polygon: out of line) */
 "    mov.l @(40, r14), r1\n"
-"    bra 4f\n"
-"    mov.l @r1, r1\n"
+"    nop\n"                          /* (the instructions after it kept on 4 bytes: the fetches of the CPU) */
 "70: cmp/eq #1, r0\n"
 "    bf 2f\n"
 "    bra 4f\n"
@@ -12258,6 +12371,7 @@ __asm__(
 "    add r0, r1\n"
 "    add r2, r1\n"
 "    add r3, r1\n"
+"74:\n"
 "4:  mov #-128, r0\n"
 "    and r0, r1\n"
 "    mov.l @(40, r14), r0\n"
@@ -12892,7 +13006,33 @@ __asm__(
 "    nop\n"
 "55: bra 52b\n"
 "    nop\n"
+     /* --- JO_3D_SORT_PREVIOUS (r1: the address of the key of the CPU, its previous_attribute 76 bytes after). The polygon just
+        before was sorted here: the same key. Else __jo_3d_previous_key(k, attribute), the vertices (r4 to r7) kept */
+"71: mov #76, r0\n"
+"    mov.l @(r0, r1), r3\n"
+"    mov r9, r2\n"
+"    add #-12, r2\n"
+"    cmp/eq r3, r2\n"
+"    bf 72f\n"
+"    mov.l r9, @(r0, r1)\n"
+"    bra 74b\n"
+"    mov.l @r1, r1\n"
+"72: mov.l r4, @-r15\n"
+"    mov.l r5, @-r15\n"
+"    mov.l r6, @-r15\n"
+"    mov.l r7, @-r15\n"
+"    mov r14, r4\n"
+"    mov.l 73f, r0\n"
+"    jsr @r0\n"
+"    mov r9, r5\n"
+"    mov r0, r1\n"
+"    mov.l @r15+, r7\n"
+"    mov.l @r15+, r6\n"
+"    mov.l @r15+, r5\n"
+"    bra 74b\n"
+"    mov.l @r15+, r4\n"
 "    .align 2\n"
+"73: .long ___jo_3d_previous_key\n"
 "51: .long ___jo_3d_tiles\n"
 "28: .long ___jo_3d_no_tiles\n"
 );
@@ -12963,6 +13103,14 @@ static __attribute__((noinline)) void       jo_3d_finish_commands(jo_3d_cpu_cont
     }
 }
 #endif
+
+/** @brief An object that is not drawn: no key for the next one sorted with it (JO_3D_SORT_PREVIOUS), the key was the one of an
+ *  object before. An object sorted with the one before it itself: the key is kept */
+static __attribute__((noinline)) void       jo_3d_not_drawn(jo_3d_cpu_context * const ctx, const jo_3d_polygon_data * const pdata)
+{
+    if (pdata->polygon_count > 0 && (pdata->attributes[0].sort & JO_3D_SORT_MASK) != JO_3D_SORT_PREVIOUS)
+        ctx->previous_polygon_z = JO_3D_NO_PREVIOUS_KEY;
+}
 
 /** @brief Draw the polygons of an object with the state of a CPU
  *  @param ctx State of the CPU (its matrix is used)
@@ -13314,6 +13462,8 @@ static bool                                 jo_3d_draw_polygons(jo_3d_cpu_contex
         // (the C loop: the polygons of the range)
         __jo_3d_path_counts[ctx->slave ? 5 : 1][0] += range->count;
 #endif
+        loop.polygons = p;
+        loop.attributes = a;
         for (loop.end = p + range->count; p < (const jo_3d_polygon *)loop.end; ++p, ++a)
             if (!__jo_3d_draw_polygon_slow(&loop, p, a))
             {
@@ -13744,10 +13894,13 @@ bool                                        __jo_3d_draw_ranges_from(const jo_3d
     if (__jo_3d_master_polygon_filter != JO_NULL && (pdata = __jo_3d_master_polygon_filter(pdata)) == JO_NULL)
         return (true);
     __jo_3d_master.matrix = JO_3D_CURRENT_MATRIX;
+    __jo_3d_master.previous_attribute = JO_NULL;
     commands = __jo_vdp1_reserve_commands(JO_3D_RESERVE_ALL_COMMANDS, &keys, &reserved);
     JO_ZERO(used);
     result = jo_3d_draw_polygons(&__jo_3d_master, pdata, first_point, point_count, ranges, range_count, __jo_vdp1_current_window, commands, keys,
                                  reserved, &used);
+    if (used == 0)
+        jo_3d_not_drawn(&__jo_3d_master, pdata);
     // (when the command table is full, the commands were committed by jo_3d_emit_polygon())
     if (result)
         __jo_vdp1_commit_commands(used);
@@ -13991,11 +14144,12 @@ static jo_3d_fade                           __jo_3d_slave_fade;
 /** @brief The fog of the slave CPU (the one of the master CPU at jo_3d_slave_begin()) */
 static jo_3d_fog                            __jo_3d_slave_fog;
 #endif
-static jo_3d_cpu_context                    __jo_3d_slave = {__jo_3d_slave_vertices, JO_3D_SLAVE_MAX_VERTICES, __jo_3d_slave_view, __jo_3d_slave_matrix[0], 0, -1,
+static jo_3d_cpu_context                    __jo_3d_slave = {__jo_3d_slave_vertices, JO_3D_SLAVE_MAX_VERTICES, __jo_3d_slave_view, __jo_3d_slave_matrix[0],
+                                                             JO_3D_NO_PREVIOUS_KEY, -1,
                                                              &__jo_3d_slave_depth_bias, 0, 0, JO_3D_CLIP_GOURAUD_TABLES,
                                                              &__jo_3d_slave_polygon_count, &__jo_3d_slave_vertice_count,
                                                              &__jo_3d_slave_displayed_polygon_count, true, false, 0, JO_NULL, 0, -1,
-                                                             &__jo_3d_slave_guard_band, &__jo_3d_slave_light_direction, 0, 0, 0, -1, 0,
+                                                             &__jo_3d_slave_guard_band, &__jo_3d_slave_light_direction, 0, 0, 0, 0, -1, JO_NULL,
                                                              JO_NULL, 0, &__jo_3d_slave_projection_distance, &__jo_3d_slave_near_z,
 #ifdef JO_COMPILE_WITH_3D_FOG_SUPPORT
                                                              &__jo_3d_slave_fog, 0, 0,
@@ -14047,7 +14201,7 @@ void                                        jo_3d_slave_begin(void)
 #ifdef JO_COMPILE_WITH_3D_FOG_SUPPORT
     __jo_3d_slave_fog = __jo_3d_fog;
 #endif
-    __jo_3d_slave.previous_polygon_z = 0;
+    __jo_3d_slave.previous_polygon_z = JO_3D_NO_PREVIOUS_KEY;
     __jo_3d_slave.forced_key = -1;
     __jo_3d_slave_tint = 0;
     // The last gouraud tables of the set of this frame (the first job of the frame; the next ones take the tables after)
@@ -14209,9 +14363,12 @@ bool                                        __jo_3d_slave_draw_ranges_from(const
     unsigned int                            used;
     bool                                    result;
 
+    __jo_3d_slave.previous_attribute = JO_NULL;
     used = __jo_3d_slave_command_count;
     result = jo_3d_draw_polygons(&__jo_3d_slave, &mesh->data, first_point, point_count, ranges, range_count, __jo_3d_slave_window,
                                  __jo_3d_slave_commands, __jo_3d_slave_keys, JO_3D_SLAVE_MAX_COMMANDS, &used);
+    if (used == __jo_3d_slave_command_count)
+        jo_3d_not_drawn(&__jo_3d_slave, &mesh->data);
     __jo_3d_slave_command_count = used;
     return (result);
 }
@@ -14271,9 +14428,12 @@ bool                                        __jo_3d_slave_draw_parts(const jo_3d
 
     __jo_3d_slave.parts = parts;
     __jo_3d_slave.part_count = part_count;
+    __jo_3d_slave.previous_attribute = JO_NULL;
     used = __jo_3d_slave_command_count;
     result = jo_3d_draw_polygons(&__jo_3d_slave, pdata, 0, pdata->point_count, JO_NULL, 0, __jo_3d_slave_window,
                                  __jo_3d_slave_commands, __jo_3d_slave_keys, JO_3D_SLAVE_MAX_COMMANDS, &used);
+    if (used == __jo_3d_slave_command_count)
+        jo_3d_not_drawn(&__jo_3d_slave, pdata);
     __jo_3d_slave_command_count = used;
     __jo_3d_slave.parts = JO_NULL;
     __jo_3d_slave.part_count = 0;
@@ -14514,7 +14674,7 @@ void                                        jo_3d_init(void)
     __jo_3d_light_direction.x = JO_FIXED_0;
     __jo_3d_light_direction.y = JO_FIXED_0;
     __jo_3d_light_direction.z = JO_FIXED_1;
-    JO_ZERO(__jo_3d_master.previous_polygon_z);
+    __jo_3d_master.previous_polygon_z = JO_3D_NO_PREVIOUS_KEY;
     jo_3d_display_level(JO_3D_DEFAULT_DISPLAY_LEVEL);
     for (JO_ZERO(i); i < JO_MAX_SPRITE; ++i)
     {
