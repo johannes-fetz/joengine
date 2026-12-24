@@ -397,6 +397,7 @@ uint8_t                             jo_modem_hw_reg_read(const jo_modem_hw_uart 
 void                                jo_modem_hw_reg_write(const jo_modem_hw_uart * const uart, const int reg, const uint8_t value);
 
 /** @brief Set up the UART: 8N1, FIFOs on, DTR, RTS and OUT2 up, interrupts off
+ *  @param uart The UART found by jo_modem_hw_detect()
  *  @param divisor JO_MODEM_HW_DIVISOR_*, or 0 to keep the current rate
  */
 void                                jo_modem_hw_uart_init(const jo_modem_hw_uart * const uart, const uint16_t divisor);
@@ -424,12 +425,16 @@ bool                                jo_modem_hw_putc(const jo_modem_hw_uart * co
 bool                                jo_modem_hw_puts(const jo_modem_hw_uart * const uart, const char *str);
 
 /** @brief Receive one byte (blocking)
+ *  @param uart The UART found by jo_modem_hw_detect()
  *  @param timeout Polling loops
  *  @return The byte (0-255), or -1 on timeout
  */
 int                                 jo_modem_hw_getc(const jo_modem_hw_uart * const uart, uint32_t timeout);
 
 /** @brief Write up to JO_MODEM_HW_FIFO_DEPTH bytes into the TX FIFO if it is empty (never waits)
+ *  @param uart The UART found by jo_modem_hw_detect()
+ *  @param data Bytes to send
+ *  @param len Number of bytes
  *  @param check_cts Write nothing while the modem holds CTS low (AT&K3 flow control)
  *  @return Bytes written (0 if the FIFO was busy or CTS was low)
  */
@@ -451,12 +456,14 @@ bool                                jo_modem_hw_clear_to_send(const jo_modem_hw_
 */
 
 /** @brief Set up the UART at the given rate, let the controller settle, then check that it answers AT
+ *  @param uart The UART found by jo_modem_hw_detect()
  *  @param divisor JO_MODEM_HW_DIVISOR_* (JO_MODEM_HW_DIVISOR_14400 works with both modems)
  *  @return JO_MODEM_HW_OK if the modem answered
  */
 jo_modem_hw_result                  jo_modem_hw_probe(const jo_modem_hw_uart * const uart, const uint16_t divisor);
 
 /** @brief Send any AT command (without the trailing CR) and wait for its final result
+ *  @param uart The UART found by jo_modem_hw_detect()
  *  @param cmd e.g. "ATI3", "AT&V", "ATS0?"
  *  @param timeout Polling loops without a byte before giving up (JO_MODEM_HW_TIMEOUT)
  *  @return The final result; every line of the reply is in jo_modem_hw_get_response()
@@ -486,6 +493,7 @@ const char                          *jo_modem_hw_get_response(void);
 unsigned int                        jo_modem_hw_get_connect_rate(void);
 
 /** @brief Upload and run a program on the modem's controller with the firmware's undocumented AT** S-record loader
+ *  @param uart The UART found by jo_modem_hw_detect()
  *  @param records S-record lines, without line ends: S3 data records, then one S7 record
  *  @param count Number of records
  *  @return JO_MODEM_HW_OK once the S7 record is sent (the controller then jumps to the first record's address),
