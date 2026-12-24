@@ -6,7 +6,8 @@
 **
 ** JoEngineRayTracer THINGS.TXT OUT.BIN SAMPLES PHOTONS
 **
-** For each pixel, 10 floats: 0 the sky, 1 the floor (its place, how much of its color is kept, the light added), 2 a color that does not move
+** For each pixel, 11 floats: 0 the sky, 1 the floor (its place, how much of its color is kept, the light added), 2 a color that does not move;
+** the last one: how much of the pixel is seen in a metal with a color (gold, copper)
 */
 #include <math.h>
 #include <stdio.h>
@@ -28,6 +29,9 @@
 #define GRID 720
 #define MOST_THINGS 48
 #define KNOT_POINTS 400
+#define FLOATS 11
+/* A mirror whose color is less grey than this is a metal */
+#define METAL_TINT .15f
 /* A picture: its distances, from -1.25 to 1.25 */
 #define PICTURE_SIDE 160
 #define PICTURE_SPAN 1.25f
@@ -173,11 +177,11 @@ static float mist(float d) {d /= 9.5f; return 1 - expf(-d * d * d);}
 static float fresnel(float c, float f) {c = 1 - clampf(c, 0, 1); return f + (1 - f) * c * c * c * c * c;}
 
 /* kind, then the place on the floor, the part of its color kept, the light added (linear); or the color */
-typedef struct {int kind; float x, z; vec keep, more;} result;
+typedef struct {int kind; float x, z; vec keep, more; int metal;} result;
 
 static result trace(vec p, vec d)
 {
-    result r = {0, 0, 0, {1, 1, 1}, {0, 0, 0}}; int k, in = 0;
+    result r = {0, 0, 0, {1, 1, 1}, {0, 0, 0}, 0}; int k, in = 0;
     for (k = 0; k < MOST_HITS; ++k)
     {
         vec from = p, n; int w = march(&p, d, 60); const thing *t;
@@ -201,7 +205,7 @@ static result trace(vec p, vec d)
             r.more = add(r.more, by(c, r.keep)); r.kind = 2; return r;
         }
         if (dot(d, n) > 0) n = mul(n, -1);
-        if (t->matter == MIRROR) {r.keep = by(r.keep, t->color); d = unit(sub(d, mul(n, 2 * dot(d, n)))); p = add(p, mul(n, NEAR * 3)); continue;}
+        if (t->matter == MIRROR) {r.keep = by(r.keep, t->color); r.metal |= t->color.x - t->color.z > METAL_TINT || t->color.z - t->color.x > METAL_TINT; d = unit(sub(d, mul(n, 2 * dot(d, n)))); p = add(p, mul(n, NEAR * 3)); continue;}
         {
             float ratio = in ? 1.5f : 1 / 1.5f, c = -dot(d, n), e = 1 - ratio * ratio * (1 - c * c);
             if (e < 0) {d = unit(add(d, mul(n, 2 * c))); p = add(p, mul(n, NEAR * 3)); continue;}
@@ -275,12 +279,12 @@ static int read_things(const char *name)
 
 int main(int argc, char **argv)
 {
-    static float out[HEIGHT][WIDTH][10]; int samples, x, y; FILE *f; vec eye = v(0, EYE_Y, EYE_Z), right = v(1, 0, 0), down = v(0, -cosf(PITCH), -sinf(PITCH)), way = v(0, -sinf(PITCH), cosf(PITCH));
+    static float out[HEIGHT][WIDTH][FLOATS]; int samples, x, y; FILE *f; vec eye = v(0, EYE_Y, EYE_Z), right = v(1, 0, 0), down = v(0, -cosf(PITCH), -sinf(PITCH)), way = v(0, -sinf(PITCH), cosf(PITCH));
     if (argc != 5 || !read_things(argv[1])) {fprintf(stderr, "JoEngineRayTracer THINGS.TXT OUT.BIN SAMPLES PHOTONS\n"); return 1;}
     samples = atoi(argv[3]); make_light(atoi(argv[4]));
     for (y = 0; y < HEIGHT; ++y) for (x = 0; x < WIDTH; ++x)
     {
-        float *o = out[y][x], n = 0; int i, j, k; result c, r; vec keep = {0, 0, 0}, more = {0, 0, 0}; float wide = 0;
+        float *o = out[y][x], n = 0; int i, j, k; result c, r; vec keep = {0, 0, 0}, more = {0, 0, 0}; float wide = 0, metal = 0;
 #define RAY(A, B) unit(add(add(mul(right, x + (A) - MIDDLE_X), mul(down, y + (B) - MIDDLE_Y)), mul(way, FOCAL)))
         c = trace(eye, RAY(0, 0));
         for (i = 0; i < samples; ++i) for (j = 0; j < samples; ++j)
@@ -290,10 +294,10 @@ int main(int argc, char **argv)
             /* (a color: the mean of what is seen, not of the light) */
             r.more = v(powf(clampf(r.more.x, 0, 1), 1 / 1.9f), powf(clampf(r.more.y, 0, 1), 1 / 1.9f), powf(clampf(r.more.z, 0, 1), 1 / 1.9f));
             if (c.kind == 1) {float e = (r.x - c.x) * (r.x - c.x) + (r.z - c.z) * (r.z - c.z); wide += fminf(e, 9);}
-            keep = add(keep, v(powf(r.keep.x, 1 / 1.9f), powf(r.keep.y, 1 / 1.9f), powf(r.keep.z, 1 / 1.9f))); more = add(more, r.more); n += 1;
+            keep = add(keep, v(powf(r.keep.x, 1 / 1.9f), powf(r.keep.y, 1 / 1.9f), powf(r.keep.z, 1 / 1.9f))); more = add(more, r.more); metal += r.metal; n += 1;
         }
-        if (!n) {n = 1; keep = v(powf(c.keep.x, 1 / 1.9f), powf(c.keep.y, 1 / 1.9f), powf(c.keep.z, 1 / 1.9f)); more = v(powf(clampf(c.more.x, 0, 1), 1 / 1.9f), powf(clampf(c.more.y, 0, 1), 1 / 1.9f), powf(clampf(c.more.z, 0, 1), 1 / 1.9f));}
-        k = 0; o[k++] = c.kind; o[k++] = c.x; o[k++] = c.z; o[k++] = keep.x / n; o[k++] = keep.y / n; o[k++] = keep.z / n; o[k++] = more.x / n; o[k++] = more.y / n; o[k++] = more.z / n; o[k++] = sqrtf(wide / n / 2);
+        if (!n) {n = 1; metal = c.metal; keep = v(powf(c.keep.x, 1 / 1.9f), powf(c.keep.y, 1 / 1.9f), powf(c.keep.z, 1 / 1.9f)); more = v(powf(clampf(c.more.x, 0, 1), 1 / 1.9f), powf(clampf(c.more.y, 0, 1), 1 / 1.9f), powf(clampf(c.more.z, 0, 1), 1 / 1.9f));}
+        k = 0; o[k++] = c.kind; o[k++] = c.x; o[k++] = c.z; o[k++] = keep.x / n; o[k++] = keep.y / n; o[k++] = keep.z / n; o[k++] = more.x / n; o[k++] = more.y / n; o[k++] = more.z / n; o[k++] = sqrtf(wide / n / 2); o[k++] = metal / n;
     }
     f = fopen(argv[2], "wb"); if (!f || fwrite(out, sizeof(out), 1, f) != 1) return 1;
     return fclose(f) != 0;

@@ -1662,7 +1662,7 @@ In the makefile of the game: JO_COMPILE_WITH_FS_MODULE, on by default.
 - `jo_ray_tracing_move(jo_ray_tracing_view * const view, const jo_fixed right, const jo_fixed forward, const int turn) -> void`: Move the camera: it slides, and slows down by itself
 - `jo_ray_tracing_move_with_pad(jo_ray_tracing_view * const view) -> void`: The pad moves the camera, L and R turn it (shapes). Without the pad, it travels by itself, unless view->manual is true
 - `jo_ray_tracing_set_pose_frames(const int frames) -> void`: Scenes that move: how many frames each pose stays
-- `jo_ray_tracing_set_metal(const jo_color color) -> void`: Scenes: the color of the gold (another metal), seen on the floor in it. Nothing is traced again
+- `jo_ray_tracing_set_metal(const jo_color color) -> void`: Scenes: the gold becomes another metal, with all what is seen in it. Nothing is traced again
 
 ## render_to_image.h: Jo Engine render to image
 

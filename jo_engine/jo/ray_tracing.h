@@ -146,7 +146,7 @@ void                                jo_ray_tracing_move_with_pad(jo_ray_tracing_
  */
 void                                jo_ray_tracing_set_pose_frames(const int frames);
 
-/** @brief Scenes: the color of the gold (another metal), seen on the floor in it. Nothing is traced again
+/** @brief Scenes: the gold becomes another metal, with all what is seen in it. Nothing is traced again
  *  @param color Color of the metal
  */
 void                                jo_ray_tracing_set_metal(const jo_color color);

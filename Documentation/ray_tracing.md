@@ -70,6 +70,7 @@ jo_ray_tracing_set_metal(color);            // the gold becomes copper, blue ste
 - It takes the memory of the VDP2: with a scene, the other screens are hidden and the text is made of sprites (`jo_font_create_printf()`). With
   a shape, NBG0 and `jo_printf()` stay.
 - The sprites and the polygons of the VDP1 are free: they are drawn over the picture, without a reflection in it.
+- A `.RAY` file made by an older `jo_ray.py` is not loaded: make it again from its text.
 - The sample: `Samples/demo - vdp2 ray tracing`.
 
 ## On a console

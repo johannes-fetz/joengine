@@ -51,7 +51,7 @@ sys.path.insert(0, HERE)
 import jo_lz
 
 # The file (see jo_ray_file in ray_tracing.c)
-MAGIC, SHAPES, SCENES = b'JRAY', 0, 1
+MAGIC, SHAPES, SCENES = b'JRY2', 0, 1
 MOST, NAME, WIDTH, HEIGHT, MIDDLE_X, FOCAL, BAND = 16, 20, 320, 256, 160, 260, 8
 PITCH, TEXELS, FARTHEST, COLORS = np.radians(17.), 48., 33., 128
 SKY = 0x80000000
@@ -577,7 +577,7 @@ def make_shapes(floor, pictures, draft, say):
     around = np.where(seen, floor_lights << 24 | floor_depths, SKY).astype('>u4').tobytes()
     common = words(ramp) + words(back / 255.) + around + words(np.vstack((floor_colors / 255., np.zeros((1, 3)))))
     own = struct.pack('>6i', *[fixed(v) for v in axes], fixed(FIXED[2] * TEXELS), *[fixed(v) for v in aside]) + ground.tobytes()
-    return common, own, made, shown, 0
+    return common, own, made, shown, 0, 0
 
 
 # ---- The scenes -----------------------------------------------------------------------------------------------------
@@ -594,6 +594,8 @@ VX, VY, AROUND_SCALE, PERIOD, PLANE, ROWS = 4000, 8, 4, 256, 512, 4
 SCENE_FLOOR = .84
 LEVELS = np.array(((1, 1, 1), (.76, .765, .78), (.54, .55, .57), (.30, .31, .33), (.98, .83, .52), (.56, .46, .28), (0, 0, 0)))
 GREYS, GOLD, DARK_GOLD, BLACK = 4, 4, 5, 6
+# The colors to add: the greys, then the ones that are needed the most, then the ones seen in a metal (jo_ray_tracing_set_metal() changes them)
+WHITES, METALS_LEAST, METALS_MOST, TRACED = 32, 16, 56, 11
 LINES = SCENE_BANDS * BAND
 PICTURE_SIDE, PICTURE_SPAN = 160, 1.25
 # A pose keeps the pixels of the one before when they are this close: the color, the place (texels)
@@ -725,7 +727,7 @@ def trace_poses(scene, folder, draft, say):
         name, p = running.pop(0)
         if p.wait():
             raise RayError('JoEngineRayTracer failed on %s' % scene['name'])
-        data = np.fromfile(name + '.bin', '<f4').reshape(HEIGHT, WIDTH, 10)[:LINES, LEFT:LEFT + AREA]
+        data = np.fromfile(name + '.bin', '<f4').reshape(HEIGHT, WIDTH, TRACED)[:LINES, LEFT:LEFT + AREA]
         with open(name + '.new', 'wb') as f:
             np.save(f, data)
         os.replace(name + '.new', name)
@@ -761,12 +763,12 @@ class SceneMaker:
         ax, ay = np.meshgrid(np.arange(AREA) + LEFT, np.arange(LINES))
         self.side = np.clip(np.minimum(np.minimum(ax - LEFT, LEFT + AREA - 1 - ax), LINES - 1 - ay) / 24, 0, 1)[..., None]
         self.straight = (ax - MIDDLE_X) * EYE_Y / fall[ay], EYE_Z + line[ay, 2] * EYE_Y / fall[ay]
-        self.ramp = None
+        self.ramp, self.metals = None, 0
 
     def pose(self, name):
-        """What is seen: kind, matter, color added, place on the floor, how wide a pixel is there"""
+        """What is seen: kind, matter, color added, place on the floor, how wide a pixel is there, is it seen in a metal"""
         s = np.load(name).astype(float)
-        kind, keep, more, wide = s[..., 0], s[..., 3:6], s[..., 6:9], s[..., 9]
+        kind, keep, more, wide, metal = s[..., 0], s[..., 3:6], s[..., 6:9], s[..., 9], (s[..., 10] >= .5) & (s[..., 0] > 0)
         # Less contrast where a pixel covers several tiles: their mean color takes the place of a part of the floor
         left = np.where(kind == 1, np.exp(-2 * (np.pi * wide / 1.45) ** 2), 1)[..., None]
         keep, more = keep * left, more + (self.tiles[0] + self.tiles[1]) / 2 * keep * (1 - left)
@@ -774,15 +776,15 @@ class SceneMaker:
         direct = (kind == 1) & (np.abs(s[..., 1] - self.straight[0]) < 2e-2) & (np.abs(s[..., 2] - self.straight[1]) < 2e-2)
         part, lines = np.where(direct[..., None], self.side, 1), self.mist[:LINES, None, None]
         keep, more = 1 + (keep - 1) * part, lines + (more - lines) * part
-        matter, add = self.choose(kind, keep, more)
+        matter, add = self.choose(kind, keep, more, metal)
         kind = kind.astype(int)
-        return tuple(a.astype(t) for a, t in zip((kind, np.where(kind == 1, matter, BLACK), add.clip(0, 1), s[..., 1] * TEXELS, s[..., 2] * TEXELS, wide),
-                                                 ('i4', 'i4', 'f4', 'f4', 'f4', 'f4')))
+        return tuple(a.astype(t) for a, t in zip((kind, np.where(kind == 1, matter, BLACK), add.clip(0, 1), s[..., 1] * TEXELS, s[..., 2] * TEXELS, wide, metal),
+                                                 ('i4', 'i4', 'f4', 'f4', 'f4', 'f4', bool)))
 
-    def choose(self, kind, keep, more):
+    def choose(self, kind, keep, more, metal):
         """The matter of each pixel and the color to add, the nearest to what is seen on the light and on the dark part of the floor"""
         matter, add, floor, mean = np.full(kind.shape, BLACK), more.copy(), kind == 1, keep.mean(-1)
-        grey = keep.max(-1) - keep.min(-1) < .12 * np.maximum(mean, .3)
+        grey = (keep.max(-1) - keep.min(-1) < .12 * np.maximum(mean, .3)) & ~metal
         # Without color: one of the 2 nearest levels, more often the nearest one
         steps = np.append(LEVELS.mean(-1)[:GREYS], 0)
         low = np.clip(sum((mean < s).astype(int) for s in steps[:-1]), 1, GREYS)
@@ -795,40 +797,64 @@ class SceneMaker:
             e = sum((((t * keep + more).clip(0, 1) - (t * LEVELS[m] + a).clip(0, 1)) ** 2).sum(-1) for t in self.tiles)
             if m in (GOLD, DARK_GOLD):
                 e = e * (.7 + .6 * self.noise)
-            w = floor & ~grey & (e < best)
+            # (only what is seen in a metal changes with it)
+            w = floor & ~grey & (e < best) & ((metal == (m in (GOLD, DARK_GOLD))) | (m == BLACK))
             matter[w], add[w], best[w] = m, a[w], e[w]
         return matter, add
 
     def make_ramp(self, names):
-        """The 128 colors to add, for all the scenes: 32 greys, then the ones that are needed the most"""
-        pool = np.concatenate([p[2][p[0] > 0] for p in map(self.pose, names)]).astype(float)
-        white = np.linspace(0, 1, 32)[:, None] * np.ones(3)
+        """The 128 colors to add, for all the scenes: 32 greys, then the ones that are needed the most, then the ones of the metals"""
+        poses = [(p[2][p[0] > 0], p[6][p[0] > 0]) for p in map(self.pose, names)]
+        pool, metal = np.concatenate([p[0] for p in poses]).astype(float), np.concatenate([p[1] for p in poses])
+        white = np.linspace(0, 1, WHITES)[:, None] * np.ones(3)
         r = np.random.default_rng(1)
-        pool = pool[np.abs(pool - pool.mean(-1, keepdims=True)).max(-1) >= .02]
+        in_metal = pool[metal & (pool.max(-1) >= .02)]
+        pool = pool[~metal & (np.abs(pool - pool.mean(-1, keepdims=True)).max(-1) >= .02)]
+        if len(in_metal) >= COLORS:
+            self.metals = int(np.clip((COLORS - WHITES) * len(in_metal) / (len(in_metal) + len(pool)), METALS_LEAST, METALS_MOST))
+        colors = [self.needed(pool, COLORS - WHITES - self.metals, r)] + ([self.needed(self.balanced(in_metal, r), self.metals, r)] if self.metals else [])
+        self.ramp = np.round(np.concatenate([white] + colors) * 31) / 31
+
+    @staticmethod
+    def balanced(pool, r):
+        """The same colors, but the rare ones (a small thing seen in the metal) count more"""
+        _, kinds, counts = np.unique(np.round(pool * 15).astype(int), axis=0, return_inverse=True, return_counts=True)
+        weights = counts[kinds.ravel()] ** -.5
+        return pool[r.choice(len(pool), min(len(pool), 40000), p=weights / weights.sum())]
+
+    @staticmethod
+    def needed(pool, count, r):
+        """The colors that are the nearest to all the ones of the pool, the darkest first"""
         if len(pool) < COLORS:
             pool = np.concatenate((pool, r.random((COLORS, 3))))
         pool = pool[r.choice(len(pool), min(len(pool), 40000), replace=False)]
-        c = pool[r.choice(len(pool), COLORS - 32, replace=False)]
+        c = pool[r.choice(len(pool), count, replace=False)]
         for _ in range(40):
             d = ((pool[:, None] - c) ** 2).sum(-1)
             n = d.argmin(1)
             for i in range(len(c)):
                 c[i] = pool[n == i].mean(0) if (n == i).any() else pool[d.min(1).argmax()]
-        self.ramp = np.round(np.concatenate((white, c[np.argsort(c.sum(1))])) * 31) / 31
+        return c[np.argsort(c.sum(1))]
 
-    def codes(self, add):
-        code = np.concatenate([((p[:, None] - self.ramp) ** 2).sum(-1).argmin(1) for p in np.array_split(add.reshape(-1, 3), 64)]).reshape(add.shape[:-1])
+    def codes(self, add, metal):
+        first = COLORS - self.metals
+        # (the black is for all of them)
+        far = np.zeros((2, COLORS))
+        far[0, first:] = far[1, 1:first] = 9 if self.metals else 0
+        code = np.concatenate([(((p[:, None] - self.ramp) ** 2).sum(-1) + far[m.astype(int)]).argmin(1)
+                               for p, m in zip(np.array_split(add.reshape(-1, 3), 64), np.array_split(metal.ravel(), 64))]).reshape(add.shape[:-1])
         grey = np.abs(add - add.mean(-1, keepdims=True)).max(-1) < .02
-        return np.where(grey, np.round(add.mean(-1) * 31).astype(int), code)
+        return np.where(grey & ~(metal & (self.metals > 0)), np.round(add.mean(-1) * (WHITES - 1)).astype(int), code)
 
     def keeps(self, old, new):
         """Where the old pixel is still right for the new pose"""
-        (k0, m0, c0, u0, v0), (kind, matter, add, u, v, wide) = old, new
+        (k0, m0, c0, u0, v0), (kind, matter, add, u, v, wide, metal) = old, new
         bad = 0
         for t in self.tiles:
             bad = np.maximum(bad, np.abs((t * LEVELS[m0] + self.ramp[c0]).clip(0, 1) - (t * LEVELS[matter] + add).clip(0, 1)).max(-1))
+        same = ((c0 >= COLORS - self.metals) | (m0 == GOLD) | (m0 == DARK_GOLD)) == metal if self.metals else True
         d = np.where((matter == BLACK) & (m0 == BLACK), 0, np.hypot(u - u0, v - v0))
-        return (k0 == 0) & (kind == 0) | (k0 > 0) & (kind > 0) & (bad <= COLOR_KEPT) & (d <= np.maximum(TEXEL_KEPT, wide * TEXELS * .5))
+        return (k0 == 0) & (kind == 0) | (k0 > 0) & (kind > 0) & same & (bad <= COLOR_KEPT) & (d <= np.maximum(TEXEL_KEPT, wide * TEXELS * .5))
 
     def seen_colors(self, state):
         """What RBG0 shows"""
@@ -902,8 +928,8 @@ def make_scene(maker, scene, names, say):
     poses = []
     for name in names:
         p = maker.pose(name)
-        poses.append(p + (maker.codes(p[2]).astype('i4'),))
-    state, data, most = tuple(poses[0][k] for k in (0, 1, 6, 3, 4)), [], 0
+        poses.append(p + (maker.codes(p[2], p[6]).astype('i4'),))
+    state, data, most = tuple(poses[0][k] for k in (0, 1, 7, 3, 4)), [], 0
     n = len(poses)
     start = state
     # The loop again and again, until its start is the one of the time before
@@ -911,8 +937,8 @@ def make_scene(maker, scene, names, say):
         data, most, start = [], 0, state
         for i in range(1, n + 1):
             p, last = poses[i % n], state
-            keep = maker.keeps(state, p[:6])
-            state = start if turn == 4 and i == n else tuple(np.where(keep, a, b) for a, b in zip(state, (p[0], p[1], p[6], p[3], p[4])))
+            keep = maker.keeps(state, p[:7])
+            state = start if turn == 4 and i == n else tuple(np.where(keep, a, b) for a, b in zip(state, (p[0], p[1], p[7], p[3], p[4])))
             value, small = values(state)
             pose, count = encode_pose(values(last)[0] != value, value, small)
             data.append(pose + b'\0' * (-len(pose) % 4))
@@ -939,7 +965,7 @@ def make_scene(maker, scene, names, say):
 
 
 def make_scenes(floor, pictures, draft, say):
-    """The file of the scenes: (what is common, what only the scenes have, [(name, data)], [pictures of what is seen], the biggest pose)"""
+    """The file of the scenes: (what is common, what only the scenes have, [(name, data)], [pictures of what is seen], the biggest pose, the colors to add of the metals)"""
     maker, traced, made, shown, biggest = SceneMaker(floor), [], [], [], 16
     folder = os.path.join(tempfile.gettempdir(), 'jo_ray')
     os.makedirs(folder, exist_ok=True)
@@ -959,22 +985,22 @@ def make_scenes(floor, pictures, draft, say):
     common = words(maker.ramp) + words(maker.sky) + around + words(np.concatenate((maker.colors, black, black)))
     own = b''.join(words(np.concatenate((maker.colors * m, black))) + b'\0\0' for m in LEVELS[:BLACK])
     own += maker.index.reshape(32, 8, 32, 8).swapaxes(1, 2).tobytes()
-    return common, own, made, shown, (biggest + 15) // 16 * 16
+    return common, own, made, shown, (biggest + 15) // 16 * 16, maker.metals
 
 
 def make(path, out, draft=False, say=print):
     """The file OUT.RAY from a text. Returns the names of the pictures"""
     from PIL import Image
     kind, floor, pictures = read_text(path)
-    common, own, made, shown, biggest = (make_scenes if kind == SCENES else make_shapes)(floor, pictures, draft, say)
-    place = 12 + MOST * (NAME + 8) + len(common) + len(own)
+    common, own, made, shown, biggest, metals = (make_scenes if kind == SCENES else make_shapes)(floor, pictures, draft, say)
+    place = 16 + MOST * (NAME + 8) + len(common) + len(own)
     entries = b''
     for name, data in made:
         entries += name.encode('ascii', 'replace')[:NAME - 1].ljust(NAME, b'\0') + struct.pack('>2I', place, len(data))
         place += len(data)
     entries = entries.ljust(MOST * (NAME + 8), b'\0')
     with open(out, 'wb') as f:
-        f.write(MAGIC + struct.pack('>2hI', kind, len(made), biggest) + entries + common + own + b''.join(d for _, d in made))
+        f.write(MAGIC + struct.pack('>2h2I', kind, len(made), biggest, metals) + entries + common + own + b''.join(d for _, d in made))
     side = 1 if len(shown) == 1 else 2 if len(shown) < 5 else 4
     height, width = shown[0].shape[:2]
     sheet = Image.new('RGB', (width * side, height * ((len(shown) + side - 1) // side)))

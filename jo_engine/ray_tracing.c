@@ -57,7 +57,7 @@
 */
 
 /** @brief The values of Compiler/COMMON/jo_ray.py */
-# define JO_RAY_MAGIC                   (0x4A524159)
+# define JO_RAY_MAGIC                   (0x4A525932)
 # define JO_RAY_VIEW_LINES              (256)
 # define JO_RAY_MIDDLE_X                (160)
 # define JO_RAY_FOCAL                   (260)
@@ -120,6 +120,12 @@
 # define JO_RAY_DARK_GOLD               (5)
 /** @brief The light of the dark gold (256: the one of the gold) */
 # define JO_RAY_DARK_GOLD_LIGHT         (146)
+/** @brief The color of the metal in the file */
+# define JO_RAY_METAL                   JO_COLOR_SATURN_RGB(30, 26, 16)
+# define JO_RAY_COLOR_MOST              (31)
+/** @brief A channel (R, G or B) of a color seen in the metal of the file, for another metal */
+# define JO_RAY_METAL_CHANNEL(CHANNEL, OLD, METAL) \
+    JO_MIN(JO_COLOR_SATURN_GET_##CHANNEL(OLD) * JO_COLOR_SATURN_GET_##CHANNEL(METAL) / JO_COLOR_SATURN_GET_##CHANNEL(JO_RAY_METAL), JO_RAY_COLOR_MOST)
 # define JO_RAY_POSES_MOST              (128)
 /** @brief The color to add: the first byte of a coefficient */
 # define JO_RAY_CODE_MASK               (0xFF000000)
@@ -186,6 +192,8 @@ typedef struct
     short                               count;
     /** @brief Scenes: the biggest pose (bytes) */
     unsigned int                        pose_bytes;
+    /** @brief Scenes: how many colors of light_colors are seen in the metal (the last ones) */
+    int                                 metal_colors;
     jo_ray_entry                        entries[JO_RAY_TRACING_MOST];
     jo_color                            light_colors[JO_VDP2_DEPTH_COLORS];
     jo_color                            sky[JO_RAY_VIEW_LINES];
@@ -1147,7 +1155,7 @@ static void                             jo_ray_show_sky(void)
     int                                 i;
 
     for (JO_ZERO(i); i < JO_TV_HEIGHT; ++i)
-        colors[i] = __jo_ray->file->sky[i];
+        colors[i] = __jo_ray->file->sky[JO_MIN(i, JO_RAY_VIEW_LINES - 1)];
     jo_set_background_line_colors(colors);
 }
 
@@ -1256,6 +1264,23 @@ void                                    jo_ray_tracing_set_pose_frames(const int
         __jo_ray->speed = JO_MAX(frames, 0);
 }
 
+/** @brief What the metal reflects, but the floor: the sky, the light, the other things */
+static void                             jo_ray_set_metal_colors(const jo_color color)
+{
+    static jo_color                     colors[JO_VDP2_DEPTH_COLORS];
+    jo_color                            old;
+    int                                 i;
+
+    for (JO_ZERO(i); i < JO_VDP2_DEPTH_COLORS - __jo_ray->file->metal_colors; ++i)
+        colors[i] = __jo_ray->file->light_colors[i];
+    for (; i < JO_VDP2_DEPTH_COLORS; ++i)
+    {
+        old = __jo_ray->file->light_colors[i];
+        colors[i] = JO_COLOR_SATURN_RGB(JO_RAY_METAL_CHANNEL(R, old, color), JO_RAY_METAL_CHANNEL(G, old, color), JO_RAY_METAL_CHANNEL(B, old, color));
+    }
+    jo_vdp2_set_depth_colors(colors);
+}
+
 void                                    jo_ray_tracing_set_metal(const jo_color color)
 {
     static jo_color                     colors[JO_PALETTE_MAX_COLORS];
@@ -1279,6 +1304,7 @@ void                                    jo_ray_tracing_set_metal(const jo_color 
         jo_palette_set_colors(&__jo_ray->palettes[k], 1, colors, JO_PALETTE_MAX_COLORS);
         light = JO_RAY_DARK_GOLD_LIGHT;
     }
+    jo_ray_set_metal_colors(color);
 }
 
 /*
