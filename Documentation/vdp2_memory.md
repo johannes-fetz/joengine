@@ -17,6 +17,11 @@ or a screen that stays empty often come from here.
   T0 to T3, 8 with the CPU). A screen of 256 colors in cells takes a read of its map and 2 reads of its cells: the 4
   normal screens in tiles fit only when their cells are in different banks (A for NBG0 and NBG1, B0 for NBG2, B1 for
   NBG3). The engine computes the access slots from the screens displayed: a screen without a slot is not displayed.
+- **The accesses of the CPUs and of the DMA during the display** take the slots left free, T4 to T7 most often. A slot has to be free in the 2
+  halves of a bank (A0 and A1, B0 and B1): in front of a read of the other half, a console loses a part of the writes of 32 bits, up to a
+  word out of 3, and the old picture stays in small dots (measured). The emulators do not show it. The VDP2 manual also asks for a free slot
+  before it (chapter 3). The engine only keeps the slots that follow the 2 rules; a program that writes the cycle patterns itself (CYCA0L to
+  CYCB1U) has to do the same, or to write in the VBLANK.
 - **Cells of 16 colors** (`jo_tiled.py --colors16`) take one read instead of 2, and half the VRAM: more room for the other
   screens.
 - **The rotation screen RBG0** reads its banks alone: while it is displayed, B0 takes no block of the other banks.

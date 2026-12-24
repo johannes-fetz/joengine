@@ -947,6 +947,8 @@ static void                         jo_vdp2_update_character_registers(const int
 # define JO_VDP2_CYCLE_VERTICAL_CELL_SCROLL(N) (0xC + (N))
 # define JO_VDP2_CYCLE_CPU              (0xE)
 # define JO_VDP2_CYCLE_NONE             (0xF)
+/** @brief Access slots of a bank (T0 to T7) */
+# define JO_VDP2_CYCLE_SLOTS            (8)
 
 /** @brief Get the VRAM bank of an offset
  *  @param offset VRAM offset
@@ -1068,6 +1070,39 @@ static void                         jo_vdp2_check_pattern_name_banks(unsigned ch
 
 #endif
 
+/** @brief Keep the CPU accesses that the VDP2 allows (VDP2 manual, chapter 3): in the same slot in the 2 halves of a bank, after a slot
+ *  without a read in both halves. In another slot, a console loses a part of the 32 bits writes, the emulators do not
+ *  @param slots The access slots of each bank (see jo_vdp2_update_cycle_patterns())
+ */
+static void                         jo_vdp2_remove_forbidden_cpu_slots(unsigned char slots[4][JO_VDP2_CYCLE_SLOTS])
+{
+    unsigned char                   *a;
+    unsigned char                   *b;
+    unsigned int                    half;
+    unsigned int                    i;
+    bool                            is_free;
+    bool                            was_free;
+
+    for (JO_ZERO(half); half < 4; half += 2)
+    {
+        a = slots[half];
+        b = slots[half + 1];
+        was_free = a[JO_VDP2_CYCLE_SLOTS - 1] >= JO_VDP2_CYCLE_CPU && b[JO_VDP2_CYCLE_SLOTS - 1] >= JO_VDP2_CYCLE_CPU;
+        for (JO_ZERO(i); i < JO_VDP2_CYCLE_SLOTS; ++i)
+        {
+            is_free = a[i] >= JO_VDP2_CYCLE_CPU && b[i] >= JO_VDP2_CYCLE_CPU;
+            if (!is_free || !was_free)
+            {
+                if (a[i] == JO_VDP2_CYCLE_CPU)
+                    a[i] = JO_VDP2_CYCLE_NONE;
+                if (b[i] == JO_VDP2_CYCLE_CPU)
+                    b[i] = JO_VDP2_CYCLE_NONE;
+            }
+            was_free = is_free;
+        }
+    }
+}
+
 /** @brief Compute the VRAM cycle patterns of the displayed normal scroll screens
  *  @remarks Must be called after any change of the screens configuration
  */
@@ -1186,6 +1221,7 @@ static void                         jo_vdp2_update_cycle_patterns(void)
 #ifdef JO_DEBUG
     jo_vdp2_check_pattern_name_banks(slots);
 #endif
+    jo_vdp2_remove_forbidden_cpu_slots(slots);
     for (JO_ZERO(n); n < 4; ++n)
     {
         jo_vdp2_shadow_set(JO_VDP2_REG_INDEX(JO_VDP2_CYCA0L) + JO_MULT_BY_2(n),
