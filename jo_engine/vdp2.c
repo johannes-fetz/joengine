@@ -1565,6 +1565,8 @@ VDP2 then displays the parameter B plane instead (used for skies above the horiz
 # define JO_VDP2_KTABLE_ADDRESS_OFFSET(VRAM_OFFSET)  (((VRAM_OFFSET) >> 18) & JO_VDP2_KTAOF_MASK)
 /** @brief Rotation parameter values: sign extended, the 6 low bits are not used */
 # define JO_VDP2_ROTATION_VALUE_MASK    (0xFFFFFFC0)
+/** @brief The values of the matrix of a rotation parameter: 3 bits of integer and a sign in the VDP2, beyond they wrap */
+# define JO_VDP2_ROTATION_MATRIX_LIMIT  (8 * JO_FIXED_1)
 /** @brief KTCTL: coefficient table enabled */
 # define JO_VDP2_KTCTL_ENABLE           (1 << 0)
 /** @brief KTCTL value of a rotation parameter (coefficient table enabled, 2 words coefficients, coefficient mode 0)
@@ -2183,6 +2185,17 @@ static void                         jo_vdp2_set_rotation_matrix(const int parame
         p->mx = jo_vdp2_rotation_value(m[9] - cx);
         p->my = jo_vdp2_rotation_value(m[10] - cy);
     }
+#ifdef JO_DEBUG
+    for (JO_ZERO(i); i < JO_COUNT_OF(p->matrix); ++i)
+        if (JO_ABS((jo_fixed)p->matrix[i]) >= JO_VDP2_ROTATION_MATRIX_LIMIT)
+        {
+            if (use_scroll_format_matrix)
+                jo_core_error("Plane too small for the VDP2: the scale of the matrix must be over 1/2");
+            else
+                jo_core_error("Plane too big for the VDP2: the scale of the matrix must be under 4");
+            return;
+        }
+#endif
     // Coefficient table address: e = origin + 128 * scale * (row2 . d) / t.z,
     // with d = (h - cx, v - cy, f) for the first pixel (h = 0, v = 0)
     q = (long long)JO_VDP2_KTABLE_SCALE * scale;

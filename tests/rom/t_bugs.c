@@ -1995,6 +1995,22 @@ static __attribute__((noinline)) void   t_sorted_with_previous(void)
     JT_EQ(keys[1], 500);
     jo_3d_pop_matrix();
 }
+
+/** @brief The planes of the VDP2 drawn with a matrix too small for its registers (3 bits of integer): the picture was
+ *  wrong without a word */
+static __attribute__((noinline)) void   t_plane_scale(void)
+{
+# ifdef JO_DEBUG
+    jt_group("bugs.plane_scale");
+    jo_3d_push_matrix();
+    jo_3d_translate_matrix(0, 0, 100);
+    jo_3d_set_scale_fixed(JO_FIXED_1 / 4, JO_FIXED_1 / 4, JO_FIXED_1 / 4);
+    jt_expect_errors(true);
+    jo_background_3d_plane_a_draw(true);
+    JT_TRUE(jt_expect_errors(false) > 0);
+    jo_3d_pop_matrix();
+# endif
+}
 #endif
 
 #ifdef JO_COMPILE_WITH_AUDIO_SUPPORT
@@ -2068,6 +2084,7 @@ void                    t_bugs(void)
     t_cell_floor_far();
     t_plane_attribute();
     t_sorted_with_previous();
+    t_plane_scale();
 #endif
 #ifdef JO_COMPILE_WITH_AUDIO_SUPPORT
     t_sound_distance();
