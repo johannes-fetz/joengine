@@ -171,10 +171,10 @@ A:	Yes, for the functions read rarely (loading, creation of the models, menus). 
 	See Documentation/performance.md and Documentation/memory.md.
 
 Q:	Which version of the engine was my game built with?
-A:	JO_ENGINE_VERSION_STRING in jo_engine/jo/core.h ("2026.13": the year, then the revision of the engine in
+A:	JO_ENGINE_VERSION_STRING in jo_engine/jo/core.h ("2026.14": the year, then the revision of the engine in
 	this year). jo_core_get_engine_version() returns it (an about screen, a bug report), the error screens show it,
-	and the program of every game holds the text "Jo Engine 2026.13": search game.bin (or cd/0.bin) for "Jo Engine ".
-	A game that builds with several versions tests JO_ENGINE_VERSION_NUMBER (2026013) with #if.
+	and the program of every game holds the text "Jo Engine 2026.14": search game.bin (or cd/0.bin) for "Jo Engine ".
+	A game that builds with several versions tests JO_ENGINE_VERSION_NUMBER (2026014) with #if.
 	Before reporting a glitch or a bug, look whether the last release fixes it:
 	https://github.com/johannes-fetz/joengine/releases/latest
 

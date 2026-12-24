@@ -563,9 +563,9 @@ In the makefile of the game: JO_COMPILE_WITH_CONSOLE_SUPPORT = 1.
 ## core.h: Jo Engine core function prototypes
 
 - `JO_ENGINE_VERSION_YEAR`: Jo Engine version: the year, then the revision of the engine in this year. Plain numbers (no parentheses): JO_ENGINE_VERSION_STRING is made of them
-- `JO_ENGINE_VERSION_NUMBER`: Jo Engine version as one number, for the tests of a game that builds with several versions: year x 1000 + revision (2026013)
-- `JO_ENGINE_VERSION_STRING`: Jo Engine version as a text: "2026.13"
-- `JO_ENGINE_VERSION_MARK`: The mark of the version in the program of a game ("Jo Engine 2026.13"): search game.bin, game.iso or cd/0.bin for "Jo Engine " to know the version a game was built with
+- `JO_ENGINE_VERSION_NUMBER`: Jo Engine version as one number, for the tests of a game that builds with several versions: year x 1000 + revision (2026014)
+- `JO_ENGINE_VERSION_STRING`: Jo Engine version as a text: "2026.14"
+- `JO_ENGINE_VERSION_MARK`: The mark of the version in the program of a game ("Jo Engine 2026.14"): search game.bin, game.iso or cd/0.bin for "Jo Engine " to know the version a game was built with
 - `JO_ENGINE_VERSION`: Jo Engine version as year.revision (kept for the games that read it; a floating point number: not for the tests of the preprocessor and not in the code of a game, see JO_ENGINE_VERSION_NUMBER and...
 - `jo_core_get_engine_version(void) -> const char *`: The version of the engine a game was built with (an about screen, a bug report, a save)
 - `typedef void (*jo_event_callback)(void)`: Function prototype for jo_core_add_callback()

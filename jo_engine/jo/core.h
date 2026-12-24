@@ -65,9 +65,9 @@ void    __jo_core_errorf(const char *function, const char *format, ...) __attrib
 /** @brief Jo Engine version: the year, then the revision of the engine in this year. Plain numbers (no parentheses):
  *  JO_ENGINE_VERSION_STRING is made of them */
 # define JO_ENGINE_VERSION_YEAR         2026
-# define JO_ENGINE_VERSION_REVISION     13
+# define JO_ENGINE_VERSION_REVISION     14
 /** @brief Jo Engine version as one number, for the tests of a game that builds with several versions:
- *  year x 1000 + revision (2026013)
+ *  year x 1000 + revision (2026014)
  *  @code
  *  #if JO_ENGINE_VERSION_NUMBER >= 2026013
  *      jo_3d_scene_draw(time);
@@ -77,17 +77,17 @@ void    __jo_core_errorf(const char *function, const char *format, ...) __attrib
 # define JO_ENGINE_VERSION_NUMBER       (JO_ENGINE_VERSION_YEAR * 1000 + JO_ENGINE_VERSION_REVISION)
 # define __JO_ENGINE_VERSION_TEXT(X)    #X
 # define __JO_ENGINE_VERSION_PART(X)    __JO_ENGINE_VERSION_TEXT(X)
-/** @brief Jo Engine version as a text: "2026.13" */
+/** @brief Jo Engine version as a text: "2026.14" */
 # define JO_ENGINE_VERSION_STRING       __JO_ENGINE_VERSION_PART(JO_ENGINE_VERSION_YEAR) "." __JO_ENGINE_VERSION_PART(JO_ENGINE_VERSION_REVISION)
-/** @brief The mark of the version in the program of a game ("Jo Engine 2026.13"): search game.bin, game.iso or cd/0.bin
+/** @brief The mark of the version in the program of a game ("Jo Engine 2026.14"): search game.bin, game.iso or cd/0.bin
  *  for "Jo Engine " to know the version a game was built with */
 # define JO_ENGINE_VERSION_MARK         "Jo Engine " JO_ENGINE_VERSION_STRING
 /** @brief Jo Engine version as year.revision (kept for the games that read it; a floating point number: not for the tests of
  *  the preprocessor and not in the code of a game, see JO_ENGINE_VERSION_NUMBER and JO_ENGINE_VERSION_STRING) */
-# define JO_ENGINE_VERSION  (2026.13)
+# define JO_ENGINE_VERSION  (2026.14)
 
 /** @brief The version of the engine a game was built with (an about screen, a bug report, a save)
- *  @return JO_ENGINE_VERSION_STRING: "2026.13"
+ *  @return JO_ENGINE_VERSION_STRING: "2026.14"
  *  @remarks The same text is in the program after "Jo Engine " (see JO_ENGINE_VERSION_MARK) and on the error screens
  */
 const char      *jo_core_get_engine_version(void);
