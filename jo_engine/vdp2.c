@@ -6075,12 +6075,117 @@ bool                                    jo_vdp2_is_frame_displayed(const unsigne
 ** The scroll screens driven by the game
 */
 
+/** @brief CHCTLA: a bitmap of 512 x 256 pixels */
+# define JO_VDP2_BITMAP_512_256         (1 << 1)
+
+/** @brief The back screen color is at the end of the bank A1: the bank taken whole, it goes to the bank B1 */
+static void                             jo_vdp2_move_back_color(void)
+{
+    void                                *memory;
+
+    if (back_color != jo_vdp2_malloc_autosize(JO_VDP2_RAM_BACK_COLOR) || (memory = __jo_vdp2_malloc_try(JO_VDP2_RAM_USER, sizeof(jo_color))) == JO_NULL)
+        return;
+    back_color = memory;
+    if (__jo_vdp2_shadow[JO_VDP2_REG_INDEX(JO_VDP2_BKTAU)] & JO_VDP2_BKTAU_LINE_MODE)
+        *(volatile jo_color *)(JO_VDP2_VRAM | jo_vdp2_vram_offset(back_color)) = back_color_value;
+    else
+        jo_vdp2_set_back_color(back_color, back_color_value);
+}
+
+void                                    *jo_vdp2_malloc_bank(const int bank)
+{
+    void                                *memory;
+
+    memory = __jo_vdp2_malloc_try(bank == 2 ? JO_VDP2_RAM_MAP_RBG0 : JO_VDP2_RAM_BITMAP_NBG1, JO_VDP2_BANK_SIZE);
+    if (memory != JO_NULL && jo_vdp2_vram_offset(memory) != (unsigned int)bank * JO_VDP2_BANK_SIZE)
+    {
+        jo_vdp2_free(memory);
+        memory = JO_NULL;
+    }
+#ifdef JO_DEBUG
+    if (memory == JO_NULL)
+        jo_core_error("The bank %d of the VDP2 is used", bank);
+#endif
+    if (memory != JO_NULL && (unsigned int)bank == jo_vdp2_bank_of(JO_VDP2_VRAM_A1 - JO_VDP2_VRAM))
+        jo_vdp2_move_back_color();
+    return (memory);
+}
+
+/** @brief The number of a normal scroll screen (JO_VDP2_SCREEN_xxx) */
+static  __jo_force_inline int           jo_vdp2_screen_number(const jo_scroll_screen screen)
+{
+    return (screen == JO_NBG0_SCREEN ? JO_VDP2_SCREEN_NBG0 : screen == JO_NBG1_SCREEN ? JO_VDP2_SCREEN_NBG1 :
+            screen == JO_NBG2_SCREEN ? JO_VDP2_SCREEN_NBG2 : JO_VDP2_SCREEN_NBG3);
+}
+
+void                                    jo_vdp2_set_screen_cells(const jo_scroll_screen screen, const void * const cells, const unsigned short * const maps[4],
+                                                                 const bool colors16, const int palette_id)
+{
+    jo_vdp2_screen                      *s;
+    int                                 n;
+    int                                 i;
+
+    n = jo_vdp2_screen_number(screen);
+    if (n == JO_VDP2_SCREEN_NBG1)
+        __jo_switch_to_8bits_mode();
+    s = &__jo_vdp2_screens[n];
+    s->palette = (unsigned char)(colors16 ? palette_id : 0);
+    for (JO_ZERO(i); i < 4; ++i)
+        s->map[i] = jo_vdp2_vram_offset(maps[i]);
+    jo_vdp2_set_character_mode(n, colors16 ? JO_VDP2_COLOR_16 : JO_VDP2_COLOR_256, 0);
+    jo_vdp2_set_cell(n, cells, JO_VDP2_PATTERN_1WORD | JO_VDP2_PATTERN_12BIT);
+    jo_vdp2_set_plane_size(n, 0);
+}
+
+void                                    jo_vdp2_set_screen_bitmap(const jo_scroll_screen screen, const void * const bitmap, const bool colors16, const int palette_id)
+{
+    int                                 n;
+
+    n = jo_vdp2_screen_number(screen);
+    if (n == JO_VDP2_SCREEN_NBG1)
+        __jo_switch_to_8bits_mode();
+    jo_vdp2_set_bitmap(n, colors16 ? JO_VDP2_COLOR_16 : JO_VDP2_COLOR_256, JO_VDP2_BITMAP_512_256, bitmap);
+    JO_VDP2_SET_BITS(JO_VDP2_BMPNA, JO_VDP2_BMPN_PALETTE_MASK << JO_MULT_BY_8(n), palette_id << JO_MULT_BY_8(n));
+}
+
 void                                    jo_vdp2_move_printf_to_nbg2(void)
 {
     __jo_vdp2_screens[JO_VDP2_SCREEN_NBG2] = __jo_vdp2_screens[JO_VDP2_SCREEN_NBG0];
     jo_vdp2_set_character_mode(JO_VDP2_SCREEN_NBG2, __jo_vdp2_screens[JO_VDP2_SCREEN_NBG0].color, 0);
     jo_vdp2_set_plane_size(JO_VDP2_SCREEN_NBG2, 0);
     __jo_vdp2_set_priority(JO_NBG2_SCREEN, __jo_vdp2_get_priority(JO_NBG0_SCREEN));
+}
+
+/** @brief A page of a map: cells of a side; a cell of 256 colors */
+# define JO_VDP2_PAGE_CELLS             (64)
+# define JO_VDP2_CELL_256_BYTES         (64)
+
+unsigned short                          *jo_vdp2_show_cells(const jo_scroll_screen screen, const void * const cells, const int count,
+                                                            const unsigned short * const numbers, const int width, const int height, const int palette_id)
+{
+    const unsigned short                *pages[4];
+    unsigned short                      *map;
+    unsigned short                      *line;
+    char                                *vram;
+    int                                 x;
+    int                                 y;
+
+    vram = (char *)jo_vdp2_malloc(JO_VDP2_RAM_CELL_NBG2, (unsigned int)count * JO_VDP2_CELL_256_BYTES);
+    map = (unsigned short *)jo_vdp2_malloc(JO_VDP2_RAM_MAP_NBG2, JO_VDP2_PAGE_CELLS * JO_VDP2_PAGE_CELLS * sizeof(*map));
+    if (vram == JO_NULL || map == JO_NULL)
+        return (JO_NULL);
+    jo_dma_copy(cells, vram, (unsigned int)count * JO_VDP2_CELL_256_BYTES);
+    line = map;
+    for (JO_ZERO(y); y < JO_VDP2_PAGE_CELLS; ++y)
+    {
+        for (JO_ZERO(x); x < JO_VDP2_PAGE_CELLS; ++x)
+            line[x] = jo_vdp2_map_entry(vram + (x >= width || y >= height ? 0 : numbers == JO_NULL ? y * width + x : numbers[y * width + x]) * JO_VDP2_CELL_256_BYTES, palette_id);
+        line += JO_VDP2_PAGE_CELLS;
+    }
+    for (JO_ZERO(x); x < JO_COUNT_OF(pages); ++x)
+        pages[x] = map;
+    jo_vdp2_set_screen_cells(screen, vram, pages, false, palette_id);
+    return (map);
 }
 
 void                                    jo_core_set_screen_palette(const int palette_id)

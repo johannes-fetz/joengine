@@ -1297,6 +1297,56 @@ unsigned int            jo_vdp2_get_frame(void);
  */
 bool                    jo_vdp2_is_frame_displayed(const unsigned int frame);
 
+/** @brief Keep a whole bank of the VRAM (128 KB) for the game: the other blocks of the engine go in the other banks
+ *  @param bank 0 (A0), 1 (A1) or 2 (B0): A0 before A1 (B1 has the text of jo_printf(), and jo_vdp2_malloc(JO_VDP2_RAM_USER))
+ *  @return Address of the bank, JO_NULL if something is already in it: call it at the start, before the backgrounds
+ *  @remarks jo_vdp2_free() gives it back. The last 2 bytes of A1 hold the color of the back screen
+ */
+void                    *jo_vdp2_malloc_bank(const int bank);
+
+/** @brief Show cells of the game in a scroll screen
+ *  @param screen JO_NBG0_SCREEN to JO_NBG3_SCREEN
+ *  @param cells Any address in the bank of the cells
+ *  @param maps The 4 pages of 64 x 64 cells: top left, top right, bottom left, bottom right (they can be the same one)
+ *  @param colors16 true: cells of 16 colors (32 bytes), false: 256 colors (64 bytes)
+ *  @param palette_id Palette (jo_create_palette())
+ *  @remarks See jo_vdp2_map_entry(), and jo_vdp2_move_printf_to_nbg2() before the use of NBG0
+ */
+void                    jo_vdp2_set_screen_cells(const jo_scroll_screen screen, const void * const cells, const unsigned short * const maps[4],
+                                                 const bool colors16, const int palette_id);
+
+/** @brief Show a bitmap of the game of 512 x 256 pixels in a scroll screen
+ *  @param screen JO_NBG0_SCREEN or JO_NBG1_SCREEN
+ *  @param bitmap Start of a bank (jo_vdp2_malloc_bank())
+ *  @param colors16 true: 16 colors (64 KB, the first ones of the palette), false: 256 colors (128 KB)
+ *  @param palette_id Palette (jo_create_palette())
+ */
+void                    jo_vdp2_set_screen_bitmap(const jo_scroll_screen screen, const void * const bitmap, const bool colors16, const int palette_id);
+
+/** @brief The value of a cell in a map
+ *  @param cell Address of the cell in the VRAM
+ *  @param palette_id 256 colors: the palette. 16 colors: 0 to 15, the group of 16 colors in the palette of the screen
+ *  @return Value for the map
+ */
+static  __jo_force_inline unsigned short    jo_vdp2_map_entry(const void * const cell, const int palette_id)
+{
+    return ((unsigned short)(palette_id << 12 | (((int)cell >> 5) & 0xFFF)));
+}
+
+/** @brief Show a picture made of cells of 256 colors in a scroll screen: its cells and its map go in the VRAM
+ *  @param screen JO_NBG0_SCREEN or JO_NBG1_SCREEN
+ *  @param cells The cells (64 bytes each): the first one is shown around the picture, empty most of the time (bytes 0)
+ *  @param count Cells count (1024 at most, with the 64 KB of the map entries: less than a bank)
+ *  @param numbers The number of the cell of each place, line by line (JO_NULL: 0, 1, 2...)
+ *  @param width Cells per line (64 at most)
+ *  @param height Lines of cells (64 at most)
+ *  @param palette_id Palette (jo_create_palette())
+ *  @return The map (64 x 64 entries, jo_vdp2_map_entry()): the game can change it. JO_NULL if the VRAM is full
+ *  @remarks The map is repeated: a scroll of 512 pixels shows the same picture
+ */
+unsigned short          *jo_vdp2_show_cells(const jo_scroll_screen screen, const void * const cells, const int count,
+                                            const unsigned short * const numbers, const int width, const int height, const int palette_id);
+
 /** @brief The text of jo_printf() is shown by NBG2: NBG0, the screen that can zoom and scroll by lines, is free for the game
  *  @remarks Once, at the start. The priority of NBG2 is the one NBG0 had
  */
