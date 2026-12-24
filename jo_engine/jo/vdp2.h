@@ -1389,6 +1389,69 @@ typedef struct
  */
 bool                    jo_vdp2_enable_rotation_screen(const jo_vdp2_rotation_screen * const screen);
 
+/*
+** RBG0 and RBG1 at the same time: 2 planes of rotation, one over the other
+**
+** The VDP2 shows then only them and the sprites: no NBG screen, so no jo_printf(). They take the 4 banks of the VRAM. RBG0 has a depth and
+** a color to add for each column of the screen, RBG1 a depth for each line. It is what a maze needs: walls, then a floor and a ceiling,
+** with an exact perspective
+*/
+
+/** @brief Columns with a depth for RBG0, lines with a depth for RBG1 */
+# define JO_VDP2_PAIR_COLUMNS       (320)
+# define JO_VDP2_PAIR_LINES         (256)
+/** @brief The picture of RBG0, repeated */
+# define JO_VDP2_PAIR_WIDTH         (512)
+# define JO_VDP2_PAIR_HEIGHT        (256)
+
+/** @brief RBG1: 2048 x 2048 texels, 4 x 4 pages of 64 x 64 cells (or 32 x 32 large cells), repeated */
+typedef struct
+{
+    /** @brief The cells: in the bank B0. The first one is best left empty */
+    const void              *cells;
+    /** @brief The pages, line by line (several times the same one if needed): in B1. jo_vdp2_map_entry() for each cell
+     *  (jo_vdp2_large_map_entry() for a large cell), a page aligned on its size (8 KB, 2 KB for large cells) */
+    const unsigned short    *pages[16];
+    /** @brief true: cells of 16 colors (the palette of an entry: a group of 16 colors of palette_id), false: 256 colors */
+    bool                    colors16;
+    int                     palette_id;
+    /** @brief true: cells of 16 x 16 pixels (4 cells) */
+    bool                    large_cells;
+}                           jo_vdp2_rotation_plane;
+
+/** @brief Show RBG0 and RBG1
+ *  @param picture RBG0: JO_VDP2_PAIR_WIDTH x JO_VDP2_PAIR_HEIGHT pixels of 256 colors, in the bank A0 (jo_vdp2_malloc_bank()). Its pixels 0
+ *  show RBG1
+ *  @param palette_id Its palette
+ *  @param back RBG1
+ *  @return false if there is no more VRAM
+ *  @remarks The bank A1 must be free: it is for the depths. The priority of RBG1 is the one of JO_NBG0_SCREEN
+ *  @remarks No normal screen is displayed with them: no jo_printf() (see jo_font_create_printf()), no bitmap
+ */
+bool                    jo_vdp2_enable_rotation_pair(const unsigned char * const picture, const int palette_id, const jo_vdp2_rotation_plane * const back);
+
+/** @brief Hide RBG0 and RBG1: the normal screens can be displayed again */
+void                    jo_vdp2_disable_rotation_pair(void);
+
+/** @brief The rotation parameters of RBG0 and RBG1 for the frame
+ *  @param front Parameters of RBG0 (its depths are the ones of jo_vdp2_set_pair_columns(): this function sets them)
+ *  @param back Parameters of RBG1 (jo_vdp2_set_pair_lines())
+ */
+void                    jo_vdp2_set_pair_rotation(jo_vdp2_rotation_parameter * const front, jo_vdp2_rotation_parameter * const back);
+
+/** @brief The depths of RBG0 for the frame
+ *  @param depths JO_VDP2_PAIR_COLUMNS numbers: JO_VDP2_LONG_DEPTH() (its color: see jo_vdp2_set_depth_colors())
+ *  @param height Texels of the picture seen over and under the middle of the screen (half of a wall). Farther, a column shows only RBG1:
+ *  the picture is repeated, a far wall would be seen again over itself
+ *  @remarks The part cut is a multiple of 1 / 8 of the screen: a wall of 128 texels, eyes in its middle, is right until a depth of 6.0
+ */
+void                    jo_vdp2_set_pair_columns(const unsigned int * const depths, const int height);
+
+/** @brief The depths of RBG1
+ *  @param depths JO_VDP2_PAIR_LINES numbers: JO_VDP2_LONG_DEPTH() (without color), or JO_VDP2_NO_LONG_DEPTH
+ */
+void                    jo_vdp2_set_pair_lines(const unsigned int * const depths);
+
 /** @brief 2 banks of depths, a table in each one: the VDP2 reads only the one displayed, the CPUs write in the other one at full speed
  *  @param bank The bank of the table of the frame (0 to 2: A0, A1, B0)
  *  @remarks After jo_vdp2_enable_rotation_screen() with depths_in_2_banks. Applied with the image of the frame

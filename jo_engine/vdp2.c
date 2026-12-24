@@ -1023,12 +1023,21 @@ static bool                         jo_vdp2_is_bank_used_by_rotation(const unsig
     return ((JO_VDP2_GET(JO_VDP2_RAMCTL) & (3u * __jo_bits[JO_MULT_BY_2(bank)])) != 0);
 }
 
+/** @brief RBG0 and RBG1 are displayed together (see jo_vdp2_enable_rotation_pair()) */
+static bool                         __jo_vdp2_rotation_pair = false;
+
+/** @brief The banks of RBG0 and RBG1 displayed together. The ones of RBG1 are fixed by the VDP2 (its map in B1) */
+# define JO_VDP2_PAIR_PICTURE_BANK      (0)
+# define JO_VDP2_PAIR_DEPTHS_BANK       (1)
+# define JO_VDP2_PAIR_BACK_CELLS_BANK   (2)
+# define JO_VDP2_PAIR_BACK_MAP_BANK     (3)
+
 #ifdef JO_DEBUG
 
 /** @brief Check the banks of the pattern name reads (once): 2 banks at most in a cycle, A0 or B0, and A1 or B1 (VDP2 manual,
  *  chapter 3.3; A or B when a bank is not split). The maps of the scroll screens in A0 and B0 (or A1 and B1): a console
  *  displays the character 0 everywhere, or the same character on the whole line, the emulators display them. The map of
- *  RBG0 counts too (its bank is not in the access slots)
+ *  RBG0 counts too (its bank is not in the access slots), and the one of RBG1, always in B1
  *  @param slots The access slots of each bank (see jo_vdp2_update_cycle_patterns())
  */
 static void                         jo_vdp2_check_pattern_name_banks(unsigned char slots[4][8])
@@ -1048,6 +1057,8 @@ static void                         jo_vdp2_check_pattern_name_banks(unsigned ch
             ((unsigned int)(JO_VDP2_GET(JO_VDP2_RAMCTL) >> JO_MULT_BY_2(bank)) & JO_VDP2_ROTATION_DATA_MASK) == JO_VDP2_ROTATION_DATA_PATTERN_NAME)
             names[bank] = true;
     }
+    if (__jo_vdp2_rotation_pair)
+        names[JO_VDP2_PAIR_BACK_MAP_BANK] = true;
     if (!reported && ((names[0] && names[2]) || (names[1] && names[3])))
     {
         reported = true;
@@ -1184,6 +1195,9 @@ static void                         jo_vdp2_update_cycle_patterns(void)
     }
 }
 
+/** @brief BGON: RBG1 */
+# define JO_VDP2_BGON_RBG1                  (1 << 5)
+
 /** @brief Set the displayed screens
  *  @param flags Screens (JO_NBG0_SCREEN, etc)
  */
@@ -1191,7 +1205,11 @@ static void                         jo_vdp2_set_displayed_screens(const unsigned
 {
     // (bit 5 of BGON is RBG1, not the back screen: JO_BACK_SCREEN, (1 << 5) in the flags, turned RBG1 on)
     __jo_vdp2_displayed_screens = flags & JO_VDP2_SCROLL_SCREENS_MASK;
-    JO_VDP2_SET_BITS(JO_VDP2_BGON, JO_VDP2_BGON_DISPLAY_MASK, (unsigned short)__jo_vdp2_displayed_screens);
+    // (RBG1 and RBG0: no normal screen can be displayed)
+    if (__jo_vdp2_rotation_pair)
+        __jo_vdp2_displayed_screens &= JO_RBG0_SCREEN;
+    JO_VDP2_SET_BITS(JO_VDP2_BGON, JO_VDP2_BGON_DISPLAY_MASK, (unsigned short)(__jo_vdp2_displayed_screens |
+                     (__jo_vdp2_rotation_pair && __jo_vdp2_displayed_screens ? JO_VDP2_BGON_RBG1 : 0)));
     jo_vdp2_update_cycle_patterns();
 }
 
@@ -1528,6 +1546,30 @@ static volatile bool                __jo_vdp2_rparams_dirty = false;
 static unsigned int                 __jo_vdp2_rparams_offset = 0;
 static unsigned int                 __jo_vdp2_ktable_offset[2] = {0, 0};
 
+/** @brief The depths of RBG0 with RBG1 (see jo_vdp2_set_pair_columns()): rows of a column of the screen, one after the other. The VDP2
+ *  reads a depth for each pixel, the rows far from the middle have no pixel (RBG1 is seen) */
+# define JO_VDP2_PAIR_ROWS                  (8)
+/** @brief The tables in RAM: waiting for their image (3 at most), being made */
+# define JO_VDP2_PAIR_TABLES                (4)
+/** @brief The fraction of KAst: the step from a line to the next one is rounded to 1 / 1024 */
+# define JO_VDP2_PAIR_ROW_MARGIN            (JO_FIXED_1 / 64)
+
+typedef unsigned int                jo_vdp2_pair_columns[JO_VDP2_PAIR_COLUMNS][JO_VDP2_PAIR_ROWS];
+
+typedef struct
+{
+    jo_vdp2_pair_columns            columns;
+    unsigned int                    lines[JO_VDP2_PAIR_LINES];
+}                                   jo_vdp2_pair_depths;
+
+/** @brief In the VRAM, in a bank of its own. The VDP2 reads this bank for each pixel: the CPUs would wait for whole images to write in it,
+ *  so the columns are copied in the VBLANK of their image */
+static jo_vdp2_pair_depths          *__jo_vdp2_pair_depths = JO_NULL;
+static jo_vdp2_pair_columns         *__jo_vdp2_pair_tables = JO_NULL;
+static int                          __jo_vdp2_pair_table = 0;
+/** @brief The columns set by the current frame */
+static const unsigned int           *__jo_vdp2_frame_pair_columns = JO_NULL;
+
 /** @brief States of the frames waiting for their image (see __jo_vdp2_end_frame()): the CPUs are 2 to 3 frames ahead of
  *  the image displayed at most */
 # define JO_VDP2_FRAME_STATES               (4)
@@ -1539,6 +1581,7 @@ typedef struct
     unsigned int                    dirty;          // Registers (bits of jo_vdp2_frame_register())
     bool                            rparams;        // The rotation parameters
     const jo_color                  *all_colors;    // JO_NULL, or the ones of jo_vdp2_set_all_colors()
+    const unsigned int              *pair_columns;
     unsigned int                    colors_end;     // Colors (jo_palette_set_colors()) until this counter
     unsigned int                    cells_end;      // Text (jo_printf()) until this counter
     unsigned short                  registers[JO_VDP2_FRAME_REGISTERS];
@@ -1659,7 +1702,7 @@ void                                __jo_vdp2_end_frame(void)
     int                             n;
     int                             i;
 
-    if (!__jo_vdp2_frame_dirty && !__jo_vdp2_frame_rparams && !__jo_vdp2_frame_cram && !__jo_vdp2_frame_text)
+    if (!__jo_vdp2_frame_dirty && !__jo_vdp2_frame_rparams && __jo_vdp2_frame_pair_columns == JO_NULL && !__jo_vdp2_frame_cram && !__jo_vdp2_frame_text)
         return;
     sr = __jo_core_disable_interrupts();
     if (__jo_vdp2_frame_count < JO_VDP2_FRAME_STATES)
@@ -1668,6 +1711,7 @@ void                                __jo_vdp2_end_frame(void)
         JO_ZERO(state->dirty);
         state->rparams = false;
         state->all_colors = JO_NULL;
+        state->pair_columns = JO_NULL;
         ++__jo_vdp2_frame_count;
     }
     else
@@ -1686,6 +1730,9 @@ void                                __jo_vdp2_end_frame(void)
         state->rparams = true;
         jo_memcpy(state->rparam, __jo_vdp2_rparams, sizeof(state->rparam));
     }
+    if (__jo_vdp2_frame_pair_columns != JO_NULL)
+        state->pair_columns = __jo_vdp2_frame_pair_columns;
+    __jo_vdp2_frame_pair_columns = JO_NULL;
     if (__jo_vdp2_frame_all_colors != JO_NULL)
         state->all_colors = __jo_vdp2_frame_all_colors;
     __jo_vdp2_frame_all_colors = JO_NULL;
@@ -1752,6 +1799,7 @@ void                                jo_vdp2_set_all_colors(const jo_color * cons
 static void                         jo_vdp2_frame_vblank(void)
 {
     const jo_vdp2_frame_state       *state;
+    const unsigned int              *pair_columns;
     unsigned int                    tag;
     unsigned int                    bits;
     int                             n;
@@ -1759,6 +1807,7 @@ static void                         jo_vdp2_frame_vblank(void)
 
     if (__jo_vdp2_frame_count == 0 || !__jo_vdp1_displayed_frame_changed(&tag))
         return;
+    pair_columns = JO_NULL;
     // The states of this frame and of the frames before it (a frame whose image was never displayed: with the next one)
     while (__jo_vdp2_frame_count > 0)
     {
@@ -1772,6 +1821,8 @@ static void                         jo_vdp2_frame_vblank(void)
                         state->registers[jo_vdp2_frame_register_slot(n) + i];
         if (state->rparams && rbg0_rtable != JO_NULL)
             jo_memcpy((void *)(JO_VDP2_VRAM + __jo_vdp2_rparams_offset), state->rparam, 2 * JO_VDP2_RPARAM_SIZE);
+        if (state->pair_columns != JO_NULL)
+            pair_columns = state->pair_columns;
         if (state->all_colors != JO_NULL)
             jo_vdp2_write_all_colors(state->all_colors);
         jo_vdp2_apply_colors(state->colors_end);
@@ -1782,6 +1833,8 @@ static void                         jo_vdp2_frame_vblank(void)
         __jo_vdp2_frame_first = (__jo_vdp2_frame_first + 1) & (JO_VDP2_FRAME_STATES - 1);
         --__jo_vdp2_frame_count;
     }
+    if (pair_columns != JO_NULL && __jo_vdp2_pair_depths != JO_NULL)
+        jo_dma_copy(pair_columns, __jo_vdp2_pair_depths->columns, sizeof(__jo_vdp2_pair_depths->columns));
 }
 
 void                                __jo_vdp2_set_colors(const unsigned int index, const jo_color * const colors, const int count)
@@ -6570,6 +6623,153 @@ bool                                    jo_vdp2_set_column_scroll(const int * co
     JO_VDP2_SET(JO_VDP2_VCSTAL, offset & JO_VDP2_TABLE_ADDRESS_LOW_MASK);
     JO_VDP2_SET_BITS(JO_VDP2_SCRCTL, JO_VDP2_SCRCTL_VERTICAL_CELL_SCROLL, JO_VDP2_SCRCTL_VERTICAL_CELL_SCROLL);
     return (true);
+}
+
+/** @brief NBG0 (jo_printf()) before RBG1, which takes its registers */
+static jo_vdp2_screen                   __jo_vdp2_pair_nbg0;
+
+/** @brief The cells and the pages (4 x 4) of RBG1
+ *  @return The bank of its pages for MPOFR
+ */
+static unsigned int                     jo_vdp2_set_pair_back(const jo_vdp2_rotation_plane * const plane)
+{
+    unsigned int                        size;
+    unsigned int                        page;
+    int                                 i;
+
+    __jo_vdp2_screens[JO_VDP2_SCREEN_NBG0].palette = (unsigned char)(plane->colors16 ? plane->palette_id : 0);
+    jo_vdp2_set_character_mode(JO_VDP2_SCREEN_NBG0, plane->colors16 ? JO_VDP2_COLOR_16 : JO_VDP2_COLOR_256, plane->large_cells);
+    jo_vdp2_set_cell(JO_VDP2_SCREEN_NBG0, plane->cells, JO_VDP2_PATTERN_1WORD | JO_VDP2_PATTERN_12BIT);
+    jo_vdp2_set_plane_size(JO_VDP2_SCREEN_NBG0, 0);
+    size = plane->large_cells ? JO_VDP2_PAGE_CELLS * JO_VDP2_PAGE_CELLS / 2 : JO_VDP2_PAGE_CELLS * JO_VDP2_PAGE_CELLS * 2;
+    for (JO_ZERO(i); i < JO_COUNT_OF(plane->pages); i += 2)
+    {
+        page = jo_vdp2_vram_offset(plane->pages[i]) / size;
+        jo_vdp2_shadow_set(JO_VDP2_REG_INDEX(JO_VDP2_MPABRB) + i / 2, (unsigned short)(((jo_vdp2_vram_offset(plane->pages[i + 1]) / size &
+                                                                                          JO_VDP2_MAP_ADDRESS_MASK) << 8) | (page & JO_VDP2_MAP_ADDRESS_MASK)));
+    }
+    return (page >> 6);
+}
+
+bool                                    jo_vdp2_enable_rotation_pair(const unsigned char * const picture, const int palette_id,
+                                                                     const jo_vdp2_rotation_plane * const back)
+{
+    unsigned char                       banks[4] = {JO_VDP2_ROTATION_DATA_CHARACTER, JO_VDP2_ROTATION_DATA_COEFFICIENT, 0, 0};
+    jo_vdp2_screen                      *s;
+
+#ifdef JO_DEBUG
+    if (jo_vdp2_bank_of(jo_vdp2_vram_offset(picture)) != JO_VDP2_PAIR_PICTURE_BANK ||
+        jo_vdp2_bank_of(jo_vdp2_vram_offset(back->cells)) != JO_VDP2_PAIR_BACK_CELLS_BANK ||
+        jo_vdp2_bank_of(jo_vdp2_vram_offset(back->pages[0])) != JO_VDP2_PAIR_BACK_MAP_BANK)
+    {
+        jo_core_error("Wrong banks (see jo_vdp2_enable_rotation_pair())");
+        return (false);
+    }
+#else
+    JO_UNUSED_ARG(picture);
+#endif
+    if (__jo_vdp2_pair_depths == JO_NULL)
+        __jo_vdp2_pair_depths = (jo_vdp2_pair_depths *)jo_vdp2_malloc_bank(JO_VDP2_PAIR_DEPTHS_BANK);
+    if (__jo_vdp2_pair_tables == JO_NULL)
+        __jo_vdp2_pair_tables = (jo_vdp2_pair_columns *)jo_malloc(JO_VDP2_PAIR_TABLES * sizeof(*__jo_vdp2_pair_tables));
+    if (__jo_vdp2_pair_depths == JO_NULL || __jo_vdp2_pair_tables == JO_NULL || !jo_vdp2_malloc_rotation_parameters())
+        return (false);
+    jo_dma_fill32(__jo_vdp2_pair_depths, JO_VDP2_NO_LONG_DEPTH, sizeof(*__jo_vdp2_pair_depths));
+    jo_vdp2_init_rotation_parameters(rbg0_rtable);
+    if (!__jo_vdp2_rotation_pair)
+        __jo_vdp2_pair_nbg0 = __jo_vdp2_screens[JO_VDP2_SCREEN_NBG0];
+    s = &__jo_vdp2_screens[JO_VDP2_SCREEN_RBG0];
+    s->bitmap = true;
+    s->color = JO_VDP2_COLOR_256;
+    JO_ZERO(s->bitmap_size);
+    jo_vdp2_update_character_registers(JO_VDP2_SCREEN_RBG0);
+    JO_VDP2_SET_BITS(JO_VDP2_BMPNB, JO_VDP2_BMPN_PALETTE_MASK, palette_id);
+    JO_VDP2_SET_BITS(JO_VDP2_PLSZ, JO_VDP2_PLANE_SIZE_MASK << JO_VDP2_PLSZ_RB_PLANE_SIZE_SHIFT, 0);
+    JO_VDP2_SET(JO_VDP2_MPOFR, (unsigned short)(jo_vdp2_set_pair_back(back) << 4 | JO_VDP2_PAIR_PICTURE_BANK));
+    JO_VDP2_SET(JO_VDP2_KTAOF, 0);
+    JO_VDP2_SET(JO_VDP2_KTCTL, (unsigned short)(JO_VDP2_KTCTL_ENABLE << 8 | JO_VDP2_KTCTL_LINE_COLORS));
+    JO_VDP2_SET(JO_VDP2_RPMD, JO_VDP2_ROTATION_PARAMETER_A);
+    jo_vdp2_set_rotation_banks(banks);
+    __jo_vdp2_rotation_pair = true;
+    jo_vdp2_set_displayed_screens(JO_RBG0_SCREEN);
+    return (true);
+}
+
+void                                    jo_vdp2_disable_rotation_pair(void)
+{
+    void                                *depths;
+
+    if (!__jo_vdp2_rotation_pair)
+        return ;
+    __jo_vdp2_rotation_pair = false;
+    __jo_vdp2_screens[JO_VDP2_SCREEN_NBG0] = __jo_vdp2_pair_nbg0;
+    jo_vdp2_set_character_mode(JO_VDP2_SCREEN_NBG0, __jo_vdp2_pair_nbg0.color, __jo_vdp2_pair_nbg0.char_size);
+    jo_vdp2_set_plane_size(JO_VDP2_SCREEN_NBG0, __jo_vdp2_pair_nbg0.plane_size);
+    jo_vdp2_set_displayed_screens(screen_flags & ~JO_RBG0_SCREEN);
+    // (not copied any more by the VBLANK, then freed)
+    depths = __jo_vdp2_pair_depths;
+    __jo_vdp2_pair_depths = JO_NULL;
+    __jo_vdp2_frame_pair_columns = JO_NULL;
+    jo_vdp2_free(depths);
+    jo_free(__jo_vdp2_pair_tables);
+    __jo_vdp2_pair_tables = JO_NULL;
+}
+
+void                                    jo_vdp2_set_pair_columns(const unsigned int * const depths, const int height)
+{
+    unsigned int                        *middle;
+    unsigned int                        depth;
+    unsigned int                        step;
+    unsigned int                        seen;
+    unsigned int                        sr;
+    int                                 column;
+    int                                 row;
+
+    if (!__jo_vdp2_rotation_pair)
+        return ;
+    if (++__jo_vdp2_pair_table == JO_VDP2_PAIR_TABLES)
+        JO_ZERO(__jo_vdp2_pair_table);
+    middle = __jo_vdp2_pair_tables[__jo_vdp2_pair_table][0] + JO_VDP2_PAIR_ROWS / 2;
+    for (JO_ZERO(column); column < JO_VDP2_PAIR_COLUMNS; ++column)
+    {
+        depth = depths[column];
+        // (the texels of a row at this depth)
+        step = (depth & JO_VDP2_LONG_DEPTH_MASK) * (JO_TV_HEIGHT / JO_VDP2_PAIR_ROWS);
+        JO_ZERO(seen);
+        for (JO_ZERO(row); row < JO_VDP2_PAIR_ROWS / 2; ++row)
+        {
+            if (seen >= (unsigned int)JO_INT_TO_FIXED(height))
+                depth = JO_VDP2_NO_LONG_DEPTH;
+            middle[row] = depth;
+            middle[-1 - row] = depth;
+            seen += step;
+        }
+        middle += JO_VDP2_PAIR_ROWS;
+    }
+    sr = __jo_core_disable_interrupts();
+    if (jo_vdp2_in_frame(sr))
+        __jo_vdp2_frame_pair_columns = __jo_vdp2_pair_tables[__jo_vdp2_pair_table][0];
+    else
+        jo_dma_copy(__jo_vdp2_pair_tables[__jo_vdp2_pair_table], __jo_vdp2_pair_depths->columns, sizeof(__jo_vdp2_pair_depths->columns));
+    __jo_core_restore_interrupts(sr);
+}
+
+void                                    jo_vdp2_set_pair_lines(const unsigned int * const depths)
+{
+    if (!__jo_vdp2_rotation_pair)
+        return ;
+    jo_dma_copy(depths, __jo_vdp2_pair_depths->lines, sizeof(__jo_vdp2_pair_depths->lines));
+}
+
+void                                    jo_vdp2_set_pair_rotation(jo_vdp2_rotation_parameter * const front, jo_vdp2_rotation_parameter * const back)
+{
+    if (!__jo_vdp2_rotation_pair)
+        return ;
+    jo_vdp2_rotation_set_long_depths(front, __jo_vdp2_pair_depths->columns[0], 0, JO_INT_TO_FIXED(JO_VDP2_PAIR_ROWS));
+    front->kast += JO_VDP2_PAIR_ROW_MARGIN;
+    front->dkast = JO_INT_TO_FIXED(JO_VDP2_PAIR_ROWS) / JO_TV_HEIGHT;
+    jo_vdp2_rotation_set_long_depths(back, __jo_vdp2_pair_depths->lines, 1, 0);
+    jo_vdp2_set_rotation(front, back);
 }
 
 void                                    jo_core_set_screen_palette(const int palette_id)

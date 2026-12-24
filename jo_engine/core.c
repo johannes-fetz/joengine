@@ -1072,7 +1072,8 @@ void            __jo_core_error(char *message, const char *function)
     }
     // (the text and the bitmap of NBG1 are in the VRAM of the frame buffer: hidden by it)
     jo_vdp2_stop_framebuffer();
-    // (no text when RBG0 reads the 4 banks)
+    // (no text with RBG0 and RBG1, nor when RBG0 reads the 4 banks)
+    jo_vdp2_disable_rotation_pair();
     jo_vdp2_disable_rotation_screen();
 #ifdef JO_COMPILE_WITH_PRINTF_SUPPORT
 
