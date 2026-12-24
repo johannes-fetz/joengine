@@ -169,6 +169,31 @@ static  __jo_force_inline void      jo_color_cycle(jo_color * const colors, cons
  */
 void                                jo_color_gradient(const jo_color_stop * const stops, const int count, jo_color * const colors, const int length);
 
+/** @brief Tables of colors for the places of a grid (a color for each place of a lamp, for each hour of the day...) */
+typedef struct
+{
+    /** @brief columns x rows tables of colors_count colors, line by line */
+    const jo_color                  *tables;
+    int                             columns;
+    int                             rows;
+    int                             colors_count;
+    /** @brief true: the first column comes again after the last one, the first row too (the hours of a day, a wave) */
+    bool                            repeated;
+}                                   jo_color_grid;
+
+/** @brief The colors of a place between the ones of a grid: its 4 tables around the place, mixed
+ *  @param grid Tables
+ *  @param x Place, 16.16: 0 is the first column, JO_INT_TO_FIXED(columns - 1) the last one (repeated: less than JO_INT_TO_FIXED(columns))
+ *  @param y The same for the rows
+ *  @param first The colors to make: from this one (a work for each CPU: jo_core_split_rows())
+ *  @param end To the one before this one
+ *  @param colors The table to fill (its colors first to end - 1)
+ *  @remarks A picture lit by a lamp that moves (Compiler/COMMON/jo_relight.py): each color stands for the texels that answer to the
+ *  lamp the same way. The table then goes to jo_vdp2_set_all_colors()
+ */
+void                                jo_color_grid_get(const jo_color_grid * const grid, const jo_fixed x, const jo_fixed y, const int first, const int end,
+                                                      jo_color * const colors);
+
 /** @brief The hues of a turn of the color wheel (see jo_color_hue_rgb()): 256 steps from a color of the wheel to the next */
 # define JO_COLOR_HUE_TURN              (1536)
 

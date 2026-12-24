@@ -2851,6 +2851,85 @@ jo_color                            jo_color_hue(const int hue)
     return (JO_COLOR_RGB(r, g, b));
 }
 
+/** @brief The parts of the mix of jo_color_grid_get(): 5 bits, the room of a component beside the next one */
+# define JO_COLOR_GRID_PARTS            (32)
+/** @brief A color with a room after each component: green goes to the high half */
+# define JO_COLOR_GRID_LOW              (0x7C1F)
+# define JO_COLOR_GRID_GREEN            (0x03E0)
+# define JO_COLOR_GRID_HALF             (0x02004010)
+
+static  __jo_force_inline unsigned int  jo_color_spread(const unsigned int color)
+{
+    return ((color & JO_COLOR_GRID_LOW) | ((color & JO_COLOR_GRID_GREEN) << 16));
+}
+
+/** @brief A place in a grid of colors: the 4 tables around it, how much each one counts */
+typedef struct
+{
+    const jo_color                  *tables[4];
+    unsigned int                    parts[4];
+}                                   jo_color_grid_place;
+
+static void                         jo_color_grid_find(const jo_color_grid * const grid, const jo_color * const tables, const jo_fixed x, const jo_fixed y,
+                                                       jo_color_grid_place * const place)
+{
+    int                             column;
+    int                             row;
+    int                             right;
+    int                             down;
+    int                             last;
+    int                             next;
+
+    last = grid->repeated ? 0 : 1;
+    right = JO_CLAMP(x, 0, JO_INT_TO_FIXED(grid->columns - last) - 1);
+    down = JO_CLAMP(y, 0, JO_INT_TO_FIXED(grid->rows - last) - 1);
+    column = jo_fixed2int(right);
+    row = jo_fixed2int(down);
+    right = ((right & (JO_FIXED_1 - 1)) * JO_COLOR_GRID_PARTS + JO_FIXED_1 / 2) >> 16;
+    down = ((down & (JO_FIXED_1 - 1)) * JO_COLOR_GRID_PARTS + JO_FIXED_1 / 2) >> 16;
+    place->parts[3] = (unsigned int)(right * down + JO_COLOR_GRID_PARTS / 2) / JO_COLOR_GRID_PARTS;
+    place->parts[2] = (unsigned int)down - place->parts[3];
+    place->parts[1] = (unsigned int)right - place->parts[3];
+    place->parts[0] = JO_COLOR_GRID_PARTS - place->parts[1] - place->parts[2] - place->parts[3];
+    place->tables[0] = tables + (row * grid->columns + column) * grid->colors_count;
+    next = (column + 1 < grid->columns ? 1 : 1 - grid->columns) * grid->colors_count;
+    place->tables[2] = place->tables[0] + (row + 1 < grid->rows ? 1 : 1 - grid->rows) * grid->columns * grid->colors_count;
+    place->tables[1] = place->tables[0] + next;
+    place->tables[3] = place->tables[2] + next;
+}
+
+void                                jo_color_grid_get(const jo_color_grid * const grid, const jo_fixed x, const jo_fixed y, const int first, const int end,
+                                                      jo_color * const colors)
+{
+    const jo_color                  *top;
+    const jo_color                  *bottom;
+    const jo_color                  *top_right;
+    const jo_color                  *bottom_right;
+    const jo_color                  *stop;
+    jo_color                        *out;
+    unsigned int                    sum;
+    unsigned int                    part[4];
+    jo_color_grid_place             place;
+
+    jo_color_grid_find(grid, grid->tables, x, y, &place);
+    top = place.tables[0] + first;
+    top_right = place.tables[1] + first;
+    bottom = place.tables[2] + first;
+    bottom_right = place.tables[3] + first;
+    part[0] = place.parts[0];
+    part[1] = place.parts[1];
+    part[2] = place.parts[2];
+    part[3] = place.parts[3];
+    out = colors + first;
+    for (stop = top + end - first; top < stop;)
+    {
+        sum = jo_color_spread(*top++) * part[0] + jo_color_spread(*top_right++) * part[1] + jo_color_spread(*bottom++) * part[2] +
+            jo_color_spread(*bottom_right++) * part[3] + JO_COLOR_GRID_HALF;
+        sum /= JO_COLOR_GRID_PARTS;
+        *out++ = (jo_color)((sum & JO_COLOR_GRID_LOW) | ((sum >> 16) & JO_COLOR_GRID_GREEN));
+    }
+}
+
 void                                jo_color_gradient(const jo_color_stop * const stops, const int count, jo_color * const colors, const int length)
 {
     int                             stop;
