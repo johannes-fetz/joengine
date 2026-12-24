@@ -1352,6 +1352,30 @@ unsigned short          *jo_vdp2_show_cells(const jo_scroll_screen screen, const
  */
 void                    jo_vdp2_move_printf_to_nbg2(void);
 
+/** @brief A line of NBG0 or NBG1 (16.16) */
+typedef struct
+{
+    /** @brief The texel of the first pixel of the line */
+    int                             x;
+    int                             y;
+    /** @brief Texels from a pixel to the next one (8 bits after the point) */
+    int                             zoom;
+}                                   jo_vdp2_line_position;
+
+/** @brief Place and zoom each line of a scroll screen: a floor, a road, a face without perspective, a tube
+ *  @param screen JO_NBG0_SCREEN or JO_NBG1_SCREEN
+ *  @param lines The lines of the screen, from the top (JO_NULL: back to a scroll screen without lines)
+ *  @param count Lines count (JO_VDP2_LINE_POSITIONS at most; the lines after them are not changed)
+ *  @param max_zoom The largest zoom of the lines: 1 in all cases, 2 with 16 or 256 colors, 4 with 16 colors. Over 1, the VDP2
+ *  reads more: JO_FIXED_1 when no line needs it
+ *  @return false if the memory of the VDP2 is full
+ *  @remarks Copied, and applied with the image of the frame: call it at each frame where a line changes
+ *  @remarks A line reads 1 line of the picture
+ */
+bool                    jo_vdp2_set_line_positions(const jo_scroll_screen screen, const jo_vdp2_line_position * const lines, const int count,
+                                                   const jo_fixed max_zoom);
+# define JO_VDP2_LINE_POSITIONS     (256)
+
 #ifdef __cplusplus
 }
 #endif

@@ -694,6 +694,8 @@ static void                         jo_vdp2_flush_now(void)
 # define JO_VDP2_LINE_SCROLL_HORIZONTAL (0x02)
 /** @brief SCRCTL: NBG0 vertical line scroll bit (shifted by JO_VDP2_SCRCTL_NBG1_SHIFT for NBG1) */
 # define JO_VDP2_LINE_SCROLL_VERTICAL   (0x04)
+/** @brief SCRCTL: NBG0 horizontal zoom per line bit */
+# define JO_VDP2_LINE_ZOOM              (0x08)
 
 typedef struct
 {
@@ -709,6 +711,7 @@ typedef struct
     unsigned short                  bitmap_size;    // See JO_VDP2_SIZE
     jo_fixed                           zoom_x;
     jo_fixed                           zoom_y;
+    jo_fixed                           line_zoom;      // The largest zoom of its lines (see jo_vdp2_set_line_positions())
 }                                   jo_vdp2_screen;
 
 static jo_vdp2_screen               __jo_vdp2_screens[JO_VDP2_SCREEN_COUNT];
@@ -955,6 +958,18 @@ static unsigned int                 jo_vdp2_bank_of(const unsigned int offset)
     return (bank);
 }
 
+/** @brief The largest horizontal reduction of a screen: the one of its zoom or of its lines
+ *  @param s Screen configuration
+ *  @return Texels per pixel read by the VDP2 (over JO_FIXED_1: a reduction)
+ */
+static  __jo_force_inline jo_fixed  jo_vdp2_reduction(const jo_vdp2_screen *s)
+{
+    jo_fixed                        zoom;
+
+    zoom = JO_MAX(s->zoom_x, s->line_zoom);
+    return (__jo_screen.hires ? JO_DIV_BY_2(zoom) : zoom);
+}
+
 /** @brief Get the VRAM accesses needed to read the characters of a screen
  *  @param s Screen configuration
  *  @return Number of access slots (more colors or a reduction need more accesses)
@@ -967,7 +982,7 @@ static unsigned int                 jo_vdp2_character_access_count(const jo_vdp2
 
     count = counts[s->color > 4 ? 4 : s->color];
     // Reduction needs more accesses
-    zoom = __jo_screen.hires ? JO_DIV_BY_2(s->zoom_x) : s->zoom_x;
+    zoom = jo_vdp2_reduction(s);
     if (zoom > JO_FIXED_2)
         count <<= 2;
     else if (zoom > JO_FIXED_1)
@@ -983,7 +998,7 @@ static unsigned int                 jo_vdp2_pattern_name_access_count(const jo_v
 {
     jo_fixed                        zoom;
 
-    zoom = __jo_screen.hires ? JO_DIV_BY_2(s->zoom_x) : s->zoom_x;
+    zoom = jo_vdp2_reduction(s);
     return (zoom > JO_FIXED_2 ? 4 : zoom > JO_FIXED_1 ? 2 : 1);
 }
 
@@ -1302,7 +1317,7 @@ static void                         jo_vdp2_set_zoom(const int n, jo_fixed x, jo
         if (__jo_screen.interlace)
             y = JO_DIV_BY_2(y);
     }
-    max = x > y ? x : y;
+    max = JO_MAX(x > y ? x : y, jo_vdp2_reduction(&__jo_vdp2_screens[n]));
     // Reduction above 1:1 needs the reduction enable bits (1/2 or 1/4)
     JO_ZERO(ctl);
     if (max > JO_FIXED_2)
@@ -6186,6 +6201,61 @@ unsigned short                          *jo_vdp2_show_cells(const jo_scroll_scre
         pages[x] = map;
     jo_vdp2_set_screen_cells(screen, vram, pages, false, palette_id);
     return (map);
+}
+
+/** @brief Tables of a line or column effect: the frames waiting and the one displayed */
+# define JO_VDP2_EFFECT_TABLES          (JO_VDP2_FRAME_STATES + 1)
+
+/** @brief The line positions of NBG0 and NBG1: their tables, the one of the last frame */
+static jo_vdp2_line_position            *__jo_vdp2_line_tables[2] = {JO_NULL, JO_NULL};
+static int                              __jo_vdp2_line_table[2] = {0, 0};
+
+/** @brief The registers of the screens NBG0 and NBG1 for their lines */
+static void                             jo_vdp2_update_line_mode(const int n, const unsigned int mode, const jo_fixed max_zoom)
+{
+    JO_VDP2_SET_BITS(JO_VDP2_SCRCTL, JO_VDP2_SCRCTL_NBG0_MASK << JO_MULT_BY_8(n), mode << JO_MULT_BY_8(n));
+    if (__jo_vdp2_screens[n].line_zoom == max_zoom)
+        return;
+    __jo_vdp2_screens[n].line_zoom = max_zoom;
+    jo_vdp2_set_zoom(n, __jo_vdp2_screens[n].zoom_x, __jo_vdp2_screens[n].zoom_y);
+}
+
+bool                                    jo_vdp2_set_line_positions(const jo_scroll_screen screen, const jo_vdp2_line_position * const lines, const int count,
+                                                                   const jo_fixed max_zoom)
+{
+    jo_vdp2_line_position               *table;
+    bool                                was;
+    int                                 n;
+
+    n = jo_vdp2_screen_number(screen);
+    if (n > JO_VDP2_SCREEN_NBG1)
+        return (false);
+    if (lines == JO_NULL)
+    {
+        if (__jo_vdp2_line_tables[n] == JO_NULL)
+            return (true);
+        // (the VDP2 stops reading the table before it is freed)
+        was = jo_vdp2_now_begin();
+        jo_vdp2_update_line_mode(n, 0, 0);
+        jo_vdp2_now_end(was);
+        jo_vdp2_free(__jo_vdp2_line_tables[n]);
+        __jo_vdp2_line_tables[n] = JO_NULL;
+        return (true);
+    }
+    if (__jo_vdp2_line_tables[n] == JO_NULL)
+    {
+        __jo_vdp2_line_tables[n] = (jo_vdp2_line_position *)jo_vdp2_malloc(JO_VDP2_RAM_LINE_SCROLL, JO_VDP2_EFFECT_TABLES * JO_VDP2_LINE_POSITIONS * sizeof(*lines));
+        if (__jo_vdp2_line_tables[n] == JO_NULL)
+            return (false);
+        jo_dma_fill32(__jo_vdp2_line_tables[n], 0, JO_VDP2_EFFECT_TABLES * JO_VDP2_LINE_POSITIONS * sizeof(*lines));
+    }
+    if (++__jo_vdp2_line_table[n] >= JO_VDP2_EFFECT_TABLES)
+        JO_ZERO(__jo_vdp2_line_table[n]);
+    table = __jo_vdp2_line_tables[n] + __jo_vdp2_line_table[n] * JO_VDP2_LINE_POSITIONS;
+    jo_memcpy(table, lines, (unsigned int)JO_CLAMP(count, 0, JO_VDP2_LINE_POSITIONS) * sizeof(*lines));
+    jo_vdp2_set_line_scroll_table(n, table);
+    jo_vdp2_update_line_mode(n, JO_VDP2_LINE_SCROLL_HORIZONTAL | JO_VDP2_LINE_SCROLL_VERTICAL | JO_VDP2_LINE_ZOOM, max_zoom);
+    return (true);
 }
 
 void                                    jo_core_set_screen_palette(const int palette_id)
