@@ -3306,18 +3306,8 @@ extern void                                 __jo_3d_transform_loop(const jo_fixe
    unit, the screen position, its outcode (JO_3D_CODE_LEFT 1, RIGHT 2, TOP 4, BOTTOM 8, GUARD 16, see jo_3d_screen_code()),
    then the packed vertex (very far outside of the screen: the view space position in the parallel array, VIEW 64) */
 __asm__(
-"    .macro FINISH\n"
-"    mov.l 7f, r6\n"                     /* division unit */
-"    mov.l @(28, r14), r5\n"             /* cy */
-"    mov.l @(20, r6), r0\n"              /* DVDNTL: the quotient */
-"    dmuls.l r11, r0\n"
-"    mov.l @(24, r14), r6\n"             /* cx */
-"    sts mach, r4\n"
-"    dmuls.l r12, r0\n"
-"    add r6, r4\n"
+"    .macro SCREEN_CODE\n"
 "    mov.l @(32, r14), r6\n"             /* right */
-"    sts mach, r0\n"
-"    add r0, r5\n"
 "    mov #0, r0\n"
 "    cmp/hi r6, r4\n"                    /* outside horizontally (x < 0 or x > right) */
 "    bf 1f\n"
@@ -3377,7 +3367,21 @@ __asm__(
 "    mov.l r11, @r6\n"
 "    mov.l r12, @(4, r6)\n"
 "    or #64, r0\n"
-"11: shll16 r4\n"                        /* the packed vertex */
+"11:\n"
+"    .endm\n"
+"    .macro FINISH\n"
+"    mov.l 7f, r6\n"                     /* division unit */
+"    mov.l @(28, r14), r5\n"             /* cy */
+"    mov.l @(20, r6), r0\n"              /* DVDNTL: the quotient */
+"    dmuls.l r11, r0\n"
+"    mov.l @(24, r14), r6\n"             /* cx */
+"    sts mach, r4\n"
+"    dmuls.l r12, r0\n"
+"    add r6, r4\n"
+"    sts mach, r0\n"
+"    add r0, r5\n"
+"    SCREEN_CODE\n"
+"    shll16 r4\n"                        /* the packed vertex */
 "    extu.w r5, r5\n"
 "    or r5, r4\n"
 "    mov.l r4, @r13\n"
@@ -3386,39 +3390,11 @@ __asm__(
 "    or r0, r7\n"
 "    mov.l r7, @(4, r13)\n"
 "    .endm\n"
-"    .macro MAKE_VERTEX rotate\n"
-"    .if \\rotate\n"
-     /* x, y, z = columns . vertex (bits 47 to 16 of the 64 bits sums) */
-"    clrmac\n"
-"    mac.l @r8+, @r10+\n"
-"    mac.l @r8+, @r10+\n"
-"    mac.l @r8+, @r10+\n"
-"    add #-12, r8\n"
-"    sts mach, r0\n"
-"    sts macl, r1\n"
-"    clrmac\n"
-"    mac.l @r8+, @r10+\n"
-"    mac.l @r8+, @r10+\n"
-"    mac.l @r8+, @r10+\n"
-"    xtrct r0, r1\n"
-"    add #-12, r8\n"
-"    sts mach, r0\n"
-"    sts macl, r2\n"
-"    clrmac\n"
-"    mac.l @r8+, @r10+\n"
-"    mac.l @r8+, @r10+\n"
-"    mac.l @r8+, @r10+\n"
-"    xtrct r0, r2\n"
-"    add #-36, r10\n"
-"    sts mach, r0\n"
-"    sts macl, r3\n"
-"    xtrct r0, r3\n"
-"    .else\n"
-     /* x, y, z: the vertex rotated by the DSP (r10 unused) */
+"    .macro MAKE_VERTEX\n"
+     /* x, y, z: the vertex rotated by the DSP, or that needs no rotation */
 "    mov.l @r8+, r1\n"
 "    mov.l @r8+, r2\n"
 "    mov.l @r8+, r3\n"
-"    .endif\n"
      /* r4 and r5 are free until FINISH. Separate each translation load from its use. */
 "    mov.l @(0, r14), r0\n"
 "    mov.l @(4, r14), r4\n"
@@ -3427,11 +3403,10 @@ __asm__(
 "    add r4, r2\n"
 "    add r5, r3\n"
 "    .endm\n"
-"    .macro TRANSFORM_LOOP name, rotate\n"
 "    .text\n"
 "    .align 2\n"
-"    .global \\name\n"
-"\\name:\n"
+"    .global ___jo_3d_project_loop\n"
+"___jo_3d_project_loop:\n"
 "    mov.l r8, @-r15\n"
 "    mov.l r9, @-r15\n"
 "    mov.l r10, @-r15\n"
@@ -3441,31 +3416,25 @@ __asm__(
 "    mov.l r14, @-r15\n"
 "    sts.l pr, @-r15\n"
 "    add #-16, r15\n"                    /* scratch vertex and view position */
-"    .if \\rotate\n"
-"    mov r4, r10\n"
-"    .else\n"
 "    mov #0, r10\n"                     /* no previous projected depth */
-"    .endif\n"
 "    mov r5, r8\n"
 "    mov r6, r9\n"
 "    mov r7, r14\n"
      /* There is no pending projection before the first vertex. */
-"    MAKE_VERTEX \\rotate\n"
+"    MAKE_VERTEX\n"
 "    bra 17f\n"
 "    mov #0, r7\n"
 "5:\n"
-"    MAKE_VERTEX \\rotate\n"
+"    MAKE_VERTEX\n"
 "    FINISH\n"
 "17:\n"
      /* behind the near plane: the slow path */
 "    mov.l @(12, r14), r0\n"
 "    cmp/ge r3, r0\n"
 "    bt 8f\n"
-"    .if \\rotate == 0\n"
 "    cmp/eq r3, r10\n"                  /* the quotient is still valid at the same depth */
 "    bt 14f\n"
 "    mov r3, r10\n"
-"    .endif\n"
      /* k = pd / z in the background: the vertex is pending */
 "    mov.l 7f, r6\n"
 "    mov.l @(16, r14), r0\n"
@@ -3505,9 +3474,7 @@ __asm__(
 "    jsr @r0\n"
 "    mov.l r3, @-r15\n"
 "    add #4, r15\n"
-"    .if \\rotate == 0\n"
 "    mov #0, r10\n"                     /* a slow vertex breaks the run of projected depths */
-"    .endif\n"
      /* (the scratch vertex is finished with the view space x and y of the vertex before: if it was very far outside, its
         view space position was written at the scratch vertex + view_delta, under the stack (the blocks of jo_malloc()
         there were broken). 0, 0: the center of the screen, never very far) */
@@ -3518,9 +3485,181 @@ __asm__(
 "    .align 2\n"
 "7:  .long 0xFFFFFF00\n"
 "10: .long ___jo_3d_project_slow\n"
+);
+
+/*
+** The same with the rotation: x, y, z = columns . vertex (mac.l, bits 47 to 16 of the 64 bits sums).
+**
+** On a console a mac.l keeps the multiplier for 4 cycles and the program waits for its sum: the instructions on the
+** registers put after each mac.l are free. They pack and write the vertex before the pending one, and add the
+** translation. So 3 vertices are in the loop: r8 is transformed, the division of r11/r12/r7 (view space x, y, z; output
+** r13) runs, and r4/r5/r6 (screen x, y, second word; output r0) wait to be written.
+** The first vertex and the vertex after one of the slow path have nothing before them: 0, 0 is projected (the center of the
+** screen) and written in the scratch vertex of the stack frame.
+*/
+__asm__(
+"    .macro WRITE_VERTEX to\n"
+"    shll16 r4\n"
+"    extu.w r5, r5\n"
+"    or r5, r4\n"
+"    mov.l r4, @\\to\n"
+"    mov.l r6, @(4, \\to)\n"
 "    .endm\n"
-"    TRANSFORM_LOOP ___jo_3d_transform_loop, 1\n"
-"    TRANSFORM_LOOP ___jo_3d_project_loop, 0\n"
+     /* r4, r5: the screen position of the pending vertex, from cx in r6, cy in r5 and its first product; r6: its second
+        word when it is on the screen. outside: called for the others */
+"    .macro SCREEN_POSITION outside\n"
+"    sts mach, r4\n"
+"    dmuls.l r12, r0\n"
+"    add r6, r4\n"
+"    mov.l @(32, r14), r6\n"             /* right */
+"    nop\n"
+"    sts mach, r0\n"
+"    cmp/hi r6, r4\n"                    /* x < 0 or x > right */
+"    add r0, r5\n"
+"    mov.l @(36, r14), r6\n"             /* bottom */
+"    bt \\outside\n"
+"    cmp/hi r6, r5\n"
+"    bt \\outside\n"
+"    mov r7, r6\n"
+"    .endm\n"
+"    .text\n"
+"    .align 4\n"
+"    .global ___jo_3d_transform_loop\n"
+"___jo_3d_transform_loop:\n"
+"    mov.l r8, @-r15\n"
+"    mov.l r9, @-r15\n"
+"    mov.l r10, @-r15\n"
+"    mov.l r11, @-r15\n"
+"    mov.l r12, @-r15\n"
+"    mov.l r13, @-r15\n"
+"    mov.l r14, @-r15\n"
+"    sts.l pr, @-r15\n"
+"    add #-16, r15\n"                    /* scratch vertex */
+"    mov r4, r10\n"
+"    mov r5, r8\n"
+"    mov r6, r9\n"
+"    mov r7, r14\n"
+"    mov #0, r11\n"
+"    mov #0, r12\n"
+"    mov r15, r13\n"
+"    mov r15, r0\n"
+"    .align 2\n"
+"5:  clrmac\n"
+"    mac.l @r8+, @r10+\n"
+"    shll16 r4\n"
+"    extu.w r5, r5\n"
+"    mac.l @r8+, @r10+\n"
+"    or r5, r4\n"
+"    mov.l r4, @r0\n"
+"    mac.l @r8+, @r10+\n"
+"    mov.l r6, @(4, r0)\n"
+"    add #-12, r8\n"
+"    mov.l @(0, r14), r5\n"
+"    sts mach, r4\n"
+"    sts macl, r1\n"
+"    clrmac\n"
+"    mac.l @r8+, @r10+\n"
+"    xtrct r4, r1\n"
+"    add r5, r1\n"                       /* x */
+"    mac.l @r8+, @r10+\n"
+"    mov.l @(4, r14), r5\n"
+"    mov #-128, r0\n"
+"    mac.l @r8+, @r10+\n"
+"    add #-12, r8\n"
+"    and r0, r7\n"                       /* the depth of the pending vertex without its outcode */
+"    mov.l 7f, r6\n"                     /* division unit */
+"    sts mach, r4\n"
+"    sts macl, r2\n"
+"    clrmac\n"
+"    mac.l @r8+, @r10+\n"
+"    xtrct r4, r2\n"
+"    add r5, r2\n"                       /* y */
+"    mac.l @r8+, @r10+\n"
+"    mov.l @(8, r14), r5\n"
+"    nop\n"
+"    mac.l @r8+, @r10+\n"
+"    add #-36, r10\n"
+"    mov.l @(20, r6), r0\n"              /* DVDNTL: the quotient of the pending vertex */
+"    mov.l @(24, r14), r6\n"             /* cx */
+"    sts mach, r4\n"
+"    sts macl, r3\n"
+"    dmuls.l r11, r0\n"
+"    xtrct r4, r3\n"
+"    add r5, r3\n"                       /* z */
+"    mov.l @(28, r14), r5\n"             /* cy */
+"    SCREEN_POSITION 20f\n"
+     /* behind the near plane: the slow path */
+"21: mov.l @(12, r14), r0\n"
+"    mov r1, r11\n"
+"    cmp/ge r3, r0\n"
+"    bt 8f\n"
+     /* k = pd / z in the background: the vertex is pending */
+"    mov.l 7f, r1\n"
+"    mov r2, r12\n"
+"    mov.l @(16, r14), r2\n"
+"    mov r3, r7\n"
+"    mov.l r3, @(0, r1)\n"               /* DVSR */
+"    mov.l @(20, r14), r3\n"
+"    mov.l r2, @(16, r1)\n"              /* DVDNTH */
+"    mov.l r3, @(20, r1)\n"              /* DVDNTL: starts the division */
+"    mov r13, r0\n"
+"    mov r9, r13\n"
+"9:  mov.l @(44, r14), r1\n"
+"    nop\n"
+"    cmp/hs r1, r8\n"
+"    bf.s 5b\n"
+"    add #8, r9\n"
+     /* the last 2 vertices */
+"    WRITE_VERTEX r0\n"
+"    mov.l 7f, r6\n"
+"    mov #-128, r0\n"
+"    and r0, r7\n"
+"    mov.l @(20, r6), r0\n"
+"    mov.l @(24, r14), r6\n"
+"    dmuls.l r11, r0\n"
+"    mov.l @(28, r14), r5\n"
+"    SCREEN_POSITION 22f\n"
+"23: WRITE_VERTEX r13\n"
+"    add #16, r15\n"
+"    lds.l @r15+, pr\n"
+"    mov.l @r15+, r14\n"
+"    mov.l @r15+, r13\n"
+"    mov.l @r15+, r12\n"
+"    mov.l @r15+, r11\n"
+"    mov.l @r15+, r10\n"
+"    mov.l @r15+, r9\n"
+"    rts\n"
+"    mov.l @r15+, r8\n"
+"8:  WRITE_VERTEX r13\n"
+"    mov r14, r4\n"
+"    mov r9, r5\n"
+"    mov r1, r6\n"
+"    mov r2, r7\n"
+"    mov.l 10f, r0\n"
+"    jsr @r0\n"
+"    mov.l r3, @-r15\n"
+"    add #4, r15\n"
+"    mov #0, r11\n"
+"    mov #0, r12\n"
+"    mov r15, r13\n"
+"    bra 9b\n"
+"    mov r15, r0\n"
+"20: bsr 30f\n"
+"    nop\n"
+"    bra 21b\n"
+"    nop\n"
+"22: bsr 30f\n"
+"    nop\n"
+"    bra 23b\n"
+"    nop\n"
+     /* outside of the screen: the second word with the outcode */
+"30: SCREEN_CODE\n"
+"    or r0, r7\n"
+"    rts\n"
+"    mov r7, r6\n"
+"    .align 2\n"
+"7:  .long 0xFFFFFF00\n"
+"10: .long ___jo_3d_project_slow\n"
 );
 
 /** @brief Project vertices with no remaining rotation (same loop as __jo_3d_transform_loop(), without the dot products)

@@ -900,6 +900,7 @@ typedef struct
     int                             item_count;
     // The draws: the instances that are not masks, then the ones seen in the floor (indexes of items)
     unsigned char                   *draws;
+    unsigned char                   *seen;          // The ones that can be seen, in this frame (see jo_scene_cull())
     int                             plain_count;
     int                             draw_count;
     int                             slave_count;    // The first draws: the slave CPU, in this frame
@@ -1141,7 +1142,8 @@ bool                                jo_3d_scene_load(jo_level * const level)
             ++tables;
     __jo_scene.lit = tables < (int)light_count;
     __jo_scene.items = (jo_scene_item *)jo_malloc(instance_count * sizeof(*__jo_scene.items));
-    __jo_scene.draws = (unsigned char *)jo_malloc(JO_MULT_BY_2(instance_count));
+    __jo_scene.draws = (unsigned char *)jo_malloc(JO_MULT_BY_4(instance_count));
+    __jo_scene.seen = __jo_scene.draws + JO_MULT_BY_2(instance_count);
     loaded = (jo_3d_model **)jo_malloc(model_count * sizeof(*loaded));
     done = __jo_scene.items != JO_NULL && __jo_scene.draws != JO_NULL && loaded != JO_NULL;
     // (with baked lamps, a polygon lit the same at its 4 corners keeps its gouraud: the engine would draw it with a copy
@@ -1236,93 +1238,121 @@ static jo_3d_mesh                   *jo_scene_mesh_at_distance(const jo_scene_it
     return (item->mesh);
 }
 
-/** @brief Draw an instance (master CPU)
- *  @param item Instance
- *  @param bias The depth bias of the draws around it (INST.depth_bias added to it)
- */
-static __jo_force_inline void       jo_scene_draw_item(const jo_scene_item * const item, const int bias)
+/** @brief A draw distance is set (see jo_3d_scene_set_draw_distance()) */
+static __jo_force_inline bool       jo_scene_has_distances(void)
 {
-    jo_3d_mesh                      *mesh;
+    return ((__jo_scene.far_distance | __jo_scene.near_distance) != 0);
+}
 
-    mesh = item->mesh;
-    if ((__jo_scene.far_distance | __jo_scene.near_distance) != 0 && (mesh = jo_scene_mesh_at_distance(item)) == JO_NULL)
-        return;
-    if (!jo_3d_is_bounding_box_seen(&item->center, &item->half_size))
-        return;
-    if (item->depth_bias != 0)
-        jo_3d_set_depth_bias(bias + item->depth_bias);
-    if (!item->placed)
-        jo_3d_mesh_draw(mesh);
-    else
+/** @brief The instances of the draws [first, last[ that can be seen, in __jo_scene.seen from first
+ *  @param is_seen jo_3d_is_bounding_box_seen() or jo_3d_slave_is_bounding_box_seen()
+ *  @return The end of the instances seen
+ *  @remarks All of them are tested before the first one is drawn: the test and the draw are bigger than the cache together,
+ *           each one was read again from the RAM for each instance
+ */
+static __jo_force_inline int        jo_scene_cull(const int first, const int last,
+                                                  bool (* const is_seen)(const jo_pos3D_fixed * const, const jo_pos3D_fixed * const))
+{
+    const bool                      distances = jo_scene_has_distances();
+    const unsigned char             *draw = __jo_scene.draws + first;
+    const unsigned char * const     end = __jo_scene.draws + last;
+    unsigned char                   *seen = __jo_scene.seen + first;
+    const jo_scene_item             *item;
+
+    for (; draw < end; ++draw)
     {
-        jo_3d_push_matrix();
-        jo_3d_translate_matrix_fixed(item->position.x, item->position.y, item->position.z);
-        jo_3d_rotate_matrix_y(item->yaw);
-        jo_3d_mesh_draw(mesh);
-        jo_3d_pop_matrix();
+        item = &__jo_scene.items[*draw];
+        if ((!distances || jo_scene_mesh_at_distance(item) != JO_NULL) && is_seen(&item->center, &item->half_size))
+            *seen++ = *draw;
     }
-    if (item->depth_bias != 0)
-        jo_3d_set_depth_bias(bias);
+    return ((int)(seen - __jo_scene.seen));
+}
+
+/** @brief The mesh of an instance that can be seen */
+static __jo_force_inline jo_3d_mesh *jo_scene_mesh(const jo_scene_item * const item)
+{
+    return (item->near_mesh != JO_NULL && jo_scene_has_distances() ? jo_scene_mesh_at_distance(item) : item->mesh);
+}
+
+/** @brief Draw the instances of the draws [first, last[ (master CPU)
+ *  @param bias The depth bias of the draws around them (INST.depth_bias added to it)
+ */
+static void                         jo_scene_draw_items(const int first, const int last, const int bias)
+{
+    const int                       seen = jo_scene_cull(first, last, jo_3d_is_bounding_box_seen);
+    const jo_scene_item             *item;
+    int                             i;
+
+    for (i = first; i < seen; ++i)
+    {
+        item = &__jo_scene.items[__jo_scene.seen[i]];
+        if (item->depth_bias != 0)
+            jo_3d_set_depth_bias(bias + item->depth_bias);
+        if (!item->placed)
+            jo_3d_mesh_draw(jo_scene_mesh(item));
+        else
+        {
+            jo_3d_push_matrix();
+            jo_3d_translate_matrix_fixed(item->position.x, item->position.y, item->position.z);
+            jo_3d_rotate_matrix_y(item->yaw);
+            jo_3d_mesh_draw(jo_scene_mesh(item));
+            jo_3d_pop_matrix();
+        }
+        if (item->depth_bias != 0)
+            jo_3d_set_depth_bias(bias);
+    }
 }
 
 /** @brief The draws [first, last[ of the master CPU: the instances, then their reflection */
 static void                         jo_scene_draw_range(const int first, const int last)
 {
-    const int                       plain_last = JO_MIN(last, __jo_scene.plain_count);
-    int                             i;
-
-    for (i = first; i < plain_last; ++i)
-        jo_scene_draw_item(&__jo_scene.items[__jo_scene.draws[i]], __jo_scene.depth_bias);
+    jo_scene_draw_items(first, JO_MIN(last, __jo_scene.plain_count), __jo_scene.depth_bias);
     if (!__jo_scene.reflection || last <= __jo_scene.plain_count)
         return;
     jo_3d_floor_reflection_begin(__jo_scene.floor_y, __jo_scene.reflection_bias);
-    for (i = JO_MAX(first, __jo_scene.plain_count); i < last; ++i)
-        jo_scene_draw_item(&__jo_scene.items[__jo_scene.draws[i]], __jo_scene.reflection_bias);
+    jo_scene_draw_items(JO_MAX(first, __jo_scene.plain_count), last, __jo_scene.reflection_bias);
     jo_3d_floor_reflection_end();
 }
 
 #ifdef JO_COMPILE_WITH_DUAL_CPU_SUPPORT
 
-/** @brief Draw an instance (slave CPU, see jo_scene_draw_item()) */
-static __jo_force_inline void       jo_scene_slave_draw_item(const jo_scene_item * const item, const int bias)
+/** @brief Draw the instances of the draws [first, last[ (slave CPU, see jo_scene_draw_items()) */
+static void                         jo_scene_slave_draw_items(const int first, const int last, const int bias)
 {
-    jo_3d_mesh                      *mesh;
+    const int                       seen = jo_scene_cull(first, last, jo_3d_slave_is_bounding_box_seen);
+    const jo_scene_item             *item;
+    int                             i;
 
-    mesh = item->mesh;
-    if ((__jo_scene.far_distance | __jo_scene.near_distance) != 0 && (mesh = jo_scene_mesh_at_distance(item)) == JO_NULL)
-        return;
-    if (!jo_3d_slave_is_bounding_box_seen(&item->center, &item->half_size))
-        return;
-    if (item->placed && !jo_3d_slave_push_matrix())
-        return;
-    if (item->depth_bias != 0)
-        jo_3d_slave_set_depth_bias(bias + item->depth_bias);
-    if (item->placed)
+    for (i = first; i < seen; ++i)
     {
-        jo_3d_slave_translate_matrix_fixed(item->position.x, item->position.y, item->position.z);
-        jo_3d_slave_rotate_matrix(0, item->yaw, 0);
+        item = &__jo_scene.items[__jo_scene.seen[i]];
+        if (item->placed && !jo_3d_slave_push_matrix())
+            continue;
+        if (item->depth_bias != 0)
+            jo_3d_slave_set_depth_bias(bias + item->depth_bias);
+        if (item->placed)
+        {
+            jo_3d_slave_translate_matrix_fixed(item->position.x, item->position.y, item->position.z);
+            jo_3d_slave_rotate_matrix(0, item->yaw, 0);
+        }
+        jo_3d_slave_mesh_draw(jo_scene_mesh(item));
+        if (item->placed)
+            jo_3d_slave_pop_matrix();
+        if (item->depth_bias != 0)
+            jo_3d_slave_set_depth_bias(bias);
     }
-    jo_3d_slave_mesh_draw(mesh);
-    if (item->placed)
-        jo_3d_slave_pop_matrix();
-    if (item->depth_bias != 0)
-        jo_3d_slave_set_depth_bias(bias);
 }
 
 /** @brief The first draws of the scene (runs on the slave CPU, with the camera of jo_3d_slave_begin()) */
 static void                         jo_scene_slave_draw(void)
 {
     const int                       last = __jo_scene.slave_count;
-    const int                       plain_last = JO_MIN(last, __jo_scene.plain_count);
-    int                             i;
 
-    for (JO_ZERO(i); i < plain_last; ++i)
-        jo_scene_slave_draw_item(&__jo_scene.items[__jo_scene.draws[i]], __jo_scene.depth_bias);
+    jo_scene_slave_draw_items(0, JO_MIN(last, __jo_scene.plain_count), __jo_scene.depth_bias);
     if (!__jo_scene.reflection || last <= __jo_scene.plain_count)
         return;
     jo_3d_slave_floor_reflection_begin(__jo_scene.floor_y, __jo_scene.reflection_bias);
-    for (i = __jo_scene.plain_count; i < last; ++i)
-        jo_scene_slave_draw_item(&__jo_scene.items[__jo_scene.draws[i]], __jo_scene.reflection_bias);
+    jo_scene_slave_draw_items(__jo_scene.plain_count, last, __jo_scene.reflection_bias);
     jo_3d_slave_floor_reflection_end();
 }
 
@@ -1396,7 +1426,7 @@ void                                jo_3d_scene_draw(const int time)
 
     if (__jo_scene.auto_least > 0 && __jo_scene.set_far > 0)
         jo_scene_auto_distance();
-    if ((__jo_scene.far_distance | __jo_scene.near_distance) != 0)
+    if (jo_scene_has_distances())
         jo_3d_get_light_and_eye_in_object(&light, &__jo_scene.eye);
     if (__jo_scene.fade_start > 0 && __jo_scene.far_distance > __jo_scene.fade_start)
         jo_scene_fade();
