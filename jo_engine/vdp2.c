@@ -86,6 +86,9 @@ static int                          *nbg1_scroll_table = JO_NULL;
 static int                          *nbg1_frame_tables = JO_NULL;
 static int                          nbg1_frame_table = 0;
 static int                          *nbg1_vertical_cell_scroll_table = JO_NULL;
+/** @brief The tables of jo_vdp2_set_column_scroll() (NBG0), the one of the last frame */
+static int                          *nbg0_column_tables = JO_NULL;
+static int                          nbg0_column_table = 0;
 //NBG2
 static unsigned short               *nbg2_map = JO_NULL;
 static unsigned char                *nbg2_cell = JO_NULL;
@@ -339,7 +342,7 @@ static bool                         __jo_vdp2_border_back_color = false;
 */
 /** @brief Bits of the frame state (see jo_vdp2_frame_register()): one per register up to the color offsets, then groups
  *  of registers applied together: the line scroll tables (LSTA0U to LSTA1L), the back screen (BKTAU, BKTAL), the screens
- *  displayed (BGON), the zoom reductions and the line scroll modes (ZMCTL, SCRCTL), the VRAM banks and their cycle
+ *  displayed (BGON), the zoom reductions, the line scroll modes and the vertical cell scroll table (ZMCTL to VCSTAL), the VRAM banks and their cycle
  *  patterns (RAMCTL, CYCA0L to CYCB1U: computed with the screens displayed and
  *  their zoom), the windows (WPSX0 to LWTA1L) and the zoom of NBG0 and NBG1 */
 # define JO_VDP2_FRAME_FIRST_GROUP          (24)
@@ -354,7 +357,7 @@ static bool                         __jo_vdp2_border_back_color = false;
 # define JO_VDP2_FRAME_GROUPS               (8)
 # define JO_VDP2_FRAME_LINE_SCROLL_REGISTERS (4)
 # define JO_VDP2_FRAME_BACK_REGISTERS       (2)
-# define JO_VDP2_FRAME_CONTROL_REGISTERS    (2)
+# define JO_VDP2_FRAME_CONTROL_REGISTERS    (4)
 # define JO_VDP2_FRAME_CYCLE_REGISTERS      (9)
 # define JO_VDP2_FRAME_WINDOW_REGISTERS     (16)
 # define JO_VDP2_FRAME_ZOOM_REGISTERS       (4)
@@ -470,7 +473,7 @@ static  __jo_force_inline int       jo_vdp2_frame_register(const unsigned int in
         return ((int)(index - JO_VDP2_REG_INDEX(JO_VDP2_CLOFEN)) + 14);
     if (index == JO_VDP2_REG_INDEX(JO_VDP2_BGON))
         return (JO_VDP2_FRAME_BGON);
-    // ZMCTL, SCRCTL
+    // ZMCTL, SCRCTL, VCSTAU, VCSTAL
     if (index - JO_VDP2_REG_INDEX(JO_VDP2_ZMCTL) < JO_VDP2_FRAME_CONTROL_REGISTERS)
         return (JO_VDP2_FRAME_CONTROL);
     // RAMCTL, CYCA0L to CYCB1U
@@ -1069,6 +1072,12 @@ static void                         jo_vdp2_update_cycle_patterns(void)
         JO_ZERO(used[n]);
         for (JO_ZERO(i); i < 8; ++i)
             slots[n][i] = (i < 4) ? JO_VDP2_CYCLE_NONE : JO_VDP2_CYCLE_CPU;
+    }
+    // The vertical cell scroll table of NBG0: only in T0 or T1 (the first one of its bank)
+    if (nbg0_column_tables != JO_NULL && (__jo_vdp2_displayed_screens & (1 << JO_VDP2_SCREEN_NBG0)))
+    {
+        bank = jo_vdp2_bank_of(jo_vdp2_vram_offset(nbg0_column_tables));
+        slots[bank][used[bank]++] = JO_VDP2_CYCLE_VERTICAL_CELL_SCROLL(JO_VDP2_SCREEN_NBG0);
     }
     for (JO_ZERO(n); n < 4; ++n)
     {
@@ -6255,6 +6264,44 @@ bool                                    jo_vdp2_set_line_positions(const jo_scro
     jo_memcpy(table, lines, (unsigned int)JO_CLAMP(count, 0, JO_VDP2_LINE_POSITIONS) * sizeof(*lines));
     jo_vdp2_set_line_scroll_table(n, table);
     jo_vdp2_update_line_mode(n, JO_VDP2_LINE_SCROLL_HORIZONTAL | JO_VDP2_LINE_SCROLL_VERTICAL | JO_VDP2_LINE_ZOOM, max_zoom);
+    return (true);
+}
+
+bool                                    jo_vdp2_set_column_scroll(const int * const columns, const int count)
+{
+    unsigned int                        offset;
+    int                                 *table;
+    bool                                was;
+
+    if (columns == JO_NULL)
+    {
+        if (nbg0_column_tables == JO_NULL)
+            return (true);
+        table = nbg0_column_tables;
+        nbg0_column_tables = JO_NULL;
+        was = jo_vdp2_now_begin();
+        JO_VDP2_SET_BITS(JO_VDP2_SCRCTL, JO_VDP2_SCRCTL_VERTICAL_CELL_SCROLL, 0);
+        jo_vdp2_update_cycle_patterns();
+        jo_vdp2_now_end(was);
+        jo_vdp2_free(table);
+        return (true);
+    }
+    if (nbg0_column_tables == JO_NULL)
+    {
+        nbg0_column_tables = (int *)jo_vdp2_malloc(JO_VDP2_RAM_USER, JO_VDP2_EFFECT_TABLES * JO_VDP2_COLUMNS * sizeof(int));
+        if (nbg0_column_tables == JO_NULL)
+            return (false);
+        jo_dma_fill32(nbg0_column_tables, 0, JO_VDP2_EFFECT_TABLES * JO_VDP2_COLUMNS * sizeof(int));
+        jo_vdp2_update_cycle_patterns();
+    }
+    if (++nbg0_column_table >= JO_VDP2_EFFECT_TABLES)
+        JO_ZERO(nbg0_column_table);
+    table = nbg0_column_tables + nbg0_column_table * JO_VDP2_COLUMNS;
+    jo_memcpy(table, columns, (unsigned int)JO_CLAMP(count, 0, JO_VDP2_COLUMNS) * sizeof(*columns));
+    offset = jo_vdp2_vram_offset(table) >> 1;
+    JO_VDP2_SET(JO_VDP2_VCSTAU, (offset >> 16) & 0x7);
+    JO_VDP2_SET(JO_VDP2_VCSTAL, offset & JO_VDP2_TABLE_ADDRESS_LOW_MASK);
+    JO_VDP2_SET_BITS(JO_VDP2_SCRCTL, JO_VDP2_SCRCTL_VERTICAL_CELL_SCROLL, JO_VDP2_SCRCTL_VERTICAL_CELL_SCROLL);
     return (true);
 }
 

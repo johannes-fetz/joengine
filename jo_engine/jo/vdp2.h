@@ -1370,11 +1370,21 @@ typedef struct
  *  reads more: JO_FIXED_1 when no line needs it
  *  @return false if the memory of the VDP2 is full
  *  @remarks Copied, and applied with the image of the frame: call it at each frame where a line changes
- *  @remarks A line reads 1 line of the picture
+ *  @remarks A line reads 1 line of the picture: see jo_vdp2_set_column_scroll() for a slope
  */
 bool                    jo_vdp2_set_line_positions(const jo_scroll_screen screen, const jo_vdp2_line_position * const lines, const int count,
                                                    const jo_fixed max_zoom);
 # define JO_VDP2_LINE_POSITIONS     (256)
+
+/** @brief Add a vertical scroll to each column of 8 pixels of NBG0 (with the one of the lines: a slope)
+ *  @param columns A scroll for each column, from the left (16.16), JO_NULL: no more columns
+ *  @param count Columns count (JO_VDP2_COLUMNS at most: the ones of the screen and 2 more)
+ *  @return false if the memory of the VDP2 is full
+ *  @remarks Copied, and applied with the image of the frame, as jo_vdp2_set_line_positions()
+ *  @warning The table is in the bank B1, with the text of jo_printf()
+ */
+bool                    jo_vdp2_set_column_scroll(const int * const columns, const int count);
+# define JO_VDP2_COLUMNS            (48)
 
 #ifdef __cplusplus
 }
