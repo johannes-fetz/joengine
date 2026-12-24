@@ -38,6 +38,8 @@
 #include "jo/conf.h"
 #include "jo/types.h"
 #include "jo/sega_saturn.h"
+#include "jo/smpc.h"
+#include "jo/core.h"
 #include "jo/tools.h"
 #include "jo/colors.h"
 #include "jo/vdp2.h"
