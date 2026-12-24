@@ -99,6 +99,7 @@
 #include "font.h"
 #include "storyboard.h"
 #include "software_renderer.h"
+#include "grid.h"
 #include "voxel.h"
 #include "profile.h"
 #include "dsp.h"
