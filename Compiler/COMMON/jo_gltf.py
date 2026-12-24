@@ -844,8 +844,9 @@ def pose_error(im, jom):
     return worst
 
 
-def convert(path, out_path=None, scale=1.0, key_time=KEY_TIME, quiet=False, **options):
-    """Convert a glTF file to a JOM file (options: the ones of jo_model.convert()). Returns its statistics"""
+def convert(path, out_path=None, scale=1.0, key_time=KEY_TIME, quiet=False, prepare=None, **options):
+    """Convert a glTF file to a JOM file (options: the ones of jo_model.convert()). prepare: a function called with the OBJ file
+    of the model and whether it has a skeleton, returns the OBJ file to convert (see jo_prepare.py). Returns its statistics"""
     warnings = []
     if options.pop('skeleton', None) or options.pop('morph', None):
         raise GltfError('%s: the skeleton and the animations are in the glTF file (no --skeleton, no --morph)' % path)
@@ -856,6 +857,8 @@ def convert(path, out_path=None, scale=1.0, key_time=KEY_TIME, quiet=False, **op
         options['texture_dir'] = os.path.dirname(os.path.abspath(out_path))
     with tempfile.TemporaryDirectory() as tmp:
         obj, skeleton = write_obj(im, tmp)
+        if prepare is not None:
+            obj = prepare(obj, bool(im.bones))
         stats = jo_model.convert(obj, out_path, scale=scale, skeleton=skeleton, quiet=True, **options)
         stats['warnings'] = [w.replace(os.path.join(tmp, ''), '') for w in stats['warnings']]
     s_yz = -1.0

@@ -15,7 +15,7 @@ from (an image, a text, a model...). Change it, drop it on Jo Tools, choose the 
 
 | You have | You get | Good to know |
 |---|---|---|
-| A 3D model: `.obj`, `.glb`, `.gltf` | `.JOM` | From Blender: File, Export, glTF 2.0. Its size on the screen is in the file `models.txt` of the project |
+| A 3D model: `.obj`, `.glb`, `.gltf` | `.JOM` | Any model: see below. From Blender: File, Export, glTF 2.0 |
 | A map of Tiled: `.tmx` | `.JTM` | Tiles of 8 x 8 or 16 x 16 pixels, 255 colors for the map |
 | A song: `.xm`, `.mod` | `.JOT` | From a tracker (OpenMPT, MilkyTracker) |
 | A sound: `.wav` | `.WAV` | Converted if the Saturn cannot read it. A long one is played as a music |
@@ -24,6 +24,21 @@ from (an image, a text, a model...). Change it, drop it on Jo Tools, choose the 
 | A maze: a `.txt` | a maze in 3D | See below. Your own walls and floor: `WALLS.PNG` (512 x 128) and `FLOOR.PNG` (128 x 128) next to the text |
 | A folder of a project | its check | What is missing, what will not work, and how to fix it |
 | Another file | the same, compressed | `jo_fs_read_file()` reads it as if it was not |
+
+## Any 3D model
+
+A model found on the Internet is not made for the Saturn: Jo Tools prepares it.
+
+- **Too many polygons**: it is simplified to about 700 (`jo_prepare.py --polygons` for another number).
+- **One big picture unfolded on the model**: each polygon gets its own small texture, cut from it, in 16 colors.
+- **Triangles**: they go by pairs into quads, the shape the Saturn draws.
+- **No colors** (no `.mtl` file): the model is white, with a light. Put the `.mtl` file and the pictures next to the `.obj` file.
+- **Its size**: it fills the screen. The file `models.txt` of the project keeps it: change it there and drop the model again.
+
+A model with a skeleton (`.glb`) keeps it up to 1400 polygons. The example shows the model without moving it: see
+`jo_3d_model_get_pose()` and the sample `demo - 3D vertex animation` for the animations.
+
+A model already made for the Saturn (each face shows its whole texture, or its `.mtl` file has `jo_` options) is converted as it is.
 
 ## A maze is a text
 

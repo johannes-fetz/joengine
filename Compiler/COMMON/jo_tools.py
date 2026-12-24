@@ -43,6 +43,10 @@ SPRITE_WIDTH_MOST, SPRITE_WIDTH_STEP, SPRITE_HEIGHT_MOST = 504, 8, 255
 SCREEN = (320, 240)
 # A model is written with this radius: the camera of its example sees it whole
 MODEL_RADIUS = 64
+# The file of a model is read whole in the memory of the game
+MODEL_BYTES_MOST = 350 * 1024
+# Each texture of a model is a sprite: how many are left for the game
+SPRITES_FREE = 150
 # In a project: the scales of its models
 SCALES = 'models.txt'
 # A sound longer than this (samples) is a music, read from the CD while it plays
@@ -53,6 +57,9 @@ SOLID_ALPHA = 128
 MAZE_SIZES = (4, 8, 16)
 # The color of the strongest light of the floor (LIT of jo_maze.py)
 LAMP_COLOR = (1.06, .92, .72)
+# The first one found runs the game: the ones the user installed, then the ones of the engine that need no BIOS
+EMULATORS = (('mednafen/mednafen.exe', 'run_with_mednafen.bat'), ('Ymir/ymir-sdl3.exe', 'run_with_ymir.bat'), ('yabause/yabause.exe', 'run_with_yabause.bat'),
+             ('YabaSanshiro/yabasanshiro.exe', 'run_with_yabaSanshiro.bat'), ('kronos/kronos.exe', 'run_with_kronos.bat'))
 CD_FILES = {'ABS.TXT': 'ABS.TXT\n', 'BIB.TXT': 'BIB.TXT\n', 'CPY.TXT': 'CPY\n'}
 # Their functions do nothing when they are off
 SILENT_MODULES = ('JO_COMPILE_WITH_PROFILER_MODULE',)
@@ -153,7 +160,7 @@ class Result:
         self.scales = scales or {}
 
 
-def run_tool(function, *arguments):
+def run_tool(function, *arguments, passed=()):
     """Run a converter of the engine: its messages (a Problem when it refuses the file)"""
     text = io.StringIO()
     try:
@@ -161,7 +168,7 @@ def run_tool(function, *arguments):
             code = function(*arguments)
     except SystemExit as e:
         code = e.code
-    except Problem:
+    except (Problem, *passed):
         raise
     except Exception as e:
         raise Problem('%s\n%s: %s' % (text.getvalue().strip(), type(e).__name__, e))
@@ -498,23 +505,71 @@ void                    jo_main(void)
 # ---- The converters -------------------------------------------------------------------------------------------------
 
 def convert_model(paths):
+    import jo_gltf
     import jo_model
+    import jo_prepare
     path = paths[0]
 
-    def write(out, scale):
-        return run_tool(jo_model.main, [path, '-o', out, '--embed-textures', '--scale', str(scale)] + (['--no-auto-sort'] if scale == 1 else []))
+    notes, sprites, animated = [], [0], False
+    kept = tempfile.TemporaryDirectory()
 
-    say('Reading the model... (some seconds for a big one)')
-    data, _ = converted('JOM', lambda out: write(out, 1))
-    radius = jom_radius(data)
+    def prepared(obj, keep_shape=False):
+        """The OBJ file to convert: this one if it is ready for the Saturn, or a model made from it"""
+        try:
+            out, sprites[0], found = jo_prepare.prepare(obj, kept.name, keep_shape=keep_shape)
+        except jo_prepare.TooDetailed:
+            raise
+        except jo_model.ModelError as e:
+            raise Problem(str(e))
+        notes[:] = found
+        return out or obj
+
+    def with_bones(out, scale):
+        return run_tool(lambda: jo_gltf.convert(path, out, prepare=lambda obj, bones: prepared(obj, bones), keep_triangles=True, **dict(options, scale=scale)) and None, passed=(jo_prepare.TooDetailed,))
+
+    say('Reading the model... (up to a minute for a big one)')
+    options = dict(embed_textures=True, quiet=True)
+    source = path
+    if not path.lower().endswith('.obj'):
+        with redirect_stdout(io.StringIO()):
+            scene = jo_gltf.read_scene(path, jo_gltf.KEY_TIME, [])
+        if scene.bones:
+            try:
+                options['sort'] = False
+                radius = jom_radius(converted('JOM', lambda out: with_bones(out, 1))[0])
+                options['sort'] = animated = True
+            except jo_prepare.TooDetailed as e:
+                notes[:] = ['Its animation is lost: %s. Simplify it in Blender (Decimate) to keep it' % e]
+        if not animated:
+            raw = os.path.join(kept.name, 'raw')
+            os.makedirs(raw)
+            source, _ = jo_gltf.write_obj(scene, raw)
+    if not animated:
+        lost, original = list(notes), source
+        source = prepared(source)
+        notes[:0] = lost
+        options['sort'] = True
+        options['keep_triangles'] = source != original
+        radius = obj_radius(source)
     if radius <= 0:
         raise Problem('This model has no polygon.')
     name = cd_name(path, 'JOM')
     scale = known_scale(project_of(path), name, radius) or MODEL_RADIUS / radius
-    data, text = converted('JOM', lambda out: write(out, scale))
-    notes = notes_of(text) + ['The model was made %.4g times its size (kept in %s: change it there and drop the model again)' % (scale, SCALES)]
-    return Result('A 3D model', {name: data}, CODE_MODEL % {'file': name}, ['JO_COMPILE_WITH_3D_MODULE = 1'],
+    data, _ = converted('JOM', lambda out: with_bones(out, scale) if animated else run_tool(lambda: jo_model.convert(source, out, scale=scale, **options) and None))
+    if len(data) > MODEL_BYTES_MOST:
+        raise Problem('This model is too big for the memory of the Saturn (%d KB, %d KB at most): make its textures smaller.' % (len(data) // 1024, MODEL_BYTES_MOST // 1024))
+    notes += ['The model was made %.4g times its size (kept in %s: change it there and drop the model again)' % (scale, SCALES)]
+    return Result('A 3D model', {name: data}, CODE_MODEL % {'file': name}, ['JO_COMPILE_WITH_3D_MODULE = 1'] + (['JO_MAX_SPRITE = %d' % (sprites[0] + SPRITES_FREE)] if sprites[0] > SPRITES_FREE else []),
                   'model = jo_3d_load_model("%s");      // once\njo_3d_model_draw(model);                    // each frame, after the camera' % name, notes, {name: scale})
+
+
+def obj_radius(path):
+    """The radius of the bounding sphere of an OBJ file (its center: see jo_model.convert())"""
+    import jo_model
+    points, _, _, faces, _, _ = jo_model.read_obj(path, [])
+    used = [points[i] for i in {i for f in faces for i in f[0]}]
+    center = [(min(v) + max(v)) / 2 for v in zip(*used)]
+    return max(jo_model.length(jo_model.sub(p, center)) for p in used)
 
 
 def known_scale(project, name, radius):
@@ -1076,11 +1131,12 @@ def missing_name(names, index):
 
 def run_emulator(folder):
     if os.name == 'nt':
-        if os.path.exists(os.path.join(ROOT, 'Emulators', 'mednafen', 'mednafen.exe')):
-            subprocess.Popen(['cmd', '/c', 'run_with_mednafen.bat'], cwd=folder)
-        else:
-            say('Now start one of the "run_with_..." files of the project (put an emulator in the folder "Emulators" first).')
-            open_folder(folder)
+        for program, script in EMULATORS:
+            if os.path.exists(os.path.join(ROOT, 'Emulators', *program.split('/'))):
+                say('Starting %s...' % program.split('/')[0])
+                subprocess.Popen(['cmd', '/c', script], cwd=folder)
+                return
+        say('There is no emulator in the folder "Emulators": see https://jo-engine.org/')
     elif shutil.which('mednafen'):
         subprocess.Popen(['mednafen', 'game.cue'], cwd=folder)
     else:
