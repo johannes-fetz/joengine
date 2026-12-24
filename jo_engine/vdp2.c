@@ -737,6 +737,8 @@ static unsigned int                 __jo_vdp2_rotation_map[2];
 /** @brief Map of the 15 planes around the plane A of the rotation parameter A (see jo_vdp2_set_rbg0_plane_a_8bits_island()),
  *  0: the 16 planes show the map of the image */
 static unsigned int                 __jo_vdp2_rotation_island_map = 0;
+/** @brief Pages of the maps of RBG0, one under the other: 1 (the same one everywhere) or 4 (see jo_vdp2_enable_rotation_screen()) */
+static int                          __jo_vdp2_rotation_pages = 1;
 
 /** @brief Get the VRAM offset of an address
  *  @param addr Address in VDP2 VRAM
@@ -859,6 +861,8 @@ static void                         jo_vdp2_update_rotation_map_registers(void)
     unsigned int                    border;
     unsigned int                    offset_a;
     unsigned int                    offset_b;
+    unsigned int                    row;
+    unsigned int                    next;
 
     scale = jo_vdp2_page_scale(&__jo_vdp2_screens[JO_VDP2_SCREEN_RBG0]);
     offset_a = jo_vdp2_page_number(__jo_vdp2_rotation_map[0], scale);
@@ -869,8 +873,11 @@ static void                         jo_vdp2_update_rotation_map_registers(void)
     // 16 planes for each rotation parameter (MPABRA to MPOPRA, MPABRB to MPOPRB)
     for (JO_ZERO(i); i < 8; ++i)
     {
-        jo_vdp2_shadow_set(JO_VDP2_REG_INDEX(JO_VDP2_MPABRA) + i, (border << 8) | (i ? border : pa));
-        jo_vdp2_shadow_set(JO_VDP2_REG_INDEX(JO_VDP2_MPABRB) + i, (pb << 8) | pb);
+        // (4 planes per row: 2 registers of 2 planes)
+        row = __jo_vdp2_rotation_pages == 16 ? i * 2 : __jo_vdp2_rotation_pages > 1 ? i >> 1 : 0;
+        next = __jo_vdp2_rotation_pages == 16 ? row + 1 : row;
+        jo_vdp2_shadow_set(JO_VDP2_REG_INDEX(JO_VDP2_MPABRA) + i, ((border + next) << 8) | ((i ? border : pa) + row));
+        jo_vdp2_shadow_set(JO_VDP2_REG_INDEX(JO_VDP2_MPABRB) + i, ((pb + next) << 8) | (pb + row));
     }
     JO_VDP2_SET_BITS(JO_VDP2_MPOFR, JO_VDP2_MAP_OFFSET_MASK, offset_a >> 6);
     JO_VDP2_SET_BITS(JO_VDP2_MPOFR, JO_VDP2_MAP_OFFSET_MASK << 4, (offset_b >> 6) << 4);
@@ -1515,34 +1522,6 @@ VDP2 then displays the parameter B plane instead (used for skies above the horiz
 # define JO_VDP2_KTCTL_PARAMETER_MASK   (0x1F)
 /** @brief Size of a plane of the rotation scroll screen in pixels (plane size 1 x 1 page of 64 x 64 cells) */
 # define JO_VDP2_PLANE_PIXELS           (512)
-
-typedef struct
-{
-    unsigned int                    xst;
-    unsigned int                    yst;
-    unsigned int                    zst;
-    unsigned int                    dxst;
-    unsigned int                    dyst;
-    unsigned int                    dx;
-    unsigned int                    dy;
-    unsigned int                    matrix[6];
-    unsigned short                  px;
-    unsigned short                  py;
-    unsigned short                  pz;
-    unsigned short                  pad0;
-    unsigned short                  cx;
-    unsigned short                  cy;
-    unsigned short                  cz;
-    unsigned short                  pad1;
-    unsigned int                    mx;
-    unsigned int                    my;
-    unsigned int                    kx;
-    unsigned int                    ky;
-    unsigned int                    kast;
-    unsigned int                    dkast;
-    unsigned int                    dkax;
-    unsigned int                    pad2[8];
-}                                   jo_vdp2_rotation_parameter;
 
 static jo_vdp2_rotation_parameter   __jo_vdp2_rparams[2];
 static volatile bool                __jo_vdp2_rparams_dirty = false;
@@ -6093,6 +6072,294 @@ unsigned int                            jo_vdp2_get_frame(void)
 bool                                    jo_vdp2_is_frame_displayed(const unsigned int frame)
 {
     return ((int)(__jo_vdp2_applied_frame_tag() - frame) >= 0);
+}
+
+/*
+** RBG0 driven by the game: a depth for each pixel
+*/
+
+/** @brief RPRCTL: Xst, Yst and KAst of the parameters B read again on the next line */
+# define JO_VDP2_RPRCTL_B               (0x0700)
+/** @brief The place of KAst in the table of a parameter (32 bits numbers) */
+# define JO_VDP2_RPARAM_KAST            (0x54 / 4)
+/** @brief KTCTL: a coefficient table of 1 word per coefficient */
+# define JO_VDP2_KTCTL_WORDS            ((1 << 1) | JO_VDP2_KTCTL_ENABLE)
+/** @brief KTCTL: the coefficients are kx only (mode 1), ky is the one of the parameters */
+# define JO_VDP2_KTCTL_COLUMNS          (1 << 2)
+/** @brief KTCTL: coefficients of 2 words, with their line colors */
+# define JO_VDP2_KTCTL_LINE_COLORS      ((1 << 4) | JO_VDP2_KTCTL_ENABLE)
+/** @brief RPMD: the parameters chosen by their window */
+# define JO_VDP2_ROTATION_WINDOW        (3)
+/** @brief WCTLD: the bits of the window of the rotation parameters */
+# define JO_VDP2_WCTLD_ROTATION_MASK    (0x008F)
+/** @brief What RBG0 reads in the banks A0, A1, B0 and B1
+ *  @param data 0 or JO_VDP2_ROTATION_DATA_xxx, for each bank
+ */
+static void                             jo_vdp2_set_rotation_banks(const unsigned char data[4])
+{
+    unsigned int                        bits;
+    int                                 bank;
+
+    JO_ZERO(bits);
+    for (JO_ZERO(bank); bank < 4; ++bank)
+        bits |= (unsigned int)data[bank] << JO_MULT_BY_2(bank);
+    JO_VDP2_SET_BITS(JO_VDP2_RAMCTL, 0x00FF, bits);
+}
+
+/** @brief The banks of jo_vdp2_enable_rotation_screen() */
+static unsigned char                    __jo_vdp2_rotation_banks[4];
+
+void                                    jo_vdp2_rotation_show_depth_bank(const int bank)
+{
+    unsigned char                       banks[4];
+    int                                 i;
+
+    for (JO_ZERO(i); i < 4; ++i)
+        banks[i] = __jo_vdp2_rotation_banks[i] == JO_VDP2_ROTATION_DATA_COEFFICIENT && i != bank ? 0 : __jo_vdp2_rotation_banks[i];
+    jo_vdp2_set_rotation_banks(banks);
+}
+
+void                                    jo_vdp2_set_rotation_window(const int window, const jo_vdp2_window_area area)
+{
+    JO_VDP2_SET_BITS(JO_VDP2_WCTLD, JO_VDP2_WCTLD_ROTATION_MASK, JO_VDP2_WINDOW_ENABLE_BIT(window) |
+                     (area == JO_VDP2_WINDOW_SHOW_OUTSIDE ? JO_VDP2_WINDOW_OUTSIDE_BIT(window) : 0));
+}
+
+bool                                    jo_vdp2_enable_rotation_screen(const jo_vdp2_rotation_screen * const screen)
+{
+    unsigned char                       banks[4] = {0, 0, 0, 0};
+    jo_vdp2_screen                      *s;
+    unsigned int                        depths;
+    unsigned int                        mode;
+    unsigned int                        window;
+
+    __jo_switch_to_8bits_mode();
+    if (!jo_vdp2_malloc_rotation_parameters())
+        return (false);
+    jo_vdp2_init_rotation_parameters(rbg0_rtable);
+    s = &__jo_vdp2_screens[JO_VDP2_SCREEN_RBG0];
+    banks[jo_vdp2_bank_of(jo_vdp2_vram_offset(screen->texture_a))] = JO_VDP2_ROTATION_DATA_CHARACTER;
+    if (screen->texture_in_2_banks)
+        banks[jo_vdp2_bank_of(jo_vdp2_vram_offset(screen->texture_a)) + 1] = JO_VDP2_ROTATION_DATA_CHARACTER;
+    if (screen->map != JO_NULL)
+    {
+        banks[jo_vdp2_bank_of(jo_vdp2_vram_offset(screen->map))] = JO_VDP2_ROTATION_DATA_PATTERN_NAME;
+        __jo_vdp2_rotation_pages = screen->map_pages;
+        __jo_vdp2_rotation_map[0] = jo_vdp2_vram_offset(screen->map);
+        __jo_vdp2_rotation_map[1] = jo_vdp2_vram_offset(screen->map_b != JO_NULL ? screen->map_b : screen->map);
+        s->palette = (unsigned char)(screen->colors16 && !screen->long_map ? screen->palette_id : 0);
+        jo_vdp2_set_character_mode(JO_VDP2_SCREEN_RBG0, screen->colors16 ? JO_VDP2_COLOR_16 : JO_VDP2_COLOR_256, screen->large_cells);
+        jo_vdp2_set_cell(JO_VDP2_SCREEN_RBG0, screen->texture_a, screen->long_map ? 0 : JO_VDP2_PATTERN_1WORD | JO_VDP2_PATTERN_12BIT);
+    }
+    else
+    {
+        banks[jo_vdp2_bank_of(jo_vdp2_vram_offset(screen->texture_b))] = JO_VDP2_ROTATION_DATA_CHARACTER;
+        s->bitmap = true;
+        s->color = JO_VDP2_COLOR_256;
+        JO_ZERO(s->bitmap_size);
+        jo_vdp2_update_character_registers(JO_VDP2_SCREEN_RBG0);
+        JO_VDP2_SET_BITS(JO_VDP2_BMPNB, JO_VDP2_BMPN_PALETTE_MASK, screen->palette_id);
+    }
+    jo_vdp2_set_plane_size(JO_VDP2_SCREEN_RBG0, 0);
+    JO_VDP2_SET_BITS(JO_VDP2_PLSZ, JO_VDP2_PLANE_SIZE_MASK << JO_VDP2_PLSZ_RB_PLANE_SIZE_SHIFT, 0);
+    // (after the size of the planes, which writes the address of the maps)
+    if (screen->map == JO_NULL)
+        JO_VDP2_SET(JO_VDP2_MPOFR, (unsigned short)((jo_vdp2_vram_offset(screen->texture_b) / JO_VDP2_BANK_SIZE) << 4 |
+                                                    jo_vdp2_vram_offset(screen->texture_a) / JO_VDP2_BANK_SIZE));
+    if (screen->depths != JO_NULL)
+    {
+        // (the unit of KTAOF: 65536 depths)
+        depths = jo_vdp2_vram_offset(screen->depths) / (screen->long_depths ? 2 * JO_VDP2_BANK_SIZE : JO_VDP2_BANK_SIZE);
+        banks[jo_vdp2_bank_of(jo_vdp2_vram_offset(screen->depths))] = JO_VDP2_ROTATION_DATA_COEFFICIENT;
+        if (screen->depths_in_2_banks)
+            banks[jo_vdp2_bank_of(jo_vdp2_vram_offset(screen->depths)) + 1] = JO_VDP2_ROTATION_DATA_COEFFICIENT;
+        JO_VDP2_SET(JO_VDP2_KTAOF, (unsigned short)(depths << 8 | depths));
+        mode = (screen->long_depths ? JO_VDP2_KTCTL_LINE_COLORS : JO_VDP2_KTCTL_WORDS) | (screen->depths_for_columns ? JO_VDP2_KTCTL_COLUMNS : 0);
+        JO_VDP2_SET(JO_VDP2_KTCTL, (unsigned short)(mode << 8 | mode));
+    }
+    else
+        JO_VDP2_SET(JO_VDP2_KTCTL, 0);
+    jo_memcpy(__jo_vdp2_rotation_banks, banks, sizeof(banks));
+    jo_vdp2_set_rotation_banks(banks);
+    JO_ZERO(window);
+    if (screen->split >= JO_VDP2_ROTATION_B_IN_WINDOW_0)
+        window = JO_VDP2_WINDOW_ENABLE_BIT(screen->split == JO_VDP2_ROTATION_B_IN_WINDOW_1 ? JO_VDP2_WINDOW_1 : JO_VDP2_WINDOW_0);
+    JO_VDP2_SET_BITS(JO_VDP2_WCTLD, JO_VDP2_WCTLD_ROTATION_MASK, window);
+    JO_VDP2_SET(JO_VDP2_RPMD, (unsigned short)(window ? JO_VDP2_ROTATION_WINDOW :
+                              screen->split == JO_VDP2_ROTATION_B_WITHOUT_DEPTH ? JO_VDP2_ROTATION_COEFFICIENT : JO_VDP2_ROTATION_PARAMETER_A));
+    jo_vdp2_update_cycle_patterns();
+    return (true);
+}
+
+void                                    jo_vdp2_disable_rotation_screen(void)
+{
+    static const unsigned char          banks[4] = {JO_VDP2_ROTATION_DATA_CHARACTER, JO_VDP2_ROTATION_DATA_COEFFICIENT,
+                                                    JO_VDP2_ROTATION_DATA_PATTERN_NAME, 0};
+    bool                                was;
+
+    if (__jo_vdp2_rotation_memory == JO_NULL)
+        return;
+    // (the VDP2 reads the parameters until the registers are written: now)
+    was = jo_vdp2_now_begin();
+    JO_REMOVE_FLAG(screen_flags, JO_RBG0_SCREEN);
+    jo_vdp2_set_displayed_screens(screen_flags);
+    JO_VDP2_SET(JO_VDP2_RPMD, JO_VDP2_ROTATION_PARAMETER_A);
+    JO_VDP2_SET_BITS(JO_VDP2_WCTLD, JO_VDP2_WCTLD_ROTATION_MASK, 0);
+    jo_vdp2_set_rotation_banks(banks);
+    __jo_vdp2_rotation_pages = 1;
+    __jo_vdp2_screens[JO_VDP2_SCREEN_RBG0].palette = 0;
+    jo_vdp2_set_character_mode(JO_VDP2_SCREEN_RBG0, JO_VDP2_COLOR_256, 0);
+    jo_vdp2_now_end(was);
+    jo_vdp2_rparams_forget();
+    jo_vdp2_free(__jo_vdp2_rotation_memory);
+    __jo_vdp2_rotation_memory = JO_NULL;
+    rbg0_rtable = JO_NULL;
+}
+
+void                                    jo_vdp2_set_rotation(const jo_vdp2_rotation_parameter * const a, const jo_vdp2_rotation_parameter * const b)
+{
+    if (a != JO_NULL)
+        __jo_vdp2_rparams[0] = *a;
+    if (b != JO_NULL)
+        __jo_vdp2_rparams[1] = *b;
+    jo_vdp2_rparams_changed();
+}
+
+void                                    jo_vdp2_change_rotation_b(const jo_fixed xst, const jo_fixed yst, const unsigned int kast)
+{
+    volatile unsigned int               *table;
+
+    table = (volatile unsigned int *)(JO_VDP2_VRAM + __jo_vdp2_rparams_offset + JO_VDP2_RPARAM_SIZE);
+    table[0] = (unsigned int)xst;
+    table[1] = (unsigned int)yst;
+    table[JO_VDP2_RPARAM_KAST] = kast;
+    // (at once: the register reads the table on the next line, then goes back to 0)
+    JO_VDP2_RPRCTL = JO_VDP2_RPRCTL_B;
+}
+
+void                                    jo_vdp2_rotation_init(jo_vdp2_rotation_parameter * const p, const int center_x, const int center_y, const int focal)
+{
+    jo_vdp2_set_default_rotation_parameter(p, 0);
+    p->px = p->cx = (short)center_x;
+    p->py = p->cy = (short)center_y;
+    p->pz = p->cz = (short)focal;
+    p->mx = -center_x * JO_FIXED_1;
+    p->my = -center_y * JO_FIXED_1;
+}
+
+#ifdef JO_DEBUG
+/** @brief The numbers of the matrix of the VDP2 have 3 bits and a sign before the point: a bigger one jumps to the other end */
+static bool                             jo_vdp2_is_axis_too_long(const jo_vector_fixed * const axis)
+{
+    return (axis->x < -JO_INT_TO_FIXED(8) || axis->x >= JO_INT_TO_FIXED(8) || axis->y < -JO_INT_TO_FIXED(8) || axis->y >= JO_INT_TO_FIXED(8) ||
+            axis->z <= -JO_INT_TO_FIXED(8) || axis->z > JO_INT_TO_FIXED(8));
+}
+#endif
+
+void                                    jo_vdp2_rotation_set_axes(jo_vdp2_rotation_parameter * const p, const jo_vector_fixed * const column,
+                                                                  const jo_vector_fixed * const line, const jo_fixed eye_column, const jo_fixed eye_line)
+{
+#ifdef JO_DEBUG
+    if (jo_vdp2_is_axis_too_long(column) || jo_vdp2_is_axis_too_long(line))
+        jo_core_error("A number of the matrix is out of -8 to 7.99: smaller axes with bigger depths");
+#endif
+    p->matrix[0] = column->x;
+    p->matrix[1] = column->y;
+    p->matrix[2] = -column->z;
+    p->matrix[3] = line->x;
+    p->matrix[4] = line->y;
+    p->matrix[5] = -line->z;
+    p->mx = eye_column - p->cx * JO_FIXED_1;
+    p->my = eye_line - p->cy * JO_FIXED_1;
+}
+
+void                                    jo_vdp2_rotation_set_depths(jo_vdp2_rotation_parameter * const p, const unsigned short * const depths,
+                                                                    const int line_step, const jo_fixed pixel_step)
+{
+    p->kast = ((jo_vdp2_vram_offset(depths) & (JO_VDP2_BANK_SIZE - 1)) >> 1) << 16;
+    p->dkast = (unsigned int)line_step << 16;
+    p->dkax = (unsigned int)pixel_step;
+}
+
+void                                    jo_vdp2_rotation_set_long_depths(jo_vdp2_rotation_parameter * const p, const unsigned int * const depths,
+                                                                         const int line_step, const jo_fixed pixel_step)
+{
+    p->kast = ((jo_vdp2_vram_offset(depths) & (2 * JO_VDP2_BANK_SIZE - 1)) >> 2) << 16;
+    p->dkast = (unsigned int)line_step << 16;
+    p->dkax = (unsigned int)pixel_step;
+}
+
+void                                    jo_vdp2_rotation_set_picture(jo_vdp2_rotation_parameter * const p, const jo_angle angle, const jo_fixed step,
+                                                                     const jo_fixed column, const jo_fixed line)
+{
+    jo_vector_fixed                     right;
+    jo_vector_fixed                     down;
+    jo_fixed                            sine;
+    jo_fixed                            cosine;
+
+    jo_sincos_angle(angle, &sine, &cosine);
+    right.x = down.y = jo_fixed_mult(cosine, step);
+    down.x = jo_fixed_mult(sine, step);
+    right.y = -down.x;
+    right.z = down.z = 0;
+    jo_vdp2_rotation_set_axes(p, &right, &down, column, line);
+}
+
+void                                    jo_vdp2_rotation_set_ground(jo_vdp2_rotation_parameter * const p, const jo_angle yaw, const jo_fixed right,
+                                                                    const jo_fixed down, const jo_fixed forward, const jo_fixed column, const jo_fixed line)
+{
+    jo_vector_fixed                     across;
+    jo_vector_fixed                     along;
+    jo_fixed                            sine;
+    jo_fixed                            cosine;
+
+    jo_sincos_angle(yaw, &sine, &cosine);
+    across.x = jo_fixed_mult(cosine, right);
+    across.y = jo_fixed_mult(sine, down);
+    across.z = jo_fixed_mult(sine, forward);
+    along.x = -jo_fixed_mult(sine, right);
+    along.y = jo_fixed_mult(cosine, down);
+    along.z = jo_fixed_mult(cosine, forward);
+    jo_vdp2_rotation_set_axes(p, &across, &along, column, line);
+}
+
+/** @brief The colors of the depths (its second half: a multiple of 128 in the color RAM) */
+static jo_palette                       depth_palette = {0};
+/** @brief The light of jo_vdp2_set_depth_light() that these colors are, or JO_VDP2_NO_DEPTH_LIGHT */
+# define JO_VDP2_NO_DEPTH_LIGHT         (-1)
+static int                              depth_light = JO_VDP2_NO_DEPTH_LIGHT;
+
+bool                                    jo_vdp2_set_depth_colors(const jo_color * const colors)
+{
+    if (depth_palette.data == JO_NULL)
+    {
+        jo_create_palette(&depth_palette);
+        if (depth_palette.data == JO_NULL || !jo_vdp2_set_line_color((unsigned short)(depth_palette.id * (JO_PALETTE_MAX_COLORS + 1) + JO_VDP2_DEPTH_COLORS)))
+            return (false);
+    }
+    depth_light = JO_VDP2_NO_DEPTH_LIGHT;
+    jo_palette_set_colors(&depth_palette, JO_VDP2_DEPTH_COLORS, colors, JO_VDP2_DEPTH_COLORS);
+    jo_vdp2_enable_line_color(JO_RBG0_SCREEN);
+    jo_vdp2_set_blend_mode(JO_VDP2_BLEND_ADD);
+    jo_vdp2_enable_blend(JO_RBG0_SCREEN, 0);
+    return (true);
+}
+
+bool                                    jo_vdp2_set_depth_light(const int red, const int green, const int blue)
+{
+    jo_color                            colors[JO_VDP2_DEPTH_COLORS];
+    int                                 light;
+    int                                 i;
+
+    light = red << 16 | green << 8 | blue;
+    if (light == depth_light)
+        return (true);
+    for (JO_ZERO(i); i < JO_VDP2_DEPTH_COLORS; ++i)
+        colors[i] = JO_COLOR_RGB(i * red / (JO_VDP2_DEPTH_COLORS - 1), i * green / (JO_VDP2_DEPTH_COLORS - 1), i * blue / (JO_VDP2_DEPTH_COLORS - 1));
+    if (!jo_vdp2_set_depth_colors(colors))
+        return (false);
+    depth_light = light;
+    return (true);
 }
 
 /*

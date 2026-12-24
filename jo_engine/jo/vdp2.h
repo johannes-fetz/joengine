@@ -1254,6 +1254,157 @@ void                    *jo_vdp2_start_framebuffer(const bool bits16, const int 
  */
 void                    jo_vdp2_stop_framebuffer(void);
 
+/*
+██████╗  ██████╗ ████████╗ █████╗ ████████╗██╗ ██████╗ ███╗   ██╗
+██╔══██╗██╔═══██╗╚══██╔══╝██╔══██╗╚══██╔══╝██║██╔═══██╗████╗  ██║
+██████╔╝██║   ██║   ██║   ███████║   ██║   ██║██║   ██║██╔██╗ ██║
+██╔══██╗██║   ██║   ██║   ██╔══██║   ██║   ██║██║   ██║██║╚██╗██║
+██║  ██║╚██████╔╝   ██║   ██║  ██║   ██║   ██║╚██████╔╝██║ ╚████║
+╚═╝  ╚═╝ ╚═════╝    ╚═╝   ╚═╝  ╚═╝   ╚═╝   ╚═╝ ╚═════╝ ╚═╝  ╚═══╝
+
+RBG0 driven by the game: 3D shapes drawn by the VDP2, without the VDP1 and without any work per pixel for the CPUs.
+
+The VDP2 computes the texel of each pixel of RBG0 as: move + depth x direction of the pixel (turned by a matrix). The depth
+is read in a table. A shape whose depths never change on the screen (a ball that turns, a round tunnel seen from its axis, a
+floor with 1 depth per line) has a table made once, by a tool: its motion is a matrix and a move, a few numbers per frame.
+Without table, RBG0 draws flat faces seen without perspective.
+*/
+
+/** @brief Rotation parameters, as the VDP2 reads them (16.16 numbers, their 6 low bits are not used). The texel of the pixel
+ *  (h, v) is: mx + cx + depth x (matrix[0] x (h - px) + matrix[1] x (v - py) - matrix[2] x pz) for a texture column, my, cy and
+ *  matrix[3] to matrix[5] for its line (with cx = px, cy = py, dx = dyst = 1)
+ *  @remarks jo_vdp2_rotation_init(), then jo_vdp2_rotation_set_axes() fill them: the fields are for the special cases
+ */
+typedef struct
+{
+    /** @brief First pixel of the screen */
+    int                             xst;
+    int                             yst;
+    int                             zst;
+    /** @brief Its change per line, and per pixel */
+    int                             dxst;
+    int                             dyst;
+    int                             dx;
+    int                             dy;
+    /** @brief The matrix: between -8 and 8 */
+    int                             matrix[6];
+    /** @brief The eye (pixels), then the center of the rotation */
+    short                           px;
+    short                           py;
+    short                           pz;
+    short                           pad0;
+    short                           cx;
+    short                           cy;
+    short                           cz;
+    short                           pad1;
+    int                             mx;
+    int                             my;
+    /** @brief The depth without table */
+    int                             kx;
+    int                             ky;
+    /** @brief First depth in the table (its index), then the change of this index per line and per pixel */
+    unsigned int                    kast;
+    unsigned int                    dkast;
+    unsigned int                    dkax;
+    unsigned int                    pad2[8];
+}                                   jo_vdp2_rotation_parameter;
+
+/** @brief Which of the 2 rotation parameters draws a pixel of RBG0 */
+typedef enum
+{
+    /** @brief Always A */
+    JO_VDP2_ROTATION_ONLY_A,
+    /** @brief B where the depth of A is JO_VDP2_NO_DEPTH. The depths of B are read once per line (a floor) */
+    JO_VDP2_ROTATION_B_WITHOUT_DEPTH,
+    /** @brief B inside the window 0 or 1, A around it (jo_vdp2_set_window_lines()). A and B can have a depth per pixel */
+    JO_VDP2_ROTATION_B_IN_WINDOW_0,
+    JO_VDP2_ROTATION_B_IN_WINDOW_1
+}                                   jo_vdp2_rotation_split;
+
+/** @brief A depth: a number with JO_VDP2_DEPTH_SHIFT bits after the point (- 16 to 15.99, on 15 bits), or no pixel */
+# define JO_VDP2_DEPTH_SHIFT        (10)
+# define JO_VDP2_NO_DEPTH           (0x8000)
+
+/** @brief A depth of 32 bits with its line color (see jo_vdp2_rotation_screen.long_depths)
+ *  @param DEPTH Depth (16.16, - 128 to 127.99)
+ *  @param COLOR 0 to 127: added to the color given to jo_vdp2_set_line_color() (a multiple of 128 in the color RAM)
+ *  @remarks The color is the one of the line color screen under this pixel of RBG0: jo_vdp2_enable_line_color(JO_RBG0_SCREEN),
+ *  then a blend of RBG0 (JO_VDP2_BLEND_ADD: a mist or a light added, JO_VDP2_BLEND_RATIO: the same ratio everywhere)
+ */
+# define JO_VDP2_LONG_DEPTH(DEPTH, COLOR)   (((unsigned int)(COLOR) << 24) | ((unsigned int)(DEPTH) & 0x00FFFFFF))
+# define JO_VDP2_NO_LONG_DEPTH              (0x80000000)
+/** @brief The depth in a long depth, without its color */
+# define JO_VDP2_LONG_DEPTH_MASK            (0x00FFFFFF)
+
+/** @brief What RBG0 shows. Each data has its own bank of the VRAM (A0, A1 or B0, whole: see jo_vdp2_malloc_bank()) */
+typedef struct
+{
+    /** @brief Without map: bitmaps of 512 x 256 pixels in 256 colors at the start of a bank, for the parameters A and B (the
+     *  same one, or 2 banks). With a map: the cells (256 colors), the same ones for A and B */
+    const void                      *texture_a;
+    const void                      *texture_b;
+    /** @brief true: the cells go on in the bank after the one of texture_a (A0 then A1, or B0 then B1: 512 x 512 pixels) */
+    bool                            texture_in_2_banks;
+    /** @brief JO_NULL, or pages of 64 x 64 cells (jo_vdp2_map_entry()), one under the other. In B0 or A0 with the text of
+     *  jo_printf(): the VDP2 reads maps in 2 banks at most, A0 or B0, and A1 or B1 (the map of the text is in B1) */
+    const unsigned short            *map;
+    /** @brief JO_NULL, or the pages of the parameters B, in the bank of map (as many pages) */
+    const unsigned short            *map_b;
+    /** @brief true: cells of 16 x 16 pixels (jo_vdp2_large_map_entry()), the pages have 32 x 32 of them */
+    bool                            large_cells;
+    /** @brief 1, 4: one under the other, a texture of 2048 lines, or 16: 4 x 4 pages, a texture of 2048 x 2048 pixels */
+    int                             map_pages;
+    /** @brief With a map. true: cells of 16 colors (4096 cells in a bank: 512 x 512 pixels, each one with 16 of the colors of
+     *  the palette, see jo_vdp2_map_entry()), false: 256 colors */
+    bool                            colors16;
+    /** @brief Palette of the texture (jo_create_palette()) */
+    int                             palette_id;
+    /** @brief JO_NULL, or an address in the bank of the tables of the depths (jo_vdp2_rotation_set_depths()) */
+    const unsigned short            *depths;
+    jo_vdp2_rotation_split          split;
+    /** @brief true: the depths are only for the columns of the texture, its lines are linear (kx and ky of the parameters are 1).
+     *  The columns are then free on each pixel: a globe that turns around its axis, a cylinder */
+    bool                            depths_for_columns;
+    /** @brief true: the depths are 32 bits numbers with a line color (JO_VDP2_LONG_DEPTH(), jo_vdp2_rotation_set_long_depths()):
+     *  a fog, a light by pixel. depths is then an address in the bank of these numbers */
+    bool                            long_depths;
+    /** @brief true: the long depths go on in the bank after the one of depths (A0 then A1, or B0 then B1: 65536 of them) */
+    bool                            depths_in_2_banks;
+    /** @brief true: the entries of the map have 32 bits (JO_VDP2_LONG_MAP_ENTRY()): 16384 cells or more, and with colors16 the 128 groups of 16 colors of
+     *  the color RAM (palette_id is not used). A page has 16 KB */
+    bool                            long_map;
+}                                   jo_vdp2_rotation_screen;
+
+/** @brief An entry of a map of 32 bits (jo_vdp2_rotation_screen.long_map)
+ *  @param CELL Its place in the VRAM: in cells of 16 colors (32 bytes)
+ *  @param PALETTE 0 to 127: a group of 16 colors, or a palette x 16
+ */
+# define JO_VDP2_LONG_MAP_ENTRY(CELL, PALETTE)  (((unsigned int)(PALETTE) << 16) | (unsigned int)(CELL))
+
+/** @brief Show RBG0 with the data of the game (in the place of jo_vdp2_enable_rbg0())
+ *  @param screen What it shows
+ *  @return false if the memory of the VDP2 is full
+ *  @remarks Set its parameters with jo_vdp2_set_rotation(), its priority with jo_core_set_screens_order() or its window as for the
+ *  other screens, then display it with jo_set_displayed_screens()
+ */
+bool                    jo_vdp2_enable_rotation_screen(const jo_vdp2_rotation_screen * const screen);
+
+/** @brief 2 banks of depths, a table in each one: the VDP2 reads only the one displayed, the CPUs write in the other one at full speed
+ *  @param bank The bank of the table of the frame (0 to 2: A0, A1, B0)
+ *  @remarks After jo_vdp2_enable_rotation_screen() with depths_in_2_banks. Applied with the image of the frame
+ */
+void                    jo_vdp2_rotation_show_depth_bank(const int bank);
+
+/** @brief Change the side of the window where the parameters B are (jo_vdp2_enable_rotation_screen() with a split by window)
+ *  @param window JO_VDP2_WINDOW_0 or JO_VDP2_WINDOW_1
+ *  @param area JO_VDP2_WINDOW_SHOW_INSIDE (as after jo_vdp2_enable_rotation_screen()) or JO_VDP2_WINDOW_SHOW_OUTSIDE
+ *  @remarks Called by a callback of jo_core_run(): applied with the window and the parameters of the frame
+ */
+void                    jo_vdp2_set_rotation_window(const int window, const jo_vdp2_window_area area);
+
+/** @brief Hide the screen of jo_vdp2_enable_rotation_screen(): RBG0 is again the one of jo_vdp2_enable_rbg0() */
+void                    jo_vdp2_disable_rotation_screen(void);
+
 /** @brief The VDP2 reads the frame buffer of the VDP1 with the rotation parameters A: the whole image of the VDP1 (sprites and
  *  polygons) turns and zooms, without any work for the CPUs and the VDP1. Its motion can go on between 2 frames of the 3D
  *  @return false if the memory of the VDP2 is full
@@ -1285,6 +1436,99 @@ void                    jo_vdp2_rotate_frame_buffer(const jo_angle angle, const 
  *  @return Step for jo_vdp2_rotate_frame_buffer()
  */
 jo_fixed                jo_vdp2_fit_frame_buffer(const jo_angle angle);
+
+/** @brief Give the rotation parameters of the frame: applied with its image
+ *  @param a Parameters A (JO_NULL: not changed)
+ *  @param b Parameters B (JO_NULL: not changed)
+ */
+void                    jo_vdp2_set_rotation(const jo_vdp2_rotation_parameter * const a, const jo_vdp2_rotation_parameter * const b);
+
+/** @brief Rotation parameters without rotation
+ *  @param p Parameters
+ *  @param center_x Pixel of the screen in front of the eye (the end of a tunnel, the center of a ball)
+ *  @param center_y Pixel of the screen in front of the eye
+ *  @param focal Distance from the eye to the screen (pixels), 0 for a face without perspective
+ */
+void                    jo_vdp2_rotation_init(jo_vdp2_rotation_parameter * const p, const int center_x, const int center_y, const int focal);
+
+/** @brief Set the texture seen: the texel of a pixel is eye + depth x (column or line . direction of the pixel)
+ *  @param p Parameters (jo_vdp2_rotation_init() first)
+ *  @param column Change of the texture column for a move of 1 to the right, to the bottom and forward (from the eye)
+ *  @param line Change of the texture line
+ *  @param eye_column Texel of the eye (16.16)
+ *  @param eye_line Texel of the eye
+ *  @remarks For a plane whose texture has the axes U and V in the world: column = (U . right, U . down, U . forward) with the
+ *  axes of the camera (jo_3d_orbit_camera_get_axes()), eye_column = U . position of the camera. The numbers of the axes go from
+ *  -8 to 7.99 at every angle (an error with JO_DEBUG): with smaller axes, the depths are bigger by the same factor
+ */
+void                    jo_vdp2_rotation_set_axes(jo_vdp2_rotation_parameter * const p, const jo_vector_fixed * const column,
+                                                  const jo_vector_fixed * const line, const jo_fixed eye_column, const jo_fixed eye_line);
+
+/** @brief Change the first pixel and the first depth of the parameters B from the next line of the screen, while it is displayed:
+ *  the same shape again under the first one, with its own place and its own depths (the matrix and the move stay the same)
+ *  @param xst First pixel of this line (see jo_vdp2_rotation_parameter)
+ *  @param yst (the same)
+ *  @param kast First depth of this line
+ *  @remarks Call it during the line before, from a loop on the line counter (JO_VDP2_VCNT). jo_vdp2_set_rotation() at each frame:
+ *  the first values again
+ */
+void                    jo_vdp2_change_rotation_b(const jo_fixed xst, const jo_fixed yst, const unsigned int kast);
+
+/** @brief Set the depths read by the parameters
+ *  @param p Parameters
+ *  @param depths The depth of the first pixel of the screen (in the bank given to jo_vdp2_enable_rotation_screen())
+ *  @param line_step Depths from a line to the next one
+ *  @param pixel_step Depths from a pixel to the next one (JO_FIXED_1, JO_FIXED_1 / 2: a depth for 2 pixels, 0: one per line)
+ */
+void                    jo_vdp2_rotation_set_depths(jo_vdp2_rotation_parameter * const p, const unsigned short * const depths,
+                                                    const int line_step, const jo_fixed pixel_step);
+
+/** @brief A picture in front of the eye, turned and zoomed around the middle of the screen (depths of 1.0 for no zoom)
+ *  @param p Parameters (jo_vdp2_rotation_init() first)
+ *  @param angle Turn of the picture
+ *  @param step Texels for a pixel (JO_FIXED_1: the picture as it is, 2 x JO_FIXED_1: a half of its size)
+ *  @param column The texel shown at the middle of the screen (px, py): its column and its line (16.16)
+ *  @param line The same
+ */
+void                    jo_vdp2_rotation_set_picture(jo_vdp2_rotation_parameter * const p, const jo_angle angle, const jo_fixed step,
+                                                     const jo_fixed column, const jo_fixed line);
+
+/** @brief The ground (or a ceiling) seen by a camera that turns: the texel of a pixel is the place of the eye + depth x way
+ *  @param p Parameters (jo_vdp2_rotation_init() first)
+ *  @param yaw Turn of the camera: 0 looks along the lines of the texture (more lines when it goes forward)
+ *  @param right Texels for a depth of 1.0: for a pixel to the right
+ *  @param down For a pixel down (0: a camera without pitch, or a depth by pixel that holds the pitch)
+ *  @param forward For the distance of the screen (focal)
+ *  @param column Place of the eye on the texture (16.16)
+ *  @param line The same
+ *  @remarks The numbers of the matrix go from -8 to 7.99
+ */
+void                    jo_vdp2_rotation_set_ground(jo_vdp2_rotation_parameter * const p, const jo_angle yaw, const jo_fixed right,
+                                                    const jo_fixed down, const jo_fixed forward, const jo_fixed column, const jo_fixed line);
+
+/** @brief Colors of the long depths (JO_VDP2_LONG_DEPTH()) */
+# define JO_VDP2_DEPTH_COLORS       (128)
+
+/** @brief The color of each long depth is added to its pixel of RBG0: a mist, a light, a shadow (less light), by pixel
+ *  @param colors JO_VDP2_DEPTH_COLORS colors (black: nothing added)
+ *  @return false if there is no palette left
+ *  @remarks It uses a palette of 256 colors, the line color screen and the blend mode JO_VDP2_BLEND_ADD (the same one for all the
+ *  screens). Again with other colors: the mist changes
+ */
+bool                    jo_vdp2_set_depth_colors(const jo_color * const colors);
+
+/** @brief The colors of the long depths are a light: from none (0) to all of it (JO_VDP2_DEPTH_COLORS - 1)
+ *  @param red The light added by the last color (0 to 255)
+ *  @param green The same
+ *  @param blue The same
+ *  @return false if there is no palette left
+ *  @remarks See jo_vdp2_set_depth_colors(). Again with another light: a flame that dances, a lamp that goes out
+ */
+bool                    jo_vdp2_set_depth_light(const int red, const int green, const int blue);
+
+/** @brief The same as jo_vdp2_rotation_set_depths() for depths of 32 bits (jo_vdp2_rotation_screen.long_depths) */
+void                    jo_vdp2_rotation_set_long_depths(jo_vdp2_rotation_parameter * const p, const unsigned int * const depths,
+                                                         const int line_step, const jo_fixed pixel_step);
 
 /** @brief The number of the frame the CPUs work on, to give to jo_vdp2_is_frame_displayed() */
 unsigned int            jo_vdp2_get_frame(void);
@@ -1331,6 +1575,17 @@ void                    jo_vdp2_set_screen_bitmap(const jo_scroll_screen screen,
 static  __jo_force_inline unsigned short    jo_vdp2_map_entry(const void * const cell, const int palette_id)
 {
     return ((unsigned short)(palette_id << 12 | (((int)cell >> 5) & 0xFFF)));
+}
+
+/** @brief The entry of a map for a large cell (16 x 16 pixels: 4 cells, one after the other: top left, top right, bottom left, bottom
+ *  right)
+ *  @param cells Address of the 4 cells (a multiple of 128 bytes)
+ *  @param palette_id Palette, or group of 16 colors
+ *  @return Entry
+ */
+static  __jo_force_inline unsigned short    jo_vdp2_large_map_entry(const void * const cells, const int palette_id)
+{
+    return ((unsigned short)(palette_id << 12 | (((int)cells >> 7) & 0xFFF)));
 }
 
 /** @brief Show a picture made of cells of 256 colors in a scroll screen: its cells and its map go in the VRAM
