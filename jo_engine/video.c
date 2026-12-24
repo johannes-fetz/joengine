@@ -163,6 +163,10 @@ typedef struct
     // Audio
     unsigned char               *pcm; // In sound RAM
     unsigned int                pcm_size;
+    unsigned int                audio_channels; // The ring of the sound: its channels,
+    unsigned int                audio_half; // the bytes of a channel,
+    unsigned int                audio_bytes; // the bytes of a sample,
+    unsigned int                audio_samples; // the samples of a channel
     bool                        audio_started;
     // The sound played: the ticks at the key on, the samples per tick x 65536, the samples (per channel) written since the
     // key on and the samples cleared after them (see jo_video_queue_audio())
@@ -377,11 +381,13 @@ static bool                     jo_video_read_header(void)
 /** @brief Stop the movie audio */
 static void                     jo_video_stop_audio(void)
 {
+    unsigned int                slot;
+
     if (__jo_video_movie.audio_started)
     {
-        // Key off
-        JO_SCSP_SLOT(JO_VIDEO_AUDIO_SLOT, JO_SCSP_SLOT_CONTROL) = JO_SCSP_KEY_ON_EXECUTE;
-        JO_SCSP_SLOT(JO_VIDEO_AUDIO_SLOT + 1, JO_SCSP_SLOT_CONTROL) = JO_SCSP_KEY_ON_EXECUTE;
+        // Key off (the address of the sound kept: it is still read until the release ends, a click with another address)
+        for (slot = JO_VIDEO_AUDIO_SLOT; slot < JO_VIDEO_AUDIO_SLOT + 2; ++slot)
+            JO_SCSP_SLOT(slot, JO_SCSP_SLOT_CONTROL) = (JO_SCSP_SLOT(slot, JO_SCSP_SLOT_CONTROL) & JO_SCSP_KEY_MASK) | JO_SCSP_KEY_ON_EXECUTE;
     }
     __jo_video_movie.audio_started = false;
     JO_ZERO(__jo_video_movie.audio_queued);
@@ -763,10 +769,11 @@ static void                     jo_video_clear_audio(unsigned char *dst, unsigne
  *  @param count Samples written (per channel)
  */
 static void                     jo_video_write_audio(const unsigned char * const data, const unsigned int per_channel,
-                                                     const unsigned int from, const unsigned int count, const unsigned int channels,
-                                                     const unsigned int half, const unsigned int bytes)
+                                                     const unsigned int from, const unsigned int count)
 {
     jo_video_movie              *m;
+    unsigned int                half;
+    unsigned int                bytes;
     unsigned int                c;
     unsigned int                n;
     unsigned int                pos;
@@ -774,7 +781,9 @@ static void                     jo_video_write_audio(const unsigned char * const
     unsigned char               *dst;
 
     m = &__jo_video_movie;
-    for (JO_ZERO(c); c < channels; ++c)
+    half = m->audio_half;
+    bytes = m->audio_bytes;
+    for (JO_ZERO(c); c < m->audio_channels; ++c)
     {
         pos = (from * bytes) % half;
         for (JO_ZERO(done); done < count * bytes; done += n)
@@ -792,6 +801,27 @@ static void                     jo_video_write_audio(const unsigned char * const
     }
 }
 
+/** @brief Write zeros in the audio ring after the samples written, a quarter of the ring ahead of the samples played: played
+ *  instead of the sound of the last turn of the ring when the movie is late, or when its images last longer than its sound
+ *  @param played Samples played (per channel, since the key on)
+ *  @remarks Not over the samples not played yet
+ */
+static void                     jo_video_clear_ahead(const unsigned int played)
+{
+    jo_video_movie              *m;
+    unsigned int                from;
+    unsigned int                end;
+
+    m = &__jo_video_movie;
+    from = JO_MAX(m->audio_queued, played);
+    end = from + m->audio_samples / 4;
+    from = JO_MAX(from, m->audio_cleared);
+    if (end - played > m->audio_samples || end <= from)
+        return;
+    jo_video_write_audio(JO_NULL, 0, from, end - from);
+    m->audio_cleared = end;
+}
+
 /** @brief Copy an audio sample in the audio ring buffer
  *  @param data Audio data (left channel then right channel)
  *  @param size Data size
@@ -800,20 +830,14 @@ static void                     jo_video_write_audio(const unsigned char * const
 static void                     jo_video_queue_audio(const unsigned char *data, const unsigned int size)
 {
     jo_video_movie              *m;
-    unsigned int                channels;
-    unsigned int                half;
     unsigned int                per_channel;
     unsigned int                c;
     unsigned int                slot;
     unsigned int                offset;
-    unsigned int                samples;
     unsigned int                count;
-    unsigned int                bytes;
     unsigned int                skip;
     unsigned int                played;
     unsigned int                target;
-    unsigned int                end;
-    bool                        bits8;
 
     m = &__jo_video_movie;
 #ifdef JO_COMPILE_WITH_AUDIO_SUPPORT
@@ -834,15 +858,8 @@ static void                     jo_video_queue_audio(const unsigned char *data, 
         m->pcm = (unsigned char *)(JO_SOUND_RAM + offset);
     }
 #endif
-    channels = m->header.audio_channels ? m->header.audio_channels : 1;
-    if (channels > 2)
-        channels = 2;
-    half = (m->pcm_size / channels) & ~3;
-    per_channel = size / channels;
-    bits8 = (m->header.audio_bits == 8);
-    bytes = bits8 ? 1 : 2;
-    samples = half / bytes;
-    count = per_channel / bytes;
+    per_channel = size / m->audio_channels;
+    count = per_channel / m->audio_bytes;
     // Late (the window of the file too small to queue it ahead): the samples already played dropped (the estimate is right
     // within a VBLANK), the next ones written before they play. Written behind the sound chip, they were heard one turn of
     // the ring later
@@ -855,30 +872,22 @@ static void                     jo_video_queue_audio(const unsigned char *data, 
         if (played > target)
             skip = JO_MIN(played - target, count);
     }
-    jo_video_write_audio(data + skip * bytes, per_channel, m->audio_queued + skip, count - skip, channels, half, bytes);
+    jo_video_write_audio(data + skip * m->audio_bytes, per_channel, m->audio_queued + skip, count - skip);
     m->audio_queued += count;
-    // Zeros after the samples written (a quarter of the ring): played instead of the sound of the last turn of the ring when
-    // the movie is late, and at its end before the key off (it cut the sound: a click). Not over the samples not played yet
-    if (m->audio_cleared < m->audio_queued)
-        m->audio_cleared = m->audio_queued;
-    end = m->audio_queued + samples / 4;
-    if (m->audio_queued - JO_MIN(played, m->audio_queued) + samples / 4 <= samples && end > m->audio_cleared)
-    {
-        jo_video_write_audio(JO_NULL, 0, m->audio_cleared, end - m->audio_cleared, channels, half, bytes);
-        m->audio_cleared = end;
-    }
+    // (also at the end of the sound, before the key off: it cut the sound, a click)
+    jo_video_clear_ahead(played);
     if (m->audio_started || !m->header.audio_frequency)
         return;
     m->audio_ticks = m->ticks;
     m->audio_rate = jo_uint_div((unsigned int)m->header.audio_frequency << 16, m->fields_per_second);
-    for (JO_ZERO(c); c < channels; ++c)
+    for (JO_ZERO(c); c < m->audio_channels; ++c)
     {
         slot = JO_VIDEO_AUDIO_SLOT + c;
-        offset = ((unsigned int)m->pcm - JO_SOUND_RAM) + c * half;
-        JO_SCSP_SLOT(slot, JO_SCSP_SLOT_CONTROL) = (bits8 ? JO_SCSP_PCM_8BITS : 0) | JO_SCSP_LOOP_NORMAL | JO_SCSP_START_ADDRESS_HIGH(offset);
+        offset = ((unsigned int)m->pcm - JO_SOUND_RAM) + c * m->audio_half;
+        JO_SCSP_SLOT(slot, JO_SCSP_SLOT_CONTROL) = (m->audio_bytes == 1 ? JO_SCSP_PCM_8BITS : 0) | JO_SCSP_LOOP_NORMAL | JO_SCSP_START_ADDRESS_HIGH(offset);
         JO_SCSP_SLOT(slot, JO_SCSP_SLOT_START_ADDRESS) = JO_SCSP_START_ADDRESS_LOW(offset);
         JO_SCSP_SLOT(slot, JO_SCSP_SLOT_LOOP_START) = 0;
-        JO_SCSP_SLOT(slot, JO_SCSP_SLOT_LOOP_END) = samples - 1;
+        JO_SCSP_SLOT(slot, JO_SCSP_SLOT_LOOP_END) = m->audio_samples - 1;
         JO_SCSP_SLOT(slot, JO_SCSP_SLOT_ENVELOPE_ATTACK) = JO_SCSP_ATTACK_RATE_MAX;
         JO_SCSP_SLOT(slot, JO_SCSP_SLOT_ENVELOPE_RELEASE) = JO_SCSP_RELEASE_RATE_MAX;
         JO_SCSP_SLOT(slot, JO_SCSP_SLOT_TOTAL_LEVEL) = 0;
@@ -887,7 +896,7 @@ static void                     jo_video_queue_audio(const unsigned char *data, 
         JO_SCSP_SLOT(slot, JO_SCSP_SLOT_LFO) = 0;
         JO_SCSP_SLOT(slot, JO_SCSP_SLOT_DSP_INPUT) = 0;
         JO_SCSP_SLOT(slot, JO_SCSP_SLOT_MIXER) = JO_SCSP_DIRECT_LEVEL(JO_SCSP_LEVEL_MAX) |
-                                                 JO_SCSP_DIRECT_PAN(channels == 1 ? JO_SCSP_PAN_CENTER : (c == 0 ? JO_SCSP_PAN_LEFT : JO_SCSP_PAN_RIGHT));
+                                                 JO_SCSP_DIRECT_PAN(m->audio_channels == 1 ? JO_SCSP_PAN_CENTER : (c == 0 ? JO_SCSP_PAN_LEFT : JO_SCSP_PAN_RIGHT));
         JO_SCSP_SLOT(slot, JO_SCSP_SLOT_CONTROL) = (JO_SCSP_SLOT(slot, JO_SCSP_SLOT_CONTROL) & JO_SCSP_KEY_MASK) | JO_SCSP_KEY_ON | JO_SCSP_KEY_ON_EXECUTE;
     }
     m->audio_started = true;
@@ -905,14 +914,12 @@ static void                     jo_video_queue_audio_ahead(void)
     unsigned int                offset;
     unsigned int                length;
     unsigned int                limit;
-    unsigned int                samples;
     unsigned int                first;
 
     m = &__jo_video_movie;
     if (!m->audio_started)
         return;
-    samples = (m->pcm_size / (m->header.audio_channels > 1 ? 2 : 1)) / (m->header.audio_bits == 8 ? 1 : 2);
-    limit = jo_video_audio_played(m) + JO_MIN(JO_VIDEO_AUDIO_AHEAD_TICKS * (m->audio_rate >> 16), samples / 4);
+    limit = jo_video_audio_played(m) + JO_MIN(JO_VIDEO_AUDIO_AHEAD_TICKS * (m->audio_rate >> 16), m->audio_samples / 4);
     if (m->next_audio < m->next_sample)
         m->next_audio = m->next_sample;
     for (; m->audio_queued < limit && m->next_audio < m->sample_count; ++m->next_audio)
@@ -934,7 +941,9 @@ static void                     jo_video_queue_audio_ahead(void)
 }
 
 /** @brief Decode the next frames (called every frame)
- *  @remarks Audio samples are queued until the next video frame. A video frame is decoded when its time has come
+ *  @remarks Audio samples are queued until the next video frame. A video frame is decoded when its time has come. A movie
+ *  with more images per second than the game (30 on a PAL console at 25): the images late are decoded without being
+ *  displayed, while the frame of the game has a field left
  */
 static void                     jo_video_task(void)
 {
@@ -945,12 +954,18 @@ static void                     jo_video_task(void)
     unsigned int                offset;
     unsigned int                length;
     unsigned int                stamp;
+    unsigned int                start;
+    unsigned int                spare;
 
     m = &__jo_video_movie;
     if (!m->playing || m->paused || m->ended)
         return;
+    start = m->ticks;
+    spare = (unsigned int)jo_core_get_framerate() - 1;
     now = (unsigned int)(((unsigned long long)m->ticks * m->time_base) / m->fields_per_second);
     jo_video_queue_audio_ahead();
+    if (m->audio_started)
+        jo_video_clear_ahead(jo_video_audio_played(m));
     while (m->next_sample < m->sample_count)
     {
         entry = m->stab + JO_MULT_BY_16(m->next_sample);
@@ -974,10 +989,11 @@ static void                     jo_video_task(void)
             ++m->next_sample;
             continue;
         }
-        if ((stamp & JO_VIDEO_TIME_STAMP_MASK) > now || m->frame_ready)
+        if ((stamp & JO_VIDEO_TIME_STAMP_MASK) > now || (m->frame_ready && m->ticks - start >= spare))
         {
             // (a frame without a picture to decode: the time to take the sectors read by the drive)
-            jo_video_prefetch();
+            if (!m->frame_ready)
+                jo_video_prefetch();
             return;
         }
         if ((data = jo_video_file_data(offset, length)) != JO_NULL)
@@ -988,7 +1004,6 @@ static void                     jo_video_task(void)
 #endif
         m->frame_ready = true;
         ++m->next_sample;
-        return;
     }
     if (!m->frame_ready)
     {
@@ -1229,6 +1244,10 @@ bool					        jo_video_open_file(const char *const filename)
     }
     m->decode = (unsigned short *)m->decode_buffer;
     m->decode_pitch = m->header.width;
+    m->audio_channels = m->header.audio_channels > 1 ? 2 : 1;
+    m->audio_half = (m->pcm_size / m->audio_channels) & ~3;
+    m->audio_bytes = m->header.audio_bits == 8 ? 1 : 2;
+    m->audio_samples = m->audio_half / m->audio_bytes;
     return (true);
 }
 
