@@ -1244,6 +1244,38 @@ void                    *jo_vdp2_start_framebuffer(const bool bits16, const int 
  */
 void                    jo_vdp2_stop_framebuffer(void);
 
+/** @brief The VDP2 reads the frame buffer of the VDP1 with the rotation parameters A: the whole image of the VDP1 (sprites and
+ *  polygons) turns and zooms, without any work for the CPUs and the VDP1. Its motion can go on between 2 frames of the 3D
+ *  @return false if the memory of the VDP2 is full
+ *  @remarks A shock, a drunken camera, a view that leans in a turn. The scroll screens don't turn, except RBG0 with the same
+ *  parameters. The image is the one of the screen: zoom it to hide its corners (jo_vdp2_fit_frame_buffer())
+ *  @warning RBG0 must be displayed (jo_set_displayed_screens()), even empty behind the image: the VDP2 reads its parameters
+ *  only then. 320 and 352 pixels screens only. The rotation parameters are the ones of the RBG0 functions: not with
+ *  jo_vdp2_enable_rbg0()
+ */
+bool                    jo_vdp2_enable_frame_buffer_rotation(void);
+
+/** @brief The image of the VDP1 is displayed as it is drawn again */
+void                    jo_vdp2_disable_frame_buffer_rotation(void);
+
+/** @brief Turn and zoom the image of the VDP1 around a point
+ *  @param angle Angle (positive: the image turns to the left)
+ *  @param step Pixels of the image from a pixel of the screen to the next one: JO_FIXED_1, JO_FIXED_1 / 2: twice larger
+ *  @param x Point of the screen that does not move
+ *  @param y (the same)
+ *  @param move_x The pixels of the image go to the right (16.16)
+ *  @param move_y The pixels of the image go down
+ *  @remarks In a callback of jo_core_run(): with the image of the frame. In a VBLANK callback: at the next VBLANK
+ */
+void                    jo_vdp2_rotate_frame_buffer(const jo_angle angle, const jo_fixed step, const int x, const int y,
+                                                    const jo_fixed move_x, const jo_fixed move_y);
+
+/** @brief The largest step without empty corners for an angle, around the middle of the screen
+ *  @param angle Angle
+ *  @return Step for jo_vdp2_rotate_frame_buffer()
+ */
+jo_fixed                jo_vdp2_fit_frame_buffer(const jo_angle angle);
+
 #ifdef __cplusplus
 }
 #endif

@@ -298,6 +298,9 @@ extern int                  __jo_vdp1_current_window;
 /** @brief Projection distance in Q16.16 (internal usage, see jo_3d_perspective_angle()) */
 extern jo_fixed                __jo_vdp1_projection_distance;
 
+/** @brief The frame buffer is read by the VDP2 with a rotation (internal usage, see jo_vdp2_enable_frame_buffer_rotation()) */
+void                        __jo_vdp1_set_rotation(const bool enabled);
+
 /** @brief Near clipping divisor (internal usage, see jo_3d_display_level()) */
 extern unsigned short       __jo_vdp1_display_level;
 

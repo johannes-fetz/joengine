@@ -5867,6 +5867,78 @@ void                                    __jo_vdp2_update_tv_mode(void)
     __jo_vdp2_set_tv_display(on);
 }
 
+/*
+** The frame buffer of the VDP1 read with a rotation
+*/
+
+/** @brief The memory of the rotation parameters (rbg0_rtable, aligned in it) */
+static void                             *__jo_vdp2_rotation_memory = JO_NULL;
+
+static bool                             jo_vdp2_malloc_rotation_parameters(void)
+{
+    if (__jo_vdp2_rotation_memory != JO_NULL)
+        return (true);
+    // (aligned on their size)
+    __jo_vdp2_rotation_memory = jo_vdp2_malloc(JO_VDP2_RAM_USER, 4 * JO_VDP2_RPARAM_SIZE);
+    if (__jo_vdp2_rotation_memory == JO_NULL)
+        return (false);
+    rbg0_rtable = (void *)(((unsigned int)__jo_vdp2_rotation_memory + 2 * JO_VDP2_RPARAM_SIZE - 1) & ~(2 * JO_VDP2_RPARAM_SIZE - 1));
+    return (true);
+}
+
+bool                                    jo_vdp2_enable_frame_buffer_rotation(void)
+{
+    if (__jo_screen.hires || !jo_vdp2_malloc_rotation_parameters())
+        return (false);
+    jo_vdp2_init_rotation_parameters(rbg0_rtable);
+    __jo_vdp1_set_rotation(true);
+    return (true);
+}
+
+void                                    jo_vdp2_disable_frame_buffer_rotation(void)
+{
+    __jo_vdp1_set_rotation(false);
+}
+
+void                                    jo_vdp2_rotate_frame_buffer(const jo_angle angle, const jo_fixed step, const int x, const int y,
+                                                                    const jo_fixed move_x, const jo_fixed move_y)
+{
+    jo_vdp2_rotation_parameter          *p;
+    jo_fixed                            sine;
+    jo_fixed                            cosine;
+
+    p = &__jo_vdp2_rparams[0];
+    jo_sincos_angle(angle, &sine, &cosine);
+    sine = jo_fixed_mult(sine, step);
+    cosine = jo_fixed_mult(cosine, step);
+    p->dx = cosine;
+    p->dy = sine;
+    p->dxst = -sine;
+    p->dyst = __jo_screen.interlace ? 2 * cosine : cosine;
+    if (__jo_screen.interlace)
+        p->dxst = -2 * sine;
+    p->xst = JO_INT_TO_FIXED(x) - x * cosine + y * sine - move_x;
+    p->yst = JO_INT_TO_FIXED(y) - x * sine - y * cosine - move_y;
+    jo_vdp2_rparams_changed();
+}
+
+jo_fixed                                jo_vdp2_fit_frame_buffer(const jo_angle angle)
+{
+    jo_fixed                            sine;
+    jo_fixed                            cosine;
+    int                                 width;
+    int                                 height;
+
+    jo_sincos_angle(angle, &sine, &cosine);
+    sine = JO_ABS(sine);
+    cosine = JO_ABS(cosine);
+    // (a pixel of margin)
+    width = __jo_screen.width_2;
+    height = __jo_screen.height_2;
+    return (JO_MIN(jo_fixed_div(JO_INT_TO_FIXED(width - 1), width * cosine + height * sine),
+                   jo_fixed_div(JO_INT_TO_FIXED(height - 1), height * cosine + width * sine)));
+}
+
 void                                    jo_core_set_screen_palette(const int palette_id)
 {
 #ifdef JO_DEBUG

@@ -91,6 +91,8 @@ typedef unsigned int                        __attribute__((may_alias)) jo_vdp1_w
 # define JO_VDP1_LINES                      (__jo_screen.background_height)
 /** @brief TVMR: 8 bits per pixel, 1024x256 frame buffer (hi-res modes) */
 # define JO_VDP1_TVMR_HIRES                 (0x0001)
+/** @brief TVMR: 16 bits per pixel, the frame buffer read by the VDP2 with its rotation parameters A */
+# define JO_VDP1_TVMR_ROTATION              (0x0002)
 /** @brief FBCR: double density interlace (DIE | DIL) */
 # define JO_VDP1_FBCR_DOUBLE_INTERLACE      (0x000C)
 /** @brief FBCR: double density interlace, the even lines are drawn (DIE) */
@@ -432,7 +434,20 @@ static volatile bool                    __jo_vdp1_texture_copy = false;
 # define JO_VDP1_TEXTURE_COPY_PIECE         (8192u)
 
 /** @brief TVMR of the screen mode (without the VBLANK erase) */
-# define JO_VDP1_TVMR_MODE                  (JO_VDP1_HIRES ? JO_VDP1_TVMR_HIRES : 0)
+# define JO_VDP1_TVMR_MODE                  (JO_VDP1_HIRES ? JO_VDP1_TVMR_HIRES : __jo_vdp1_rotation ? JO_VDP1_TVMR_ROTATION : 0)
+
+/** @brief The frame buffer is read with a rotation (see jo_vdp2_enable_frame_buffer_rotation()) */
+static bool                             __jo_vdp1_rotation = false;
+
+void                                    __jo_vdp1_set_rotation(const bool enabled)
+{
+    unsigned int                        sr;
+
+    sr = __jo_core_disable_interrupts();
+    __jo_vdp1_rotation = enabled;
+    JO_VDP1_TVMR = JO_VDP1_TVMR_MODE;
+    __jo_core_restore_interrupts(sr);
+}
 
 /** @brief The frame buffer registers of the screen mode: 16 bits per pixel (8 bits in hi-res), 1 cycle or manual change
  *  mode, double density interlace, erase area */
