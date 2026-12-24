@@ -1,0 +1,39 @@
+# One object, seen from any side: change a line, make the file again
+
+shape MIRROR BALL
+ball mirror 1
+
+shape GLASS BALL
+ball glass 1
+
+shape GLASS BUBBLE
+bubble glass .965 .035
+
+shape MIRROR IN GLASS
+ball glass 1
+ball mirror .52
+
+shape CHROME RING
+ring mirror .70 .28
+
+shape GLASS RING
+ring glass .66 .33
+
+shape MAGNIFIER
+lens glass
+ring mirror .88 .10
+
+shape HOLLOW MIRROR
+dish mirror
+
+shape MIRROR WAVES
+waves mirror
+
+shape CHROME CONE
+cone mirror
+
+shape CHROME TUBE
+tube mirror
+
+shape GLASS CYLINDER
+cylinder glass .80 .50

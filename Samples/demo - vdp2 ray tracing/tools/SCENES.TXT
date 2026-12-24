@@ -1,0 +1,28 @@
+# Whole scenes: change a line, make the file again
+
+scene CHROME AND GOLD
+ball chrome   .05  floor  .55  1.02
+ball gold   -1.62  floor -.10   .64
+ball glass   1.42  floor -.75   .68
+ball red     -.62  floor -1.30  .36
+ball blue     .36  floor -1.75  .30
+ball gold    2.30  floor  .75   .52
+ball green  -2.55  floor  1.10  .45
+
+scene GOLD MOON
+poses 96
+ball chrome   0    floor   .50  1.0
+ball gold     0    floor   .50   .46  orbit=1.78
+ball glass   1.62  floor -2.05   .48
+ball red    -1.80  floor -1.62   .36  bounce=1.15 times=2
+ball blue    2.75  floor  1.6    .45
+ball green  -2.75  floor  1.3    .40
+
+scene CUBE AND KNOT
+poses 56
+box  chrome  -.92  .62    .10    .54  yaw=30 turn=1/4
+knot gold    1.00  .96    .10    .80  yaw=23 tilt=7 spin=1/3
+ball glass    .10  floor -1.65   .40
+ball red    -1.75  floor -1.25   .28
+cone blue    1.95  floor -1.10   .75
+ball orange  -.92  1.60   .10    .27  float=.12
