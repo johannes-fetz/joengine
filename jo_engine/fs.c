@@ -111,6 +111,8 @@
 # define JO_CD_STATUS_MASK                  (0x0f)
 /** @brief Get the drive status from the CR1 register value */
 # define JO_CD_STATUS(CR1)                  (((CR1) >> 8) & JO_CD_STATUS_MASK)
+/** @brief Get the frame address of a sector from the CR1 and CR2 register values (Get sector information command) */
+# define JO_CD_SECTOR_FAD(CR1, CR2)         ((((CR1) & 0xff) << 16) | (CR2))
 /** @brief Get the current frame address from the CR3 and CR4 register values (Get status command) */
 # define JO_CD_STATUS_FAD(CR3, CR4)         ((((CR3) & 0xff) << 16) | (CR4))
 /** @brief Drive status: paused, in standby (the drive does not read) */
@@ -133,7 +135,9 @@
 # define JO_CD_COMMAND_SET_FILTER_CONNECTION (0x46)
 # define JO_CD_COMMAND_RESET_SELECTOR       (0x48)
 # define JO_CD_COMMAND_GET_SECTOR_NUMBER    (0x51)
+# define JO_CD_COMMAND_GET_SECTOR_INFO      (0x54)
 # define JO_CD_COMMAND_SET_SECTOR_LENGTH    (0x60)
+# define JO_CD_COMMAND_DELETE_SECTORS       (0x62)
 # define JO_CD_COMMAND_GET_THEN_DELETE      (0x63)
 
 /** @brief Command register 1: command and 8 bits parameter */
@@ -240,6 +244,20 @@ typedef struct
 static unsigned int             __jo_cd_play_next_fad = 0; // Next sector expected from the current read
 static unsigned int             __jo_cd_play_end_fad = 0; // End of the current read (exclusive)
 static bool                     __jo_cd_initialized = false;
+/** @brief The first sector of the current read is not checked yet, the sectors deleted before it (see
+ *  jo_cd_ready_sectors()) */
+static bool                     __jo_cd_check_first = false;
+static unsigned int             __jo_cd_deleted = 0;
+/** @brief More sectors than this deleted before the first one of a read: it was lost, the read is started again */
+# define JO_CD_DELETED_MAX              (32)
+/** @brief Whether the CD block tells the frame address of a sector (seen at the first read: the frame address is known) */
+typedef enum
+{
+    JO_CD_SECTOR_INFO_UNKNOWN,
+    JO_CD_SECTOR_INFO_RIGHT,
+    JO_CD_SECTOR_INFO_WRONG
+}                               jo_cd_sector_info;
+static jo_cd_sector_info        __jo_cd_sector_info = JO_CD_SECTOR_INFO_UNKNOWN;
 /** @brief The root directory read (see jo_fs_try_init()) */
 static bool                     __jo_fs_ready = false;
 static unsigned char            __jo_cd_sector_buffer[JO_SECTOR_SIZE] __attribute__((aligned(4)));
@@ -382,6 +400,37 @@ static int                      jo_cd_sector_count(void)
     return (r.cr[3]);
 }
 
+/** @brief Get the number of sectors of the current read in the buffer partition
+ *  @return Sector count (0: none yet) or -1 if failed
+ *  @remarks After the pause of a read, a drive can still give some of its sectors (the optical drive emulators: they are in
+ *  their queue): taken for the first ones of the next read, they gave a wrong file or no music. The frame address of the
+ *  first sector of each read is checked, the sectors before it are deleted
+ */
+static int                      jo_cd_ready_sectors(void)
+{
+    jo_cd_response              r;
+    int                         count;
+    int                         result;
+    unsigned int                fad;
+
+    if ((count = jo_cd_sector_count()) <= 0 || !__jo_cd_check_first)
+        return (count);
+    if ((result = jo_cd_command(JO_CD_CR1_VALUE(JO_CD_COMMAND_GET_SECTOR_INFO, 0), 0, JO_CD_PARTITION << 8, 0, 0, &r)) == JO_CD_WAITING)
+        return (0);
+    fad = result < 0 ? 0 : JO_CD_SECTOR_FAD(r.cr[0], r.cr[1]);
+    if (__jo_cd_sector_info == JO_CD_SECTOR_INFO_UNKNOWN)
+        __jo_cd_sector_info = fad == __jo_cd_play_next_fad ? JO_CD_SECTOR_INFO_RIGHT : JO_CD_SECTOR_INFO_WRONG;
+    if (fad == __jo_cd_play_next_fad || __jo_cd_sector_info == JO_CD_SECTOR_INFO_WRONG)
+    {
+        __jo_cd_check_first = false;
+        return (count);
+    }
+    // (the next one at the next call)
+    ++__jo_cd_deleted;
+    jo_cd_command(JO_CD_CR1_VALUE(JO_CD_COMMAND_DELETE_SECTORS, 0), 0, JO_CD_PARTITION << 8, 1, JO_CD_HIRQ_EHST, JO_NULL);
+    return (0);
+}
+
 /** @brief Initialize the CD block once
  *  @return 0 if succeed, -1 if failed
  *  @remarks Reads the table of contents (needed to play audio tracks)
@@ -441,8 +490,6 @@ static void                     jo_cd_stop_read(void)
 static int                      jo_cd_start_read(const unsigned int fad, const unsigned int count)
 {
     jo_cd_stop_read();
-    if (jo_cd_reset_partition() < 0)
-        return (-1);
     // Filter range, all the sectors go to the partition (a filter not set kept the range of the previous read: its
     // sectors were taken for this one, a wrong header for the music, a level read wrong)
     if (jo_cd_command_done(JO_CD_CR1_VALUE(JO_CD_COMMAND_SET_FILTER_RANGE, JO_CD_POSITION_HIGH(fad)), JO_CD_POSITION_LOW(fad),
@@ -450,6 +497,12 @@ static int                      jo_cd_start_read(const unsigned int fad, const u
         jo_cd_command_done(JO_CD_CR1_VALUE(JO_CD_COMMAND_SET_FILTER_CONNECTION, JO_CD_FILTER_TRUE_CONNECTION), JO_CD_PARTITION << 8, JO_CD_FILTER << 8, 0, JO_CD_HIRQ_ESEL) < 0 ||
         jo_cd_command_done(JO_CD_CR1_VALUE(JO_CD_COMMAND_SET_DEVICE_CONNECTION, 0), 0, JO_CD_FILTER << 8, 0, JO_CD_HIRQ_ESEL) < 0)
         return (-1);
+    // The partition emptied after the filter is set: the sectors still given by the previous read do not pass it any more (the
+    // ones in the new range do, see jo_cd_ready_sectors())
+    if (jo_cd_reset_partition() < 0)
+        return (-1);
+    __jo_cd_check_first = __jo_cd_sector_info != JO_CD_SECTOR_INFO_WRONG;
+    JO_ZERO(__jo_cd_deleted);
     // Play from fad, count sectors (the end position is a sector count when the FAD flag is set); still WAIT: the read is
     // lost, started again by jo_cd_read_lost()
     if (jo_cd_command_done(JO_CD_CR1_VALUE(JO_CD_COMMAND_PLAY, JO_CD_POSITION_HIGH(JO_CD_POSITION_FAD(fad))), JO_CD_POSITION_LOW(fad),
@@ -468,6 +521,8 @@ static bool                     jo_cd_read_lost(const unsigned int since)
     unsigned int                waited;
     unsigned int                status;
 
+    if (__jo_cd_deleted > JO_CD_DELETED_MAX)
+        return (true);
     waited = jo_core_get_vblank_count() - since;
     if (waited <= JO_CD_LOST_CHECK)
         return (false);
@@ -634,7 +689,7 @@ static int                      jo_cd_read_sectors(const unsigned int fad, const
                 progress = jo_core_get_vblank_count();
             }
         }
-        if ((available = jo_cd_sector_count()) < 0)
+        if ((available = jo_cd_ready_sectors()) < 0)
             return (-1);
         if (available == 0)
         {
@@ -715,7 +770,7 @@ static int                      jo_cd_take_sectors(const unsigned int fad, unsig
         unsigned char           *dropped;
         unsigned int            none;
 
-        if ((available = jo_cd_sector_count()) < 0)
+        if ((available = jo_cd_ready_sectors()) < 0)
             return (-1);
         if (available == 0)
             return (0);
@@ -734,7 +789,7 @@ static int                      jo_cd_take_sectors(const unsigned int fad, unsig
             return (-1);
         __jo_cd_take_vblank = jo_core_get_vblank_count();
     }
-    if ((available = jo_cd_sector_count()) < 0)
+    if ((available = jo_cd_ready_sectors()) < 0)
         return (-1);
     if (available == 0)
     {
@@ -1209,7 +1264,7 @@ int                             __jo_fs_stream_take(void *buf, const int max_sec
 
     if (!__jo_cd_stream_owner)
         return (-1);
-    if ((available = jo_cd_sector_count()) < 0)
+    if ((available = jo_cd_ready_sectors()) < 0)
         return (-1);
     n = available < max_sectors ? available : max_sectors;
     if (n <= 0)
