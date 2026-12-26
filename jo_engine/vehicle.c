@@ -133,20 +133,27 @@ static bool                         __jo_vehicle_wheels(const jo_entity * const 
 {
     jo_fixed                        c;
     jo_fixed                        s;
-    jo_fixed                        hx;
-    jo_fixed                        hz;
+    int                             hx;
+    int                             hz;
     int                             k;
     int                             current;
     int                             current_body;
 
-    jo_sincos(yaw, &s, &c);
     current = jo_fixed2int(-entity->position.y);
+    // (no ground function: flat, at 0)
+    if (__jo_vehicle_ground == JO_NULL)
+    {
+        for (k = 0; k < 4; ++k)
+            heights[k] = 0;
+        return (current + JO_VEHICLE_MAX_STEP >= 0);
+    }
+    jo_sincos(yaw, &s, &c);
     for (k = 0; k < 4; ++k)
     {
         // (the model looks toward +Z: the front wheels at +wheelbase / 2, the left wheels at -track / 2)
-        hx = jo_int2fixed((k & 1) ? v->track / 2 : -v->track / 2);
-        hz = jo_int2fixed((k & 2) ? -v->wheelbase / 2 : v->wheelbase / 2);
-        if (!__jo_vehicle_ground_at(x + jo_fixed_mult(hx, c) + jo_fixed_mult(hz, s), z - jo_fixed_mult(hx, s) + jo_fixed_mult(hz, c),
+        hx = (k & 1) ? v->track / 2 : -v->track / 2;
+        hz = (k & 2) ? -v->wheelbase / 2 : v->wheelbase / 2;
+        if (!__jo_vehicle_ground_at(x + hx * c + hz * s, z - hx * s + hz * c,
                                     &heights[k]) || heights[k] > current + JO_VEHICLE_MAX_STEP)
             return (false);
     }
@@ -154,9 +161,9 @@ static bool                         __jo_vehicle_wheels(const jo_entity * const 
     // the vehicle too)
     for (k = 0; k < 4; ++k)
     {
-        hx = jo_int2fixed(k == 2 ? -v->track / 2 : (k == 3 ? v->track / 2 : 0));
-        hz = jo_int2fixed(k == 0 ? v->wheelbase / 2 + JO_VEHICLE_OVERHANG : (k == 1 ? -v->wheelbase / 2 - JO_VEHICLE_OVERHANG : 0));
-        if (!__jo_vehicle_ground_at(x + jo_fixed_mult(hx, c) + jo_fixed_mult(hz, s), z - jo_fixed_mult(hx, s) + jo_fixed_mult(hz, c),
+        hx = k == 2 ? -v->track / 2 : (k == 3 ? v->track / 2 : 0);
+        hz = k == 0 ? v->wheelbase / 2 + JO_VEHICLE_OVERHANG : (k == 1 ? -v->wheelbase / 2 - JO_VEHICLE_OVERHANG : 0);
+        if (!__jo_vehicle_ground_at(x + hx * c + hz * s, z - hx * s + hz * c,
                                     &current_body))
             return (false);
     }
@@ -294,6 +301,7 @@ static void                         __jo_vehicle_spawn(jo_entity * const entity)
     static const char * const       wheels[4] = {"wheel_fl", "wheel_fr", "wheel_rl", "wheel_rr"};
     jo_vehicle                      *v;
     int                             heights[4];
+    int                             value;
     int                             k;
 
     jo_actor_spawn(entity);
@@ -309,18 +317,22 @@ static void                         __jo_vehicle_spawn(jo_entity * const entity)
     v->cockpit = jo_entity_get_model(jo_entity_get_string(entity, "cockpit_model", ""));
     if (v->cockpit != JO_NULL && v->actor.model != JO_NULL && v->cockpit->bone_count != v->actor.model->bone_count)
         v->cockpit = JO_NULL;
-    v->wheelbase = JO_MAX(jo_entity_get_int(entity, "wheelbase", 106), 16);
-    v->track = JO_MAX(jo_entity_get_int(entity, "track", 78), 16);
+    value = jo_entity_get_int(entity, "wheelbase", 106);
+    v->wheelbase = JO_MAX(value, 16);
+    value = jo_entity_get_int(entity, "track", 78);
+    v->track = JO_MAX(value, 16);
     // The collisions of the player with the vehicle: its box (longer than wide), not the cylinder (the player went
     // through its front and its back)
     entity->box_x = (short)(v->track / 2 + JO_VEHICLE_SIDE);
     entity->box_z = (short)(v->wheelbase / 2 + JO_VEHICLE_OVERHANG);
-    v->wheel_radius = JO_MAX(jo_entity_get_int(entity, "wheel_radius", 19), 4);
+    value = jo_entity_get_int(entity, "wheel_radius", 19);
+    v->wheel_radius = JO_MAX(value, 4);
     v->max_steer = jo_entity_get_int(entity, "max_steer", 30);
     // (the steering wheel of the model is flat, facing the driver: tilted by the parent bone of its bone, it turns around
     // its column)
     v->steering_tilt = (short)jo_entity_get_int(entity, "steering_tilt", 0);
-    v->max_speed = JO_MAX(jo_entity_get_int(entity, "max_speed", 900), 60);
+    value = jo_entity_get_int(entity, "max_speed", 900);
+    v->max_speed = JO_MAX(value, 60);
     v->acceleration = jo_entity_get_int(entity, "acceleration", 280);
     v->braking = jo_entity_get_int(entity, "braking", 800);
     v->impact = jo_entity_get_int(entity, "impact", 150);

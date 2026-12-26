@@ -71,7 +71,7 @@ jo_particle                                 *jo_particle_add(jo_particles * cons
     jo_particle                             *p;
 
     p = &particles->particles[particles->next];
-    particles->next = (particles->next + 1) % particles->count;
+    particles->next = particles->next + 1 == particles->count ? 0 : particles->next + 1;
     jo_memset(p, 0, sizeof(*p));
     p->floor = JO_PARTICLE_NO_FLOOR;
     return (p);
@@ -106,8 +106,12 @@ void                                        jo_particles_update(jo_particles * c
         p->position.x += p->speed.x / JO_PARTICLE_MS_PER_SECOND * elapsed;
         p->position.y += p->speed.y / JO_PARTICLE_MS_PER_SECOND * elapsed;
         p->position.z += p->speed.z / JO_PARTICLE_MS_PER_SECOND * elapsed;
-        p->yaw = jo_particle_turn(p->yaw, p->spin_yaw, elapsed);
-        p->pitch = jo_particle_turn(p->pitch, p->spin_pitch, elapsed);
+        // (a drop does not turn)
+        if ((p->yaw | p->pitch | p->spin_yaw | p->spin_pitch) != 0)
+        {
+            p->yaw = jo_particle_turn(p->yaw, p->spin_yaw, elapsed);
+            p->pitch = jo_particle_turn(p->pitch, p->spin_pitch, elapsed);
+        }
         if (p->position.y >= p->floor)
         {
             p->position.y = p->floor;
