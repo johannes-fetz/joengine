@@ -415,7 +415,12 @@ void    jo_core_set_screen_palette(const int palette_id);
  */
 static  __jo_force_inline int      jo_core_get_refresh_rate(void)
 {
-    return ((JO_VDP2_TVSTAT & JO_VDP2_TVSTAT_PAL) ? 50 : 60);
+    extern int                      __jo_core_refresh_rate;
+
+    // (read once: a CPU must not read the VDP2 while the SCU DMA writes there)
+    if (__jo_core_refresh_rate == 0)
+        __jo_core_refresh_rate = (JO_VDP2_TVSTAT & JO_VDP2_TVSTAT_PAL) ? 50 : 60;
+    return (__jo_core_refresh_rate);
 }
 
 /** @brief Exit program and return to the Saturn multiplayer (CD player) screen

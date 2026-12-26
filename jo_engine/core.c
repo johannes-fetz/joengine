@@ -135,6 +135,7 @@ static unsigned int                         __jo_core_last_synch_vblank = 0;
 unsigned int                                __jo_core_framerate = JO_FRAMERATE;
 volatile bool                               __jo_core_frame_open = false;
 int                                         __jo_core_fps = 0;
+int                                         __jo_core_refresh_rate = 0;
 int                                         __jo_core_frame_ticks = 0;
 /** @brief The ticks of the frames in PAL not given yet (x the refresh rate, see jo_core_get_frame_ticks()) */
 static int                                  __jo_core_tick_rest = 0;

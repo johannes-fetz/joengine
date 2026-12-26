@@ -39,11 +39,15 @@
 #include "jo/tools.h"
 #include "internal/core.h"
 
+/** @brief The part of the console (PAL) in the rate of the clock: read once, no access to the VDP2 during a copy of the slave CPU by the SCU DMA */
+static unsigned int                     __jo_time_pal_rate = 0;
+
 JO_LOW_WORK_RAM_CODE
 void                                    jo_time_init(unsigned char mode)
 {
     unsigned char                       tcr;
 
+    __jo_time_pal_rate = (JO_VDP2_TVSTAT & JO_VDP2_TVSTAT_PAL) << 1;
     tcr = jo_time_peek_byte(RegisterTCR) & ~JO_TIME_M_CKS;
     if ((mode & JO_TIME_M_CKS) != JO_TIME_M_CKS)
     {
@@ -86,7 +90,7 @@ static void                             __jo_time_update_ticks(const unsigned sh
     if (elapsed == 0)
         return;
     clocks = elapsed * divisors[jo_time_peek_byte(RegisterTCR) & 3];
-    rate = ((JO_VDP2_TVSTAT & JO_VDP2_TVSTAT_PAL) << 1) | (jo_time_peek_int(RegisterSysClock) != 0);
+    rate = __jo_time_pal_rate | (jo_time_peek_int(RegisterSysClock) != 0);
     // (the fraction of a fixed unit kept for the next call)
     __jo_time_seconds_fraction += (unsigned long long)clocks * rates[rate].fixed_seconds;
     __jo_time_seconds += (jo_fixed)(__jo_time_seconds_fraction >> JO_TIME_SECONDS_SHIFT);
