@@ -223,7 +223,9 @@ void                            jo_3d_smooth_camera_end(void)
     in_image = false;
     if (current_margin == 0)
         return;
+#ifdef JO_COMPILE_WITH_DUAL_CPU_SUPPORT
     jo_core_wait_for_slave();
+#endif
     set_3d_width(jo_core_get_screen_width() - 2 * current_margin);
 }
 
