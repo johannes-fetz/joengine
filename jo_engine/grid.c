@@ -92,17 +92,27 @@ void                                    jo_grid_move(const jo_grid * const grid,
     int                                 x;
     int                                 z;
 
-    jo_sincos_angle(walker->yaw, &sine, &cosine);
-    move = jo_fixed_mult(forward, sine) + jo_fixed_mult(right, cosine);
-    x = jo_fixed2int(walker->x + move) + (move < 0 ? -walker->size : walker->size);
-    z = jo_fixed2int(walker->z);
-    if (!jo_grid_get(grid, x, z - walker->size + 1) && !jo_grid_get(grid, x, z + walker->size - 1))
-        walker->x += move;
-    move = jo_fixed_mult(forward, cosine) - jo_fixed_mult(right, sine);
-    x = jo_fixed2int(walker->x);
-    z = jo_fixed2int(walker->z + move) + (move < 0 ? -walker->size : walker->size);
-    if (!jo_grid_get(grid, x - walker->size + 1, z) && !jo_grid_get(grid, x + walker->size - 1, z))
-        walker->z += move;
+    // (it only turns, or goes along one axis: no cell to look for)
+    if (forward != 0 || right != 0)
+    {
+        jo_sincos_angle(walker->yaw, &sine, &cosine);
+        move = jo_fixed_mult(forward, sine) + jo_fixed_mult(right, cosine);
+        if (move != 0)
+        {
+            x = jo_fixed2int(walker->x + move) + (move < 0 ? -walker->size : walker->size);
+            z = jo_fixed2int(walker->z);
+            if (!jo_grid_get(grid, x, z - walker->size + 1) && !jo_grid_get(grid, x, z + walker->size - 1))
+                walker->x += move;
+        }
+        move = jo_fixed_mult(forward, cosine) - jo_fixed_mult(right, sine);
+        if (move != 0)
+        {
+            x = jo_fixed2int(walker->x);
+            z = jo_fixed2int(walker->z + move) + (move < 0 ? -walker->size : walker->size);
+            if (!jo_grid_get(grid, x - walker->size + 1, z) && !jo_grid_get(grid, x + walker->size - 1, z))
+                walker->z += move;
+        }
+    }
     mask = JO_INT_TO_FIXED(jo_grid_get_size(grid)) - 1;
     walker->x &= mask;
     walker->z &= mask;
