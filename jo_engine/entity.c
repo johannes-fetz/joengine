@@ -1677,15 +1677,20 @@ static void                         __jo_zone_link_request(jo_entity * const ent
 {
     const char                      *level;
     const char                      *spawn;
+    int                             length;
 
     level = jo_entity_get_string(entity, "level", "");
     spawn = jo_entity_get_string(entity, "spawn", "");
     if (*level == '\0' || __jo_zone_requested)
         return;
-    jo_memcpy(__jo_zone_level, level, (unsigned int)JO_MIN(jo_strlen(level), (int)sizeof(__jo_zone_level) - 1));
-    __jo_zone_level[JO_MIN(jo_strlen(level), (int)sizeof(__jo_zone_level) - 1)] = '\0';
-    jo_memcpy(__jo_zone_spawn, spawn, (unsigned int)JO_MIN(jo_strlen(spawn), (int)sizeof(__jo_zone_spawn) - 1));
-    __jo_zone_spawn[JO_MIN(jo_strlen(spawn), (int)sizeof(__jo_zone_spawn) - 1)] = '\0';
+    length = jo_strlen(level);
+    length = JO_MIN(length, (int)sizeof(__jo_zone_level) - 1);
+    jo_memcpy(__jo_zone_level, level, (unsigned int)length);
+    __jo_zone_level[length] = '\0';
+    length = jo_strlen(spawn);
+    length = JO_MIN(length, (int)sizeof(__jo_zone_spawn) - 1);
+    jo_memcpy(__jo_zone_spawn, spawn, (unsigned int)length);
+    __jo_zone_spawn[length] = '\0';
     __jo_zone_requested = true;
 }
 
@@ -1807,6 +1812,7 @@ static __jo_explosive_look          *__jo_explosive_get_look(const jo_entity * c
     const char                      *smoke;
     const char                      *sound;
     __jo_explosive_look             *look;
+    int                             size;
     int                             k;
 
     fire = jo_entity_get_string(entity, "fire", "FIRE");
@@ -1819,9 +1825,12 @@ static __jo_explosive_look          *__jo_explosive_get_look(const jo_entity * c
         return (&__jo_explosive_looks[0]);
     look = &__jo_explosive_looks[__jo_explosive_look_count++];
     jo_memset(look, 0, sizeof(*look));
-    jo_memcpy(look->fire, fire, (unsigned int)JO_MIN(jo_strlen(fire) + 1, (int)sizeof(look->fire) - 1));
-    jo_memcpy(look->smoke, smoke, (unsigned int)JO_MIN(jo_strlen(smoke) + 1, (int)sizeof(look->smoke) - 1));
-    jo_memcpy(look->sound, sound, (unsigned int)JO_MIN(jo_strlen(sound) + 1, (int)sizeof(look->sound) - 1));
+    size = jo_strlen(fire) + 1;
+    jo_memcpy(look->fire, fire, (unsigned int)JO_MIN(size, (int)sizeof(look->fire) - 1));
+    size = jo_strlen(smoke) + 1;
+    jo_memcpy(look->smoke, smoke, (unsigned int)JO_MIN(size, (int)sizeof(look->smoke) - 1));
+    size = jo_strlen(sound) + 1;
+    jo_memcpy(look->sound, sound, (unsigned int)JO_MIN(size, (int)sizeof(look->sound) - 1));
 #ifdef JO_COMPILE_WITH_EFFECTS_SUPPORT
     // Fire: opaque (the VDP1 half transparency costs a lot on big sprites), it grows. Smoke: it goes up
     look->fireball.frame_count = (unsigned char)__jo_explosive_load_frames(fire, look->fireball.sprites,

@@ -321,6 +321,7 @@ static jo_fixed                     jo_glow_light(const int dx, const int dy, co
     int                             v;
     jo_fixed                        q;
     jo_fixed                        ray;
+    jo_fixed                        diagonal;
 
     // 1 - d^2 (Q16)
     // (the divider of the CPU instead of a 64 bits division for each pixel: the same quotient)
@@ -340,7 +341,8 @@ static jo_fixed                     jo_glow_light(const int dx, const int dy, co
     // (positive: logical shifts)
     u = (int)((unsigned int)((dx + dy) * 181) >> 8);
     v = (int)((unsigned int)(JO_ABS(dx - dy) * 181) >> 8);
-    ray = JO_MAX(ray, jo_glow_ray(JO_MIN(u, v), JO_MAX(u, v), size * 3 / 4, __jo_glow_diagonal_ray_light));
+    diagonal = jo_glow_ray(JO_MIN(u, v), JO_MAX(u, v), size * 3 / 4, __jo_glow_diagonal_ray_light);
+    ray = JO_MAX(ray, diagonal);
     return (JO_MIN(q + ray, JO_FIXED_1));
 }
 

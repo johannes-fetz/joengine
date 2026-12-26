@@ -1877,14 +1877,21 @@ static __attribute__((noinline)) const jo_point_light_shape     *jo_point_light_
     return (shape);
 }
 
+/** @brief The sine of an angle from its cosine (x 256) */
+static unsigned int                 jo_point_light_sine(const int cosine)
+{
+    return (jo_sqrt((unsigned int)JO_MAX(65536 - cosine * cosine, 0)));
+}
+
 /** @brief How far a light goes along an axis: its reach, less for a spot turned away from it (the cells of the grid beside
  *  the cone are not read)
  *  @param l Light
  *  @param range Reach of the light (world units)
  *  @param along The direction of the spot along this axis (x 256)
+ *  @param sines The sine from the axis to the middle of the cone x the one of its half angle: the same for the 2 ways of the axis (a spot only)
  *  @return World units
  */
-static int                          jo_point_light_axis_reach(const jo_point_light * const l, const int range, const int along)
+static int                          jo_point_light_axis_reach(const jo_point_light * const l, const int range, const int along, const int sines)
 {
     int                             cosine;
 
@@ -1892,8 +1899,7 @@ static int                          jo_point_light_axis_reach(const jo_point_lig
     // angle. cos(a - b) = cos a cos b + sin a sin b, x 65536)
     if (!l->spot || along >= l->cos_outer)
         return (range);
-    cosine = along * l->cos_outer + (int)(jo_sqrt((unsigned int)JO_MAX(65536 - along * along, 0)) *
-                                          jo_sqrt((unsigned int)JO_MAX(65536 - l->cos_outer * l->cos_outer, 0)));
+    cosine = along * l->cos_outer + sines;
     // (rounded up: 2 / 256 for the sines. The lamp itself lights all around)
     return (JO_MIN(range, JO_MAX(((JO_MAX(cosine, 0) >> 8) + 2) * range / 256, 0) + JO_POINT_LIGHT_LAMP_SIZE + 1));
 }
@@ -2376,7 +2382,8 @@ typedef struct
 static void                         jo_point_light_shadow_vector(int * const out, const int x, const int z, const int sign)
 {
     const int                       scale = JO_POINT_LIGHT_SHADOW_FULL << JO_POINT_LIGHT_SHADOW_SHIFT;
-    const int                       length = JO_MAX(1, (int)jo_sqrt((unsigned int)(x * x + z * z)));
+    const int                       root = (int)jo_sqrt((unsigned int)(x * x + z * z));
+    const int                       length = JO_MAX(1, root);
 
     out[0] = sign * jo_int_div(x * (scale / JO_POINT_LIGHT_SHADOW_WIDTH), length);
     out[1] = sign * jo_int_div(z * (scale / JO_POINT_LIGHT_SHADOW_WIDTH), length);
@@ -2688,8 +2695,10 @@ static void                         jo_point_light_dynamic_add(jo_point_light * 
     source.squared = jo_point_light_dynamic_limit(squared, JO_MAX(source.color[0], JO_MAX(source.color[1], source.color[2])));
     if (source.squared == 0)
         return;
-    source.inverse = 0xffffffffu / squared;
-    source.reach = JO_MIN(source.reach, (int)jo_sqrt(source.squared) + 1);
+    // (the divider of the CPU: squared is from 17 x 17 to 4095 x 4095)
+    source.inverse = jo_uint_div(0xffffffffu, squared);
+    limit = (int)jo_sqrt(source.squared) + 1;
+    source.reach = JO_MIN(source.reach, limit);
     source.x = jo_fixed2int(l->position.x);
     source.y = jo_fixed2int(l->position.y);
     source.z = jo_fixed2int(l->position.z);
@@ -2906,6 +2915,9 @@ static void                         jo_point_light_compute_entries(jo_point_ligh
     int                             z0;
     int                             x1;
     int                             z1;
+    int                             sines_x;
+    int                             sines_z;
+    unsigned int                    sine;
     bool                            lamp;
     bool                            needed;
     signed char                     *seen;
@@ -2919,10 +2931,18 @@ static void                         jo_point_light_compute_entries(jo_point_ligh
     l->partial = false;
     capacity = l->entry_capacity;
     range = l->radius * JO_POINT_LIGHT_RANGE;
-    x0 = jo_fixed2int(l->position.x) - jo_point_light_axis_reach(l, range, -l->direction[0]);
-    x1 = jo_fixed2int(l->position.x) + jo_point_light_axis_reach(l, range, l->direction[0]);
-    z0 = jo_fixed2int(l->position.z) - jo_point_light_axis_reach(l, range, -l->direction[2]);
-    z1 = jo_fixed2int(l->position.z) + jo_point_light_axis_reach(l, range, l->direction[2]);
+    JO_ZERO(sines_x);
+    JO_ZERO(sines_z);
+    if (l->spot)
+    {
+        sine = jo_point_light_sine(l->cos_outer);
+        sines_x = (int)(jo_point_light_sine(l->direction[0]) * sine);
+        sines_z = (int)(jo_point_light_sine(l->direction[2]) * sine);
+    }
+    x0 = jo_fixed2int(l->position.x) - jo_point_light_axis_reach(l, range, -l->direction[0], sines_x);
+    x1 = jo_fixed2int(l->position.x) + jo_point_light_axis_reach(l, range, l->direction[0], sines_x);
+    z0 = jo_fixed2int(l->position.z) - jo_point_light_axis_reach(l, range, -l->direction[2], sines_z);
+    z1 = jo_fixed2int(l->position.z) + jo_point_light_axis_reach(l, range, l->direction[2], sines_z);
     // (all the meshes first: out of memory, the loop stops, the next meshes have no entries)
     for (m = 0; m < __jo_point_light_mesh_count; ++m)
     {
