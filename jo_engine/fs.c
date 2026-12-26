@@ -1706,6 +1706,111 @@ static int              jo_fs_lz_next_raw_byte(jo_file * const file)
     return ((unsigned char)file->read_buffer[file->read_index++]);
 }
 
+/** @brief The next byte of a compressed file: in, in_end: the ones of its read buffer (local pointers: a call per byte was 3 times slower) */
+# define JO_FS_LZ_NEXT(c)   do { if (in < in_end) c = *in++; else { \
+                                 file->raw_read += (int)(in - ((const unsigned char *)file->read_buffer + file->read_index)); \
+                                 file->read_index = (int)(in - (const unsigned char *)file->read_buffer); \
+                                 c = jo_fs_lz_next_raw_byte(file); \
+                                 in = (const unsigned char *)file->read_buffer + file->read_index; \
+                                 in_end = in + JO_MIN(file->read_buffer_size - file->read_index, file->raw_size - file->raw_read); } } while (0)
+
+/** @brief Decompress a whole file just opened: its history is in the output (no window: each byte is written once)
+ *  @param file File, at its start
+ *  @param buffer Output: work RAM, the CPU reads it again
+ *  @param size Its size, decompressed
+ *  @return false if the read failed, or if the file refers to bytes before its start
+ */
+static bool             jo_fs_lz_read_all(jo_file * const file, unsigned char * const buffer, const unsigned int size)
+{
+    const unsigned char *in;
+    const unsigned char *in_end;
+    const unsigned char *from;
+    unsigned char       *out;
+    unsigned char       *end;
+    unsigned int        flags;
+    unsigned int        bits;
+    unsigned int        n;
+    unsigned int        v;
+    int                 c;
+
+    out = buffer;
+    end = buffer + size;
+    in = (const unsigned char *)file->read_buffer + file->read_index;
+    in_end = in + JO_MIN(file->read_buffer_size - file->read_index, file->raw_size - file->raw_read);
+    JO_ZERO(flags);
+    JO_ZERO(bits);
+    while (out < end)
+    {
+        // A whole group of 8 items (at most 17 bytes in, 144 bytes out)
+        if (bits == 0 && end - out >= 8 * 18 && in_end - in >= 17)
+        {
+            flags = *in++;
+            if (flags == 0xFF)
+            {
+                out[0] = in[0];
+                out[1] = in[1];
+                out[2] = in[2];
+                out[3] = in[3];
+                out[4] = in[4];
+                out[5] = in[5];
+                out[6] = in[6];
+                out[7] = in[7];
+                out += 8;
+                in += 8;
+                continue;
+            }
+            for (bits = 8; bits != 0; --bits, flags <<= 1)
+            {
+                if (flags & 0x80)
+                {
+                    *out++ = *in++;
+                    continue;
+                }
+                v = ((unsigned int)in[0] << 8) | in[1];
+                in += 2;
+                from = out - ((v >> 4) + 1);
+                if (from < buffer)
+                    return (false);
+                n = (v & 15) + 3;
+                // (in order, byte by byte: the copy can read the bytes it writes)
+                do
+                    *out++ = *from++;
+                while (--n != 0);
+            }
+            continue;
+        }
+        if (bits == 0)
+        {
+            JO_FS_LZ_NEXT(c);
+            if (c < 0)
+                return (false);
+            flags = (unsigned int)c;
+            bits = 8;
+        }
+        JO_FS_LZ_NEXT(c);
+        if (c < 0)
+            return (false);
+        if (flags & 0x80)
+            *out++ = (unsigned char)c;
+        else
+        {
+            v = (unsigned int)c << 8;
+            JO_FS_LZ_NEXT(c);
+            if (c < 0)
+                return (false);
+            v |= (unsigned int)c;
+            from = out - ((v >> 4) + 1);
+            if (from < buffer)
+                return (false);
+            for (n = (v & 15) + 3; n > 0 && out < end; --n)
+                *out++ = *from++;
+        }
+        flags <<= 1;
+        --bits;
+    }
+    return (true);
+}
+
 /** @brief Decompress the next bytes of a compressed file
  *  @param file File
  *  @param buffer Output (JO_NULL: the bytes are skipped)
@@ -1716,6 +1821,8 @@ static int              jo_fs_lz_read(jo_file * const file, unsigned char *buffe
 {
     jo_fs_lz_state      *s;
     unsigned char       *window;
+    const unsigned char *p;
+    unsigned char       *q;
     const unsigned char *in;
     const unsigned char *in_end;
     unsigned int        pos;
@@ -1739,12 +1846,6 @@ static int              jo_fs_lz_read(jo_file * const file, unsigned char *buffe
     // the file can hold bytes after its end, in_end stops at its end)
     in = (const unsigned char *)file->read_buffer + file->read_index;
     in_end = in + JO_MIN(file->read_buffer_size - file->read_index, file->raw_size - file->raw_read);
-# define JO_FS_LZ_NEXT(c)   do { if (in < in_end) c = *in++; else { \
-                                 file->raw_read += (int)(in - ((const unsigned char *)file->read_buffer + file->read_index)); \
-                                 file->read_index = (int)(in - (const unsigned char *)file->read_buffer); \
-                                 c = jo_fs_lz_next_raw_byte(file); \
-                                 in = (const unsigned char *)file->read_buffer + file->read_index; \
-                                 in_end = in + JO_MIN(file->read_buffer_size - file->read_index, file->raw_size - file->raw_read); } } while (0)
     JO_ZERO(n);
     while (n < nbytes)
     {
@@ -1767,6 +1868,24 @@ static int              jo_fs_lz_read(jo_file * const file, unsigned char *buffe
                 from = pos - ((v >> 4) + 1);
                 v = (v & 15) + 3;
                 n += v;
+                // (the source and the place to write do not go over the end of the window: no mask. In order, byte by byte: the copy can read the
+                // bytes it writes)
+                from &= JO_FS_LZ_WINDOW - 1;
+                b = pos & (JO_FS_LZ_WINDOW - 1);
+                if (from + v <= JO_FS_LZ_WINDOW && b + v <= JO_FS_LZ_WINDOW)
+                {
+                    p = window + from;
+                    q = window + b;
+                    pos += v;
+                    do
+                    {
+                        b = *p++;
+                        *q++ = (unsigned char)b;
+                        *buffer++ = (unsigned char)b;
+                    }
+                    while (--v > 0);
+                    continue;
+                }
                 do
                 {
                     b = window[from++ & (JO_FS_LZ_WINDOW - 1)];
@@ -1832,7 +1951,6 @@ static int              jo_fs_lz_read(jo_file * const file, unsigned char *buffe
         s->copy_from = pos - ((v >> 4) + 1);
         s->copy_left = (v & 15) + 3;
     }
-# undef JO_FS_LZ_NEXT
     file->raw_read += (int)(in - ((const unsigned char *)file->read_buffer + file->read_index));
     file->read_index = (int)(in - (const unsigned char *)file->read_buffer);
     s->pos = pos;
@@ -1975,7 +2093,13 @@ static char             *jo_fs_read_file_id(const int fid, const char *const fil
                 return (JO_NULL);
             }
             if (file.lz != JO_NULL)
-                first = jo_fs_lz_read(&file, (unsigned char *)stream, (unsigned int)fsize) == fsize ? fsize : -1;
+            {
+                // (the memory of the caller: not always one the CPU can read again)
+                if (buf == JO_NULL)
+                    first = jo_fs_lz_read_all(&file, (unsigned char *)stream, (unsigned int)fsize) ? fsize : -1;
+                else
+                    first = jo_fs_lz_read(&file, (unsigned char *)stream, (unsigned int)fsize) == fsize ? fsize : -1;
+            }
             else
             {
                 // (the bytes of the first sectors, then the next ones; a file of less than 8 bytes is read here)
