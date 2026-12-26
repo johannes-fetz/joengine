@@ -1553,7 +1553,7 @@ static void                         jo_audio_tone_on(const jo_audio_tone * const
     slot = jo_audio_channel_slot(channel);
     fm = tone->modulation != 0 && tone->waveform == JoToneSine;
     pitch = jo_audio_tone_pitch(tone->frequency);
-    modulator_pitch = jo_audio_tone_pitch((tone->frequency * JO_MAX(1, tone->modulator_ratio)) >> 2);
+    JO_ZERO(modulator_pitch);
     rate = tone->decay_ms ? jo_audio_decay_rate(tone->decay_ms) : 0;
     offset = JO_AUDIO_TONE_START;
     // The modulator (the second slot): not heard, its output modulates the carrier (the first slot reads it in the stack
@@ -1561,6 +1561,7 @@ static void                         jo_audio_tone_on(const jo_audio_tone * const
     // / 2^(16 - MDL); MDL 10: the output / 32. An index of 1 radian: 1024 / (2 pi) = 163 samples, an output of 5215
     if (fm)
     {
+        modulator_pitch = jo_audio_tone_pitch((tone->frequency * JO_MAX(1, tone->modulator_ratio)) >> 2);
         regs[0] = (unsigned short)(JO_SCSP_LOOP_NORMAL | JO_SCSP_START_ADDRESS_HIGH(offset));
         regs[1] = (unsigned short)JO_SCSP_START_ADDRESS_LOW(offset);
         regs[2] = 0;
@@ -1692,8 +1693,13 @@ void                                jo_audio_play_tune(const jo_audio_note * con
 void                        jo_audio_play_sound_on_next_channel(jo_sound * const sound, const int first, const int count, int * const next)
 {
     const int               channel = first + *next;
+    int                     after;
 
-    *next = (*next + 1) % count;
+    after = *next + 1;
+    // (a division only when the group is smaller than at the last call)
+    if (after >= count)
+        after = after == count ? 0 : after % count;
+    *next = after;
     jo_audio_stop_channel((unsigned char)channel);
     jo_audio_play_sound_on_channel(sound, (unsigned char)channel);
 }
@@ -2120,27 +2126,28 @@ bool                jo_audio_load_wav(const char * const filename, jo_sound *sou
             jo_free(file);
             return (false);
         }
-        for (JO_ZERO(k); k < frames; ++k)
-        {
-            if (bits == 16)
+        // (converted on the way: the left samples are written over the ones already read)
+        if (bits == 16)
+            for (JO_ZERO(k); k < size >> 1; k += 2, data += 4)
             {
-                file[k * 2] = data[k * 4];
-                file[k * 2 + 1] = data[k * 4 + 1];
-                p[k * 2] = data[k * 4 + 2];
-                p[k * 2 + 1] = data[k * 4 + 3];
+                c = data[0];
+                file[k] = data[1];
+                file[k + 1] = c;
+                p[k] = data[3];
+                p[k + 1] = data[2];
             }
-            else
+        else
+            for (JO_ZERO(k); k < frames; ++k, data += 2)
             {
-                file[k] = data[k * 2];
-                p[k] = data[k * 2 + 1];
+                file[k] = data[0] ^ 0x80;
+                p[k] = data[1] ^ 0x80;
             }
-        }
         jo_memcpy(file + (size >> 1), p, size >> 1);
         jo_free(p);
     }
     // (4 bytes at once: file is the start of a block of jo_malloc(), aligned on 4 bytes; byte by byte, 1.4 % of the loading
     // of a 3D game)
-    if (bits == 16)
+    if (channels == 1 && bits == 16)
     {
         for (JO_ZERO(k); k + 3 < size; k += 4)
         {
@@ -2154,7 +2161,7 @@ bool                jo_audio_load_wav(const char * const filename, jo_sound *sou
             file[k + 1] = c;
         }
     }
-    else
+    else if (channels == 1)
     {
         for (JO_ZERO(k); k + 3 < size; k += 4)
             *(unsigned int *)(file + k) ^= 0x80808080u;
@@ -2311,13 +2318,15 @@ static void                         jo_audio_ima_tables(void)
     if (__jo_audio_ima_table[88 * 16 + 15] != 0)
         return;
     for (JO_ZERO(i); i < 89; ++i)
-        for (JO_ZERO(n); n < 16; ++n)
+        // (a code and the one with its sign: the last word of the table is the last one written)
+        for (JO_ZERO(n); n < 8; ++n)
         {
             step = __jo_audio_ima_steps[i];
             diff = (step >> 3) + ((n & 4) ? step : 0) + ((n & 2) ? step >> 1 : 0) + ((n & 1) ? step >> 2 : 0);
             diff = JO_MIN(diff, 32767);     // (16 bits: the 6 highest steps reach 61436)
-            next = JO_MAX(0, JO_MIN(88, (int)i + __jo_audio_ima_index[n & 7]));
-            __jo_audio_ima_table[i * 16 + n] = ((unsigned int)((n & 8) ? -diff : diff) << 16) | (unsigned int)(next * 64);
+            next = JO_MAX(0, JO_MIN(88, (int)i + __jo_audio_ima_index[n]));
+            __jo_audio_ima_table[i * 16 + n] = ((unsigned int)diff << 16) | (unsigned int)(next * 64);
+            __jo_audio_ima_table[i * 16 + 8 + n] = ((unsigned int)-diff << 16) | (unsigned int)(next * 64);
         }
 }
 
@@ -2383,6 +2392,14 @@ static void                         jo_audio_music_flush(void)
     JO_ZERO(__jo_audio_music.staged);
 }
 
+/** @brief The whole PCM samples (of all the channels) in some bytes: 1, 2 or 4 bytes each, no division */
+static  __jo_force_inline unsigned int  jo_audio_music_pcm_frames(const unsigned int bytes)
+{
+    if (__jo_audio_music.frame_size == 4)
+        return (bytes >> 2);
+    return (__jo_audio_music.frame_size == 2 ? bytes >> 1 : bytes);
+}
+
 /** @brief Decode PCM samples of the buffer
  *  @param frames Samples of all the channels (in the buffer)
  */
@@ -2405,7 +2422,8 @@ static void                         jo_audio_music_decode_pcm(unsigned int frame
         cut = __jo_audio_music.frame_size == 4 && (position & 3) != 0;
         if (!cut)
         {
-            n = JO_MIN(n, (JO_AUDIO_MUSIC_BUFFER_SIZE - position) / __jo_audio_music.frame_size);
+            k = jo_audio_music_pcm_frames(JO_AUDIO_MUSIC_BUFFER_SIZE - position);
+            n = JO_MIN(n, k);
         }
         p = __jo_audio_music.buffer + position;
         left = __jo_audio_music_stage[0] + __jo_audio_music.staged;
@@ -2452,6 +2470,22 @@ static void                         jo_audio_music_decode_pcm(unsigned int frame
     }
 }
 
+/** @brief The next block of IMA ADPCM of the buffer: where it is, or a copy when it goes on at the start of the buffer
+ *  @param position Its place in the buffer
+ */
+static unsigned char                *jo_audio_music_get_block(const unsigned int position)
+{
+    const unsigned int              end = JO_AUDIO_MUSIC_BUFFER_SIZE - position;
+    unsigned char                   *block;
+
+    if (__jo_audio_music.block_align <= end)
+        return (__jo_audio_music.buffer + position);
+    block = (unsigned char *)__jo_audio_music_block;
+    jo_memcpy(block, __jo_audio_music.buffer + position, end);
+    jo_memcpy(block + end, __jo_audio_music.buffer, __jo_audio_music.block_align - end);
+    return (block);
+}
+
 #ifdef JO_COMPILE_WITH_AUDIO_DRIVER_SUPPORT
 
 /** @brief The bytes of the IMA ADPCM blocks given to the 68000 */
@@ -2474,7 +2508,6 @@ static unsigned int                 jo_audio_music_post_ima(const unsigned int c
     unsigned int                    header;
     unsigned int                    codes;
     unsigned int                    bytes;
-    unsigned int                    i;
 
     JO_ZERO(posted);
     __jo_audio_music_jobs.start = __jo_audio_music_sound_ram + 2 * JO_AUDIO_MUSIC_SIDE_SIZE;
@@ -2489,14 +2522,7 @@ static unsigned int                 jo_audio_music_post_ima(const unsigned int c
             if (__jo_audio_music.in - __jo_audio_music.out < __jo_audio_music.block_align)
                 break;
             position = __jo_audio_music.out & JO_AUDIO_MUSIC_BUFFER_MASK;
-            if (position + __jo_audio_music.block_align <= JO_AUDIO_MUSIC_BUFFER_SIZE)
-                block = __jo_audio_music.buffer + position;
-            else
-            {
-                block = (unsigned char *)__jo_audio_music_block;
-                for (JO_ZERO(i); i < __jo_audio_music.block_align; ++i)
-                    block[i] = __jo_audio_music.buffer[(__jo_audio_music.out + i) & JO_AUDIO_MUSIC_BUFFER_MASK];
-            }
+            block = jo_audio_music_get_block(position);
             __jo_audio_music.ima_data = block;
             __jo_audio_music.ima_left = __jo_audio_music.samples_per_block;
             flags |= JO_DRIVER_JOB_BLOCK_START;
@@ -2575,14 +2601,7 @@ static unsigned int                 jo_audio_music_decode_ima(const unsigned int
             if (__jo_audio_music.in - __jo_audio_music.out < __jo_audio_music.block_align)
                 break;
             position = __jo_audio_music.out & JO_AUDIO_MUSIC_BUFFER_MASK;
-            if (position + __jo_audio_music.block_align <= JO_AUDIO_MUSIC_BUFFER_SIZE)
-                block = __jo_audio_music.buffer + position;
-            else
-            {
-                block = (unsigned char *)__jo_audio_music_block;
-                for (JO_ZERO(i); i < __jo_audio_music.block_align; ++i)
-                    block[i] = __jo_audio_music.buffer[(__jo_audio_music.out + i) & JO_AUDIO_MUSIC_BUFFER_MASK];
-            }
+            block = jo_audio_music_get_block(position);
             for (JO_ZERO(c); c < __jo_audio_music.channels; ++c)
             {
                 __jo_audio_music.ima_sample[c] = (short)(block[c * 4] | (block[c * 4 + 1] << 8));
@@ -2698,7 +2717,8 @@ static void                         jo_audio_music_decode(const unsigned int lim
         }
         else
         {
-            n = JO_MIN(want, (__jo_audio_music.in - __jo_audio_music.out) / __jo_audio_music.frame_size);
+            n = jo_audio_music_pcm_frames(__jo_audio_music.in - __jo_audio_music.out);
+            n = JO_MIN(want, n);
             jo_audio_music_decode_pcm(n);
         }
         if (n == 0)
