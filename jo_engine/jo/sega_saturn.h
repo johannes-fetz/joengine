@@ -1119,6 +1119,15 @@ static  __jo_force_inline void      jo_cpu_pause(void)
  */
 # define JO_IS_PTR_IN_HIGH_WORK_RAM(PTR)            ((((unsigned int)(PTR)) & JO_MEMORY_AREA_MASK) == JO_WORK_RAM_HIGH)
 
+/** @brief The memories and the registers on the B-bus: the sound, the VDP1, the VDP2 (cached or not) */
+# define JO_B_BUS                                   (0x05A00000u)
+# define JO_B_BUS_END                               (0x05FE0000u)
+
+/** @brief Check if the pointer is on the B-bus
+ *  @param PTR Pointer
+ */
+# define JO_IS_PTR_IN_B_BUS(PTR)                    ((((unsigned int)(PTR)) & 0x07FFFFFFu) - JO_B_BUS < JO_B_BUS_END - JO_B_BUS)
+
 /** @brief Check if the pointer is inside user area WORK RAM
  *  @param PTR Pointer
  */

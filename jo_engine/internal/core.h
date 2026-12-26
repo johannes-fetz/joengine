@@ -222,6 +222,17 @@ static  __jo_force_inline unsigned int  __jo_core_disable_interrupts(void)
     return (sr);
 }
 
+/** @brief Around the accesses of a CPU to the VDP1 or the VDP2 (memory, registers) while the other CPU can use the SCU DMA: words are lost on a console
+ *  when both use the bus (Internal usage: a game has jo_vdp2_begin_access()). Can be nested. The VBLANK interrupt does it for its callbacks
+ */
+void                        __jo_bus_begin(void);
+void                        __jo_bus_end(void);
+
+#ifdef JO_DEBUG
+/** @brief Compare a part of the words of a copy with their source: jo_core_get_vram_copy_errors() counts the wrong ones (Internal usage) */
+void                        __jo_check_vram_copy(const void * const src, const void * const dest, const unsigned int size);
+#endif
+
 /** @brief Restore interrupts masked by __jo_core_disable_interrupts() (Internal usage)
  *  @param sr Value returned by __jo_core_disable_interrupts()
  */

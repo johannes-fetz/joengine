@@ -502,6 +502,8 @@ static void __attribute__((interrupt_handler)) jo_core_vblank_in_handler(void)
     // (first: the light guns read TVSTAT, other reads would clear the flag of the latch)
     __jo_smpc_gun_vblank();
     // (then the VDP1: the VBLANK erase of the manual change mode is requested in the first line of the VBLANK)
+    // (not during a copy of the slave CPU by the SCU DMA, the callbacks too)
+    __jo_bus_begin();
     __jo_vdp1_vblank();
     __jo_time_vblank();
     __jo_vdp2_vblank();
@@ -509,6 +511,7 @@ static void __attribute__((interrupt_handler)) jo_core_vblank_in_handler(void)
         __jo_core_music_vblank();
     if (__vblank_callbacks.count)
         __jo_dispatch_events(&__vblank_callbacks);
+    __jo_bus_end();
     // Requests the SMPC status and the peripheral data (like the Sega libraries, during the VBLANK)
     __jo_smpc_vblank_in();
     // The quotient can only be written by a division: quotient / 1
@@ -529,7 +532,9 @@ static void __attribute__((interrupt_handler)) jo_core_vblank_in_handler(void)
  */
 static void __attribute__((interrupt_handler)) jo_core_vblank_out_handler(void)
 {
+    __jo_bus_begin();
     __jo_vdp1_vblank_out();
+    __jo_bus_end();
     // The SCU masked its interrupts when this one was taken
     __jo_core_restore_scu_mask();
 }

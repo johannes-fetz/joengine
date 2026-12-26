@@ -1452,6 +1452,16 @@ void                    jo_vdp2_set_pair_columns(const unsigned int * const dept
  */
 void                    jo_vdp2_set_pair_lines(const unsigned int * const depths);
 
+/** @brief Before the CPU writes in the memory of the VDP2 or of the VDP1 at an address (not needed for the functions of the engine), while the slave CPU can
+ *  copy there with the SCU DMA (the commands of a frame): on a console, words are lost when both use the bus. It waits
+ *  for the end of a copy (about 0.1 ms), the next one waits for jo_vdp2_end_access()
+ *  @remarks Already done in a VBLANK callback. For a short time: no wait for a VBLANK or for the slave CPU before jo_vdp2_end_access()
+ */
+void                    jo_vdp2_begin_access(void);
+
+/** @brief After jo_vdp2_begin_access() */
+void                    jo_vdp2_end_access(void);
+
 /** @brief 2 banks of depths, a table in each one: the VDP2 reads only the one displayed, the CPUs write in the other one at full speed
  *  @param bank The bank of the table of the frame (0 to 2: A0, A1, B0)
  *  @remarks After jo_vdp2_enable_rotation_screen() with depths_in_2_banks. Applied with the image of the frame

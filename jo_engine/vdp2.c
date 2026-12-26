@@ -6276,6 +6276,16 @@ void                                    jo_vdp2_rotation_show_depth_bank(const i
     jo_vdp2_set_rotation_banks(banks);
 }
 
+void                                    jo_vdp2_begin_access(void)
+{
+    __jo_bus_begin();
+}
+
+void                                    jo_vdp2_end_access(void)
+{
+    __jo_bus_end();
+}
+
 void                                    jo_vdp2_set_rotation_window(const int window, const jo_vdp2_window_area area)
 {
     JO_VDP2_SET_BITS(JO_VDP2_WCTLD, JO_VDP2_WCTLD_ROTATION_MASK, JO_VDP2_WINDOW_ENABLE_BIT(window) |

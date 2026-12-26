@@ -456,6 +456,14 @@ static  __jo_force_inline void jo_core_restart_saturn(void)
  */
 void    jo_core_suspend(void);
 
+#ifdef JO_DEBUG
+/** @brief The words that were not what had been copied, in the memory of the VDP1 and of the VDP2 (some of them are checked after each copy by the SCU DMA or
+ *  by jo_dma_copy()), since the start of the game. Not 0: something else used the bus during a copy (see jo_vdp2_begin_access())
+ *  @remarks With JO_DEBUG only. jo_log() has the address
+ */
+unsigned int    jo_core_get_vram_copy_errors(void);
+#endif
+
 /** @brief Function called by jo_core_error() (see jo_core_set_error_handler())
  *  @param message The error
  *  @param function The function of the error

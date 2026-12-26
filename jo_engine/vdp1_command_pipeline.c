@@ -36,6 +36,7 @@
 #include "jo/smpc.h"
 #include "jo/time.h"
 #include "jo/core.h"
+#include "jo/log.h"
 #include "jo/tate.h"
 #include "jo/math.h"
 #include "jo/tools.h"
@@ -433,7 +434,103 @@ static void                             jo_vdp1_write_jump(const unsigned int ta
 static volatile bool                    __jo_vdp1_texture_copy = false;
 /** @brief Bytes of a texture copied at once by the SCU DMA: the CPUs wait for the bus meanwhile, the VBLANK interrupt is
  *  taken between 2 pieces (late, the VDP1 misses the change of its frame buffers) */
-# define JO_VDP1_TEXTURE_COPY_PIECE         (8192u)
+# define JO_VDP1_TEXTURE_COPY_PIECE         (2048u)
+
+/*
+** THE B-BUS (VDP1, VDP2): the SCU DMA or the CPUs, never both
+**
+** On a console, words are lost when a CPU uses the B-bus while the SCU DMA writes on it (dots, lines, a part of a table
+** missing). No emulator shows it.
+*/
+
+/** @brief For each CPU: the parts of code that use the B-bus now (only this CPU writes its number), the SCU DMA it starts */
+static volatile int                     __jo_bus_users[2] = {0, 0};
+static volatile bool                    __jo_bus_copies[2] = {false, false};
+#ifdef JO_DEBUG
+static volatile unsigned int            __jo_vram_copy_errors = 0;
+/** @brief The words checked after a copy: one out of this, not the same ones the next time */
+# define JO_VRAM_CHECK_STEP                 (251u)
+#endif
+
+/** @brief The number of this CPU: 1 for the slave CPU (its stack is in the first 16 KB of the high work RAM) */
+static  __jo_force_inline int           jo_bus_cpu(void)
+{
+    unsigned int                        sp;
+
+    __asm__ volatile ("mov r15, %0" : "=r" (sp));
+    return ((sp & 0x000FFFFF) < 0x4000 ? 1 : 0);
+}
+
+void                                    __jo_bus_begin(void)
+{
+    const int                           cpu = jo_bus_cpu();
+
+    JO_SHARED(__jo_bus_users[cpu]) = JO_SHARED(__jo_bus_users[cpu]) + 1;
+    // (the other CPU sees it before its next piece. The commands of a frame are copied without waiting for the end)
+    while (JO_SHARED(__jo_bus_copies[cpu ^ 1]) || (JO_SCU_DMA_STATUS & JO_SCU_DMA_STATUS_BUSY(JO_VDP1_SCU_DMA_LEVEL)) != 0)
+        jo_cpu_pause();
+}
+
+void                                    __jo_bus_end(void)
+{
+    const int                           cpu = jo_bus_cpu();
+
+    JO_SHARED(__jo_bus_users[cpu]) = JO_SHARED(__jo_bus_users[cpu]) - 1;
+}
+
+/** @brief Before a start of the SCU DMA: the other CPU doesn't use the B-bus, and waits before it does */
+static void                             jo_bus_begin_copy(void)
+{
+    const int                           cpu = jo_bus_cpu();
+
+    for (;;)
+    {
+        JO_SHARED(__jo_bus_copies[cpu]) = true;
+        if (JO_SHARED(__jo_bus_users[cpu ^ 1]) == 0)
+            return ;
+        JO_SHARED(__jo_bus_copies[cpu]) = false;
+        while (JO_SHARED(__jo_bus_users[cpu ^ 1]) != 0)
+            jo_cpu_pause();
+    }
+}
+
+/** @brief After the start of the SCU DMA (its status is read first: the start has reached the SCU) */
+static void                             jo_bus_end_copy(void)
+{
+    (void)JO_SCU_DMA_STATUS;
+    JO_SHARED(__jo_bus_copies[jo_bus_cpu()]) = false;
+}
+
+#ifdef JO_DEBUG
+unsigned int                            jo_core_get_vram_copy_errors(void)
+{
+    return (JO_SHARED(__jo_vram_copy_errors));
+}
+
+void                                    __jo_check_vram_copy(const void * const src, const void * const dest, const unsigned int size)
+{
+    static unsigned int                 first = 0;
+    const volatile unsigned int         *in;
+    const volatile unsigned int         *out;
+    unsigned int                        errors;
+    unsigned int                        i;
+
+    if ((((unsigned int)src | (unsigned int)dest | size) & 3) != 0)
+        return;
+    in = (const volatile unsigned int *)JO_CACHE_THROUGH(src);
+    out = (const volatile unsigned int *)JO_CACHE_THROUGH(dest);
+    JO_ZERO(errors);
+    __jo_bus_begin();
+    first = first + 1 < JO_VRAM_CHECK_STEP ? first + 1 : 0;
+    for (i = first; i < size / sizeof(*in); i += JO_VRAM_CHECK_STEP)
+        errors += in[i] != out[i];
+    __jo_bus_end();
+    if (errors == 0)
+        return;
+    JO_SHARED(__jo_vram_copy_errors) = JO_SHARED(__jo_vram_copy_errors) + errors;
+    jo_log("VRAM copy at %x: %u wrong words of %u checked", (unsigned int)dest, errors, size / sizeof(*in) / JO_VRAM_CHECK_STEP);
+}
+#endif
 
 /** @brief TVMR of the screen mode (without the VBLANK erase) */
 # define JO_VDP1_TVMR_MODE                  (JO_VDP1_HIRES ? JO_VDP1_TVMR_HIRES : __jo_vdp1_rotation ? JO_VDP1_TVMR_ROTATION : 0)
@@ -1767,7 +1864,9 @@ static void                             jo_vdp1_send_frame(void *argument)
     JO_SCU_DMA_WRITE(JO_VDP1_SCU_DMA_LEVEL) = (unsigned int)dma;
     JO_SCU_DMA_ADD(JO_VDP1_SCU_DMA_LEVEL) = JO_SCU_DMA_ADD_READ4_WRITE2;
     JO_SCU_DMA_MODE(JO_VDP1_SCU_DMA_LEVEL) = JO_SCU_DMA_MODE_INDIRECT;
+    jo_bus_begin_copy();
     JO_SCU_DMA_ENABLE(JO_VDP1_SCU_DMA_LEVEL) = JO_SCU_DMA_ENABLE_START;
+    jo_bus_end_copy();
     JO_SHARED(__jo_vdp1_next_table) = (table == JO_VDP1_TABLE_A_OFFSET) ? JO_VDP1_TABLE_B_OFFSET : JO_VDP1_TABLE_A_OFFSET;
     jo_profile_end(JO_PROFILE_VDP1_COPY);
     // Displayed at the first VBLANK after the end of the copy (see __jo_vdp1_vblank())
@@ -1862,6 +1961,7 @@ bool                                    __jo_vdp1_copy_texture(const void * cons
     for (JO_ZERO(done); done < size; done += piece)
     {
         piece = JO_MIN(size - done, JO_VDP1_TEXTURE_COPY_PIECE);
+        jo_bus_begin_copy();
         JO_SCU_DMA_ENABLE(JO_VDP1_SCU_DMA_LEVEL) = 0;
         JO_SCU_DMA_READ(JO_VDP1_SCU_DMA_LEVEL) = JO_SCU_ADDRESS(src) + done;
         JO_SCU_DMA_WRITE(JO_VDP1_SCU_DMA_LEVEL) = JO_SCU_ADDRESS(dest) + done;
@@ -1869,10 +1969,15 @@ bool                                    __jo_vdp1_copy_texture(const void * cons
         JO_SCU_DMA_ADD(JO_VDP1_SCU_DMA_LEVEL) = JO_SCU_DMA_ADD_READ4_WRITE2;
         JO_SCU_DMA_MODE(JO_VDP1_SCU_DMA_LEVEL) = JO_SCU_DMA_MODE_DIRECT;
         JO_SCU_DMA_ENABLE(JO_VDP1_SCU_DMA_LEVEL) = JO_SCU_DMA_ENABLE_START;
+        (void)JO_SCU_DMA_STATUS;
         while (jo_vdp1_dma_busy())
             ;
+        jo_bus_end_copy();
     }
     JO_SHARED(__jo_vdp1_texture_copy) = false;
+#ifdef JO_DEBUG
+    __jo_check_vram_copy(src, dest, size);
+#endif
     return (true);
 }
 

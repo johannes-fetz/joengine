@@ -857,6 +857,8 @@ void                            jo_memcpy(void * const restrict dst, const void 
 
 /** @brief Smallest copy done by the DMA controller (the CPU is faster for smaller copies) */
 # define JO_DMA_MIN_SIZE                (64)
+/** @brief Bytes of a copy from or to the VDP1 or the VDP2 without an interrupt */
+# define JO_DMA_BUS_PIECE               (1024u)
 
 /** @brief Check if a copy is in progress on the DMA channel 0 of the current CPU
  *  @return true if the copy is not finished
@@ -961,8 +963,41 @@ void                            jo_dma_copy_async(const void * const src, void *
     jo_memcpy(dest, src, size);
 }
 
+/** @brief A copy from or to the VDP1 or the VDP2, piece by piece: not during a copy by the SCU DMA, and the VBLANK interrupt, that writes there too, waits
+ *  for the end of a piece (with the interrupts disabled for a short time) */
+static void                     jo_dma_copy_on_bus(const void * const src, void * const dest, const unsigned int size)
+{
+    unsigned int                piece;
+    unsigned int                done;
+    unsigned int                sr;
+
+    for (JO_ZERO(done); done < size; done += piece)
+    {
+        piece = JO_MIN(size - done, JO_DMA_BUS_PIECE);
+        __jo_bus_begin();
+        sr = __jo_core_disable_interrupts();
+        if (jo_dma_start((const unsigned char *)src + done, (unsigned char *)dest + done, piece, JO_SH2_CHCR_SRC_INCREMENT))
+            jo_dma_wait();
+        else
+            jo_memcpy((unsigned char *)dest + done, (const unsigned char *)src + done, piece);
+        __jo_core_restore_interrupts(sr);
+        __jo_bus_end();
+    }
+#ifdef JO_DEBUG
+    if (JO_IS_PTR_IN_B_BUS(dest))
+        __jo_check_vram_copy(src, dest, size);
+#endif
+}
+
 void                            jo_dma_copy(const void * const src, void * const dest, const unsigned int size)
 {
+    if (JO_IS_PTR_IN_B_BUS(dest) || JO_IS_PTR_IN_B_BUS(src))
+    {
+        jo_dma_wait();
+        jo_dma_copy_on_bus(src, dest, size);
+        jo_dma_purge_cache(dest, size);
+        return;
+    }
     if (!jo_dma_start(src, dest, size, JO_SH2_CHCR_SRC_INCREMENT))
     {
         jo_dma_wait();
