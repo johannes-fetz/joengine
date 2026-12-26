@@ -96,11 +96,13 @@ static void         draw_enemy(jo_node *node)
     {
         jo_list_remove(&enemies_list, node);
         having_shield = 0;
+        return ;
     }
-    else if (jo_hitbox_detection_custom_boundaries(enemy_sprite_id, node->data.coord.x, node->data.coord.y, ship.x, ship.y, 28, 20))
+    if (jo_hitbox_detection_custom_boundaries(enemy_sprite_id, node->data.coord.x, node->data.coord.y, ship.x, ship.y, 28, 20))
     {
         gameover = 1;
         jo_list_remove(&enemies_list, node);
+        return ;
     }
     if (node->data.coord.y > JO_TV_HEIGHT_2 + 20)
         jo_list_remove(&enemies_list, node);
