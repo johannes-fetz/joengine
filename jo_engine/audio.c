@@ -2395,17 +2395,32 @@ static void                         jo_audio_music_decode_pcm(unsigned int frame
     unsigned int                    value;
     unsigned int                    n;
     unsigned int                    k;
+    bool                            cut;
 
     while (frames != 0)
     {
         position = __jo_audio_music.out & JO_AUDIO_MUSIC_BUFFER_MASK;
-        // (a sample is never cut by the end of the buffer: the data start at its start, the buffer is a multiple of 4)
+        // (a sample is never cut by the end of the buffer, a multiple of 4: the data start at an even place. But the 4 bytes ones, below)
         n = JO_MIN(frames, JO_AUDIO_MUSIC_STAGE_SAMPLES - __jo_audio_music.staged);
-        n = JO_MIN(n, (JO_AUDIO_MUSIC_BUFFER_SIZE - position) / __jo_audio_music.frame_size);
+        cut = __jo_audio_music.frame_size == 4 && (position & 3) != 0;
+        if (!cut)
+        {
+            n = JO_MIN(n, (JO_AUDIO_MUSIC_BUFFER_SIZE - position) / __jo_audio_music.frame_size);
+        }
         p = __jo_audio_music.buffer + position;
         left = __jo_audio_music_stage[0] + __jo_audio_music.staged;
         right = __jo_audio_music_stage[1] + __jo_audio_music.staged;
-        if (__jo_audio_music.format == JoAudioMusicPcm16)
+        if (cut)
+            // (a chunk of another size before the data, a LIST one for instance: each side read alone, the right one of the last sample of the buffer
+            // is at its start)
+            for (JO_ZERO(k); k < n; ++k)
+            {
+                left[k] = (short)__builtin_bswap16(*(const unsigned short *)(__jo_audio_music.buffer + position));
+                position = (position + 2) & JO_AUDIO_MUSIC_BUFFER_MASK;
+                right[k] = (short)__builtin_bswap16(*(const unsigned short *)(__jo_audio_music.buffer + position));
+                position = (position + 2) & JO_AUDIO_MUSIC_BUFFER_MASK;
+            }
+        else if (__jo_audio_music.format == JoAudioMusicPcm16)
         {
             if (__jo_audio_music.channels == 2)
                 // (a word per sample: the buffer and its samples are 4 bytes aligned)
