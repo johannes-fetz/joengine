@@ -204,11 +204,6 @@ int                     jo_tilemap_find_layer(const jo_tilemap * const map, cons
     return (-1);
 }
 
-/** @brief The tile of a layer at a column and a row of tiles (the map again out of it with repeat, else 0)
- *  @param view The layer shown
- *  @param tx Column
- *  @param ty Row
- */
 /** @brief The column (or the row) of the map shown at a column (or a row) of tiles of a layer
  *  @param t Column (or row) of the layer
  *  @param size Width (or height) of the map in tiles
@@ -221,20 +216,16 @@ static  __jo_force_inline int   jo_tilemap_wrap(int t, const int size, const boo
         return (t);
     if (!repeat)
         return (-1);
+    if (JO_IS_POW2(size))
+        return (JO_MOD_POW2(t, size));
     t %= size;
     return (t < 0 ? t + size : t);
 }
 
-static  __jo_force_inline unsigned int  jo_tilemap_tile_at(const jo_tilemap_layer * const view, int tx, int ty)
+/** @brief The column (or the row) of tiles of a place in pixels: a constant shift for each size of tile (the CPU has no variable one). Rounded down */
+static  __jo_force_inline int   jo_tilemap_tile_of(const jo_tilemap * const map, const int pixel)
 {
-    const jo_tilemap    *map;
-
-    map = view->map;
-    tx = jo_tilemap_wrap(tx, map->width, view->repeat);
-    ty = jo_tilemap_wrap(ty, map->height, view->repeat);
-    if (tx < 0 || ty < 0)
-        return (0);
-    return (view->tiles[ty * map->width + tx]);
+    return (map->tile_size == JO_TILEMAP_SMALL_TILE ? pixel >> JO_TILEMAP_SMALL_TILE_SHIFT : pixel >> JO_TILEMAP_BIG_TILE_SHIFT);
 }
 
 /** @brief The pattern name of the first cell of a tile
@@ -337,14 +328,15 @@ static  __jo_force_inline void  jo_tilemap_tate_write_cell(const jo_tilemap_laye
  *  @param view The layer shown
  *  @param tx Column of the tile in the map
  *  @param ty Row of the tile in the map
+ *  @param tile The tile (0: out of the map)
  */
-static void                     jo_tilemap_write_tile(const jo_tilemap_layer * const view, const int tx, const int ty)
+static void                     jo_tilemap_write_tile(const jo_tilemap_layer * const view, const int tx, const int ty, const unsigned int tile)
 {
     unsigned short              *cell;
     unsigned int                name;
     unsigned int                next;
 
-    name = jo_tilemap_tile_name(view, jo_tilemap_tile_at(view, tx, ty));
+    name = jo_tilemap_tile_name(view, tile);
     next = view->cell_characters;
 #ifdef JO_COMPILE_WITH_TATE_SUPPORT
     if (__jo_tate != JO_TATE_OFF)
@@ -377,20 +369,51 @@ static void                     jo_tilemap_write_tile(const jo_tilemap_layer * c
     cell[JO_TILEMAP_WINDOW_CELLS + 1] = (unsigned short)(name + 3 * next);
 }
 
+/** @brief Write some tiles of the layer in the map of the screen, one after the other. The map is looked for once: from a tile to the next one, its place
+ *  goes on, back to the start of the map at its end with repeat
+ *  @param tx Column of the first one
+ *  @param ty Row of the first one
+ *  @param count Tiles
+ *  @param down A column, else a row
+ */
+static  __jo_force_inline void  jo_tilemap_write_band(const jo_tilemap_layer * const view, int tx, int ty, int count, const bool down)
+{
+    const unsigned short        *tiles;
+    int                         width;
+    int                         size;
+    int                         place;
+    int                         fixed;
+
+    width = view->map->width;
+    size = down ? view->map->height : width;
+    fixed = down ? jo_tilemap_wrap(tx, width, view->repeat) : jo_tilemap_wrap(ty, view->map->height, view->repeat);
+    place = down ? ty : tx;
+    if (view->repeat)
+        place = jo_tilemap_wrap(place, size, true);
+    // (out of the map: the tile 0 everywhere)
+    else if (fixed < 0)
+        size = fixed = 0;
+    tiles = view->tiles + (down ? fixed : fixed * width);
+    for (; count > 0; --count)
+    {
+        jo_tilemap_write_tile(view, tx, ty, place >= 0 && place < size ? tiles[down ? place * width : place] : 0);
+        if (++place == size && view->repeat)
+            JO_ZERO(place);
+        if (down)
+            ++ty;
+        else
+            ++tx;
+    }
+}
+
 static void                     jo_tilemap_write_column(const jo_tilemap_layer * const view, const int tx)
 {
-    register int                ty;
-
-    for (ty = view->top; ty < view->top + view->rows; ++ty)
-        jo_tilemap_write_tile(view, tx, ty);
+    jo_tilemap_write_band(view, tx, view->top, view->rows, true);
 }
 
 static void                     jo_tilemap_write_row(const jo_tilemap_layer * const view, const int ty)
 {
-    register int                tx;
-
-    for (tx = view->left; tx < view->left + view->columns; ++tx)
-        jo_tilemap_write_tile(view, tx, ty);
+    jo_tilemap_write_band(view, view->left, ty, view->columns, false);
 }
 
 static void                     jo_tilemap_scroll_screen(const jo_tilemap_layer * const view)
@@ -514,8 +537,8 @@ void                            jo_tilemap_move_layer(jo_tilemap_layer * const v
     int                         top;
     register int                k;
 
-    left = view->fixed_columns ? 0 : x >> view->map->tile_shift;
-    top = view->fixed_rows ? 0 : y >> view->map->tile_shift;
+    left = view->fixed_columns ? 0 : jo_tilemap_tile_of(view->map, x);
+    top = view->fixed_rows ? 0 : jo_tilemap_tile_of(view->map, y);
     view->x = x;
     view->y = y;
     if (!view->written || JO_ABS(left - view->left) >= view->columns || JO_ABS(top - view->top) >= view->rows)
@@ -551,8 +574,8 @@ int                             jo_tilemap_get_tile(const jo_tilemap * const map
     int                         tx;
     int                         ty;
 
-    tx = x >> map->tile_shift;
-    ty = y >> map->tile_shift;
+    tx = jo_tilemap_tile_of(map, x);
+    ty = jo_tilemap_tile_of(map, y);
     if (layer < 0 || layer >= map->layer_count || x < 0 || y < 0 || tx >= map->width || ty >= map->height)
         return (0);
     return (((const unsigned short *)(map->data + jo_tilemap_u32(jo_tilemap_layer_record(map, layer) + JO_TILEMAP_LAYER_TILES_AT)))
@@ -565,14 +588,31 @@ unsigned char                   jo_tilemap_get_attribute(const jo_tilemap * cons
     int                         tx;
     int                         ty;
 
-    tx = x >> map->tile_shift;
-    ty = y >> map->tile_shift;
+    tx = jo_tilemap_tile_of(map, x);
+    ty = jo_tilemap_tile_of(map, y);
     if (layer < 0 || layer >= map->layer_count || x < 0 || y < 0 || tx >= map->width || ty >= map->height)
         return (0);
     at = jo_tilemap_u32(jo_tilemap_layer_record(map, layer) + JO_TILEMAP_LAYER_ATTRIBUTES_AT);
     if (at == 0)
         return (0);
     return (map->data[at + ty * map->width + tx]);
+}
+
+/** @brief The first place of a column (or a row) of the map in the window of the screen. With repeat, the next ones: + size each
+ *  @param t Column (or row) of the map
+ *  @param size Width (or height) of the map in tiles
+ *  @param start The one of the layer at the start of the window
+ *  @param repeat The map again out of it
+ *  @return Tiles from the start of the window (out of it: not seen)
+ */
+static  __jo_force_inline int   jo_tilemap_find(const int t, const int size, const int start, const bool repeat)
+{
+    int                         place;
+
+    place = t - (repeat ? jo_tilemap_wrap(start, size, true) : start);
+    if (place >= 0)
+        return (place);
+    return (repeat ? place + size : JO_TILEMAP_WINDOW_CELLS);
 }
 
 bool                            jo_tilemap_set_tile(const jo_tilemap * const map, const int layer, const int x, const int y,
@@ -582,6 +622,7 @@ bool                            jo_tilemap_set_tile(const jo_tilemap * const map
     int                         ty;
     register int                c;
     register int                r;
+    int                         first;
 
 #ifdef JO_DEBUG
     if (map == JO_NULL || map->data == JO_NULL)
@@ -590,8 +631,8 @@ bool                            jo_tilemap_set_tile(const jo_tilemap * const map
         return (false);
     }
 #endif
-    tx = x >> map->tile_shift;
-    ty = y >> map->tile_shift;
+    tx = jo_tilemap_tile_of(map, x);
+    ty = jo_tilemap_tile_of(map, y);
     if (layer < 0 || layer >= map->layer_count || x < 0 || y < 0 || tx >= map->width || ty >= map->height ||
         tile < 0 || tile >= map->tile_count)
         return (false);
@@ -601,14 +642,10 @@ bool                            jo_tilemap_set_tile(const jo_tilemap * const map
         view->tiles != (const unsigned short *)(map->data + jo_tilemap_u32(jo_tilemap_layer_record(map, layer) + JO_TILEMAP_LAYER_TILES_AT)))
         return (true);
     // (the tile in the window of the screen: once, or at each copy of the map that the window holds with repeat)
-    for (r = view->top; r < view->top + view->rows; ++r)
-    {
-        if (jo_tilemap_wrap(r, map->height, view->repeat) != ty)
-            continue;
-        for (c = view->left; c < view->left + view->columns; ++c)
-            if (jo_tilemap_wrap(c, map->width, view->repeat) == tx)
-                jo_tilemap_write_tile(view, c, r);
-    }
+    first = jo_tilemap_find(tx, map->width, view->left, view->repeat);
+    for (r = jo_tilemap_find(ty, map->height, view->top, view->repeat); r < view->rows; r += view->repeat ? map->height : view->rows)
+        for (c = first; c < view->columns; c += view->repeat ? map->width : view->columns)
+            jo_tilemap_write_tile(view, view->left + c, view->top + r, (unsigned int)tile);
     return (true);
 }
 
@@ -626,8 +663,8 @@ bool                            jo_tilemap_set_attribute(const jo_tilemap * cons
         return (false);
     }
 #endif
-    tx = x >> map->tile_shift;
-    ty = y >> map->tile_shift;
+    tx = jo_tilemap_tile_of(map, x);
+    ty = jo_tilemap_tile_of(map, y);
     if (layer < 0 || layer >= map->layer_count || x < 0 || y < 0 || tx >= map->width || ty >= map->height)
         return (false);
     at = jo_tilemap_u32(jo_tilemap_layer_record(map, layer) + JO_TILEMAP_LAYER_ATTRIBUTES_AT);
