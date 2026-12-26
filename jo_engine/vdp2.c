@@ -6208,6 +6208,8 @@ jo_fixed                                jo_vdp2_fit_frame_buffer(const jo_angle 
 {
     jo_fixed                            sine;
     jo_fixed                            cosine;
+    jo_fixed                            scale_x;
+    jo_fixed                            scale_y;
     int                                 width;
     int                                 height;
 
@@ -6217,8 +6219,9 @@ jo_fixed                                jo_vdp2_fit_frame_buffer(const jo_angle 
     // (a pixel of margin)
     width = __jo_screen.width_2;
     height = __jo_screen.height_2;
-    return (JO_MIN(jo_fixed_div(JO_INT_TO_FIXED(width - 1), width * cosine + height * sine),
-                   jo_fixed_div(JO_INT_TO_FIXED(height - 1), height * cosine + width * sine)));
+    scale_x = jo_fixed_div(JO_INT_TO_FIXED(width - 1), width * cosine + height * sine);
+    scale_y = jo_fixed_div(JO_INT_TO_FIXED(height - 1), height * cosine + width * sine);
+    return (JO_MIN(scale_x, scale_y));
 }
 
 unsigned int                            jo_vdp2_get_frame(void)

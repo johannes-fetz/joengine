@@ -291,8 +291,10 @@ struct                      s_jo_water
     jo_fixed                sun_hz;
     int                     spot_distance;
     jo_fixed                spot_inv_radius;
-    // (1 << 24) / the shallow depth rounded up, 0 to divide (see vertex_color(): the same as the division up to 255)
+    // (1 << 24) / the shallow depth rounded up, 0 to divide (see vertex_color(): the same as the division up to 255), the
+    // shallow depth it was computed for
     unsigned int            shallow_scale;
+    int                     shallow_scale_depth;
     sea_light               sea[SEA_ANGLES];    // By N.V (see vertex_color())
     int                     spot_x;
     int                     spot_z;
@@ -576,6 +578,7 @@ void                        jo_water_set_swell(jo_water * const w, const jo_fixe
 void                        jo_water_set_sun(jo_water * const w, const jo_angle azimuth, const jo_angle elevation)
 {
     jo_fixed                c;
+    int                     distance;
 
     c = jo_cos_angle(elevation);
     w->sun_x = jo_fixed_mult(c, jo_sin_angle(azimuth));
@@ -584,7 +587,8 @@ void                        jo_water_set_sun(jo_water * const w, const jo_angle 
     w->sun_hx = jo_sin_angle(azimuth);
     w->sun_hz = jo_cos_angle(azimuth);
     // The spot: farther when the sun is low (as its reflection on the sea), bigger when farther
-    w->spot_distance = JO_MIN(1400, jo_fixed2int(jo_fixed_div(c, JO_MAX(w->sun_y, 4096)) * w->config.spot_distance));
+    distance = jo_fixed2int(jo_fixed_div(c, JO_MAX(w->sun_y, 4096)) * w->config.spot_distance);
+    w->spot_distance = JO_MIN(1400, distance);
     w->spot_inv_radius = JO_FIXED_1 / (192 + w->spot_distance / 2);
 }
 
@@ -1667,23 +1671,6 @@ static void                 ring_point(const jo_water * const w, jo_pos3D_fixed 
     p->z = jo_int2fixed(low + (s == 0 ? 0 : s == 1 ? t : s == 2 ? side : side - t));
 }
 
-/** @brief Vertex of the last level at the point k of the inner ring of the skirt */
-static int                  ring_vertex(const jo_water * const w, const int k)
-{
-    int                     s;
-    int                     c;
-    int                     i;
-    int                     j;
-    int                     n;
-
-    n = w->skirt_segments;
-    s = k / n;
-    c = k % n;
-    i = s == 0 ? c : s == 1 ? n : s == 2 ? n - c : 0;
-    j = s == 0 ? 0 : s == 1 ? c : s == 2 ? n : n - c;
-    return (j * (n + 1) + i);
-}
-
 static bool                 create_skirt(jo_water * const w)
 {
     int                     side;
@@ -2657,6 +2644,7 @@ static void                 level_tables(jo_water * const w, const int k)
     int                     tj;
     int                     bottom_tiles;
     int                     bottom_depth;
+    unsigned int            bottom_scale;
     int                     bottom_far;
     int                     see_through;
     int                     x0;
@@ -2707,6 +2695,8 @@ static void                 level_tables(jo_water * const w, const int k)
     // table of their depth
     depth = g->depth;
     bottom_depth = w->config.bottom_depth;
+    // (BOTTOM_LUTS / bottom_depth rounded up: the same quotient for all the depths under a bottom_depth of 255 or less)
+    bottom_scale = bottom_depth > 0 && bottom_depth <= 255 ? jo_uint_div(BOTTOM_LUTS * 65536u + (unsigned int)bottom_depth - 1, (unsigned int)bottom_depth) : 0;
     see_through = w->depth_map != JO_NULL ? w->config.see_through : 0;
     if (k < BOTTOM_LEVELS && g->cell == 8 && w->config.textured && w->config.bottom > 0 && w->depth_map != JO_NULL &&
         w->bottom_tiles[0][0][0] > 0)
@@ -2781,7 +2771,8 @@ static void                 level_tables(jo_water * const w, const int k)
                 // (the table of the mean depth of the quad; less contrast near the edges of the level: no line between the
                 // texture and the quads of the next level)
                 d = (d + depth[v[0]] + depth[v[1]] + depth[v[2]] + depth[v[3]]) / 5;
-                d = JO_MIN(BOTTOM_LUTS - 1, d * BOTTOM_LUTS / bottom_depth);
+                d = bottom_scale ? (int)(((unsigned int)d * bottom_scale) >> 16) : d * BOTTOM_LUTS / bottom_depth;
+                d = JO_MIN(BOTTOM_LUTS - 1, d);
                 n = JO_MIN(JO_MIN(i, j), JO_MIN(g->cells - 1 - i, g->cells - 1 - j));
                 d = JO_MAX(d, BOTTOM_LUTS - 1 - 2 * n);
                 a->color = w->bottom_luts[d];
@@ -2818,17 +2809,27 @@ static void                 skirt_light(jo_water * const w)
     const level_data        *last;
     volatile unsigned int   *table;
     int                     quads;
+    int                     side;
+    int                     step;
+    int                     n;
     int                     k;
     int                     a;
     int                     b;
 
     last = &w->levels[w->level_count - 1];
-    quads = 4 * w->skirt_segments;
-    for (JO_ZERO(k); k < quads; ++k)
+    n = w->skirt_segments;
+    quads = 4 * n;
+    // (the edge of the last level, side by side: its first vertex, from one to the next one)
+    JO_ZERO(k);
+    for (JO_ZERO(side); side < 4; ++side)
     {
-        a = ring_vertex(w, k);
-        w->skirt_points[k].y = -last->heights[a];
-        colors[k] = last->colors[a];
+        a = side == 0 ? 0 : side == 1 ? n : side == 2 ? n * (n + 2) : n * (n + 1);
+        step = side == 0 ? 1 : side == 1 ? n + 1 : side == 2 ? -1 : -(n + 1);
+        for (b = n; b > 0; --b, ++k, a += step)
+        {
+            w->skirt_points[k].y = -last->heights[a];
+            colors[k] = last->colors[a];
+        }
     }
     for (k = quads; k < 2 * quads; ++k)
         colors[k] = vertex_color(w, last->origin_x + jo_fixed2int(w->skirt_points[k].x), 0,
@@ -2841,7 +2842,7 @@ static void                 skirt_light(jo_water * const w)
     for (JO_ZERO(k); k < quads; ++k)
     {
         a = k;
-        b = (k + 1) % quads;
+        b = k + 1 == quads ? 0 : k + 1;
         table[k * 2] = ((unsigned int)colors[a] << 16) | colors[b];
         table[k * 2 + 1] = ((unsigned int)colors[quads + b] << 16) | colors[quads + a];
         if (w->config.grain && w->grain >= 0)
@@ -3045,14 +3046,15 @@ static void                 place_levels(jo_water * const w)
         // (the turns of the levels at the same frames: a level updated, the levels inside it too, their edges stay on it)
         moved = x != g->origin_x || z != g->origin_z;
         g->update = w->updates == 0 || (w->updates & (g->period - 1)) == 0 || moved || inner_moved;
-        inner_moved = moved;
         g->origin_x = x;
         g->origin_z = z;
-        if (k > 0)
+        // (the 2 levels where they were: the same hole)
+        if (k > 0 && (moved || inner_moved || w->updates == 0))
         {
             g->hole_i = (w->levels[k - 1].origin_x - x) / g->cell;
             g->hole_j = (w->levels[k - 1].origin_z - z) / g->cell;
         }
+        inner_moved = moved;
         w->bound_x[k] = x;
         w->bound_z[k] = z;
         w->bound_side[k] = g->cells * g->cell;
@@ -3078,8 +3080,12 @@ void                        jo_water_update(jo_water * const w, const int frame,
     w->forward_z = jo_cos_angle(heading);
     w->spot_x = x + jo_fixed2int(w->sun_hx * w->spot_distance);
     w->spot_z = z + jo_fixed2int(w->sun_hz * w->spot_distance);
-    w->shallow_scale = w->config.shallow_depth > 0 && w->config.shallow_depth <= 255 ?
-                       (0x1000000u + (unsigned int)w->config.shallow_depth - 1) / (unsigned int)w->config.shallow_depth : 0;
+    if (w->shallow_scale_depth != w->config.shallow_depth)
+    {
+        w->shallow_scale_depth = w->config.shallow_depth;
+        w->shallow_scale = w->config.shallow_depth > 0 && w->config.shallow_depth <= 255 ?
+                           jo_uint_div(0x1000000u + (unsigned int)w->config.shallow_depth - 1, (unsigned int)w->config.shallow_depth) : 0;
+    }
     place_levels(w);
     find_live_events(w);
     // Heights: the first rows on the slave CPU, the others on the master CPU; then the edges on the next levels
