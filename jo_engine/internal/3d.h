@@ -167,6 +167,10 @@ void                                __jo_3d_fog_forget_texture(const int sprite_
  */
 void                                __jo_3d_move_polygon_indexes(const jo_3d_polygon * const from, const jo_3d_polygon * const to);
 
+/** @brief The width of the image of the 3D changed (Internal usage): the sides of the view are computed again by the tests of
+ *  the objects out of the screen (between 2 jobs of the slave CPU) */
+void                                __jo_3d_screen_width_changed(void);
+
 #endif /* !JO_COMPILE_WITH_3D_SUPPORT */
 
 #endif /* !__JO_INTERNAL_3D_H__ */

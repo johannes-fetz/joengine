@@ -6185,6 +6185,25 @@ void                                    jo_vdp2_rotate_frame_buffer(const jo_ang
     jo_vdp2_rparams_changed();
 }
 
+void                                    __jo_vdp2_commit_in_vblank(void)
+{
+    jo_vdp2_commit();
+    jo_vdp2_rotation_vblank();
+}
+
+/** @brief RAMCTL: what RBG0 reads in the 4 banks */
+# define JO_VDP2_RAMCTL_ROTATION_BANKS      (0xFF)
+
+void                                    __jo_vdp2_release_rotation_banks(const bool released)
+{
+    static unsigned short               saved = 0;
+
+    if (released)
+        saved = JO_VDP2_GET(JO_VDP2_RAMCTL) & JO_VDP2_RAMCTL_ROTATION_BANKS;
+    JO_VDP2_SET_BITS(JO_VDP2_RAMCTL, JO_VDP2_RAMCTL_ROTATION_BANKS, released ? 0 : saved);
+    jo_vdp2_update_cycle_patterns();
+}
+
 jo_fixed                                jo_vdp2_fit_frame_buffer(const jo_angle angle)
 {
     jo_fixed                            sine;

@@ -577,6 +577,13 @@ typedef struct
 static jo_3d_screen_planes                  __jo_3d_screen_planes = {0, 0, 0, 0, 0, 0};
 static jo_3d_screen_planes                  __jo_3d_slave_screen_planes = {0, 0, 0, 0, 0, 0};
 
+void                                        __jo_3d_screen_width_changed(void)
+{
+    // (no projection distance is 0: computed again at the next test)
+    JO_ZERO(__jo_3d_screen_planes.projection_distance);
+    JO_ZERO(__jo_3d_slave_screen_planes.projection_distance);
+}
+
 /** @brief Smaller copies of a texture (see jo_3d_set_texture_mipmaps()) */
 typedef struct
 {

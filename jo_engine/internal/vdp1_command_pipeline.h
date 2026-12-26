@@ -46,6 +46,12 @@ extern jo_vdp1_window       __jo_vdp1_windows[JO_VDP1_WINDOW_COUNT];
  */
 void                        __jo_vdp1_set_off_screen_window(const bool only);
 
+/** @brief The image drawn is wider than the screen: all the windows, the drawing area and the erase take its width, the
+ *  center of the projection is its middle (Internal usage, see jo/smooth_camera.h)
+ *  @param pixels Pixels more than the width of the screen (a multiple of 8), 0: the image of the screen
+ */
+void                        __jo_vdp1_set_extra_width(const int pixels);
+
 /** @brief The right of the area where a window draws (system clipping, the screen at most but for the off screen window
  *  when only it draws beyond the screen: see __jo_vdp1_set_off_screen_window())
  *  @param window Window

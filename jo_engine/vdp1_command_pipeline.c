@@ -146,8 +146,10 @@ typedef unsigned int                        __attribute__((may_alias)) jo_vdp1_w
 # define JO_VDP1_CLEAR_SKIPPED              (-32768)
 /** @brief VDP2 TVSTAT: horizontal blanking */
 # define JO_VDP2_TVSTAT_HBLANK              (1 << 2)
+/** @brief Pixels drawn beyond the width of the screen (see __jo_vdp1_set_extra_width()) */
+static short                            __jo_vdp1_extra_width = 0;
 /** @brief EWRR: erase/write area (right in 8 or 16 pixels unit, excluded: the width / unit; bottom line, included) */
-# define JO_VDP1_ERASE_AREA(X_UNIT, BOTTOM)       (((__jo_screen.width / (X_UNIT)) << 9) | ((BOTTOM) - 1))
+# define JO_VDP1_ERASE_AREA(X_UNIT, BOTTOM)       ((((__jo_screen.width + __jo_vdp1_extra_width) / (X_UNIT)) << 9) | ((BOTTOM) - 1))
 /** @brief Default Z limit of a window (no limit) */
 # define JO_VDP1_NO_Z_LIMIT                 (0x7fff0000)
 /** @brief Command link: the VRAM address divided by 8 */
@@ -518,7 +520,7 @@ static void                             jo_vdp1_measure_vblank_erase(void)
         return;
     fb = (volatile unsigned short *)JO_VDP1_FB;
     // The last word of an erased line (16 bits per pixel; 8 bits in hi-res: 2 pixels per word)
-    last = JO_VDP1_HIRES ? (unsigned int)__jo_screen.width / 2 - 1 : (unsigned int)__jo_screen.width - 1;
+    last = JO_VDP1_HIRES ? (unsigned int)__jo_screen.width / 2 - 1 : (unsigned int)(__jo_screen.width + __jo_vdp1_extra_width) - 1;
     JO_ZERO(erased);
     sr = __jo_core_disable_interrupts();
     // The table being drawn finishes (else the change at the VBLANK would stop it)
@@ -690,8 +692,30 @@ void                                    __jo_vdp1_set_screen_mode(void)
     }
     __jo_vdp1_system_clip_right = __jo_screen.width - 1;
     __jo_vdp1_system_clip_bottom = __jo_screen.height - 1;
+    JO_ZERO(__jo_vdp1_extra_width);
     jo_vdp1_update_pre_clip_areas();
     __jo_vdp1_set_registers();
+}
+
+void                                    __jo_vdp1_set_extra_width(const int pixels)
+{
+    const int                           width = jo_core_get_screen_width() + pixels;
+    unsigned int                        sr;
+    int                                 i;
+
+    if (pixels == __jo_vdp1_extra_width)
+        return;
+    sr = __jo_core_disable_interrupts();
+    __jo_vdp1_extra_width = (short)pixels;
+    for (JO_ZERO(i); i < JO_VDP1_WINDOW_COUNT; ++i)
+    {
+        __jo_vdp1_windows[i].right = (short)(width - 1);
+        __jo_vdp1_windows[i].center_x = (short)JO_DIV_BY_2(width);
+    }
+    __jo_vdp1_system_clip_right = (short)(width - 1);
+    jo_vdp1_update_pre_clip_areas();
+    __jo_vdp1_set_registers();
+    __jo_core_restore_interrupts(sr);
 }
 
 /** @brief Commands of the last frame sent (see jo_vdp1_command_count()) */

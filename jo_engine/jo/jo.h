@@ -83,6 +83,7 @@
 #include "sun.h"
 #include "transparency.h"
 #include "render_to_image.h"
+#include "smooth_camera.h"
 #include "entity.h"
 #include "cell.h"
 #include "path.h"

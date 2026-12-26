@@ -112,7 +112,7 @@ jo_fixed        jo_time_ticks_to_milliseconds(const unsigned int ticks)
 {
     unsigned int    tick;
 
-    tick = __jo_screen.width == 352 || __jo_screen.width == 704 ? JO_TIME_TICK_28_MHZ : JO_TIME_TICK_26_MHZ;
+    tick = __jo_screen.clock_352 ? JO_TIME_TICK_28_MHZ : JO_TIME_TICK_26_MHZ;
     return ((jo_fixed)(((unsigned long long)ticks * tick) >> 8));
 }
 

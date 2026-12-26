@@ -221,6 +221,7 @@ Modules
 | \ref box_shadow.h | The shadow of an object on flat ground, hard or soft |
 | \ref bump.h | Bump mapping: the relief of a texture lit by the light of the 3D (.JBM materials made by `jo_bump.py`) |
 | \ref render_to_image.h | The VDP1 draws into an image: a monitor, a rear-view mirror, a live reflection |
+| \ref smooth_camera.h | A view that turns at 60 images per second with the 3D at 30, 20 or 15 |
 | \ref transparency.h | Real transparency of the 3D polygons and of the sprites |
 | \ref stereo.h | Stereoscopy for anaglyph glasses (`JO_COMPILE_WITH_3D_STEREO_MODULE`) |
 | \ref water.h | The sea and its waves, the objects on and under the water |

@@ -166,6 +166,16 @@ bool            __jo_vdp2_set_tile_screen(const jo_scroll_screen screen, const u
  */
 void            __jo_vdp2_free_tile_screen(const jo_scroll_screen screen);
 
+/** @brief Write the registers and the rotation parameters changed since the VBLANK started (Internal usage: at the end of
+ *  a VBLANK callback, else they wait for the next VBLANK) */
+void            __jo_vdp2_commit_in_vblank(void);
+
+/** @brief RBG0 displayed without picture (only its rotation parameters are read, for the frame buffer of the VDP1): it reads
+ *  no bank of the VRAM, the other screens keep all their accesses (Internal usage)
+ *  @param released true: no bank, false: the banks before
+ */
+void            __jo_vdp2_release_rotation_banks(const bool released);
+
 #endif /* !__JO_INTERNAL_VDP2_H__ */
 
 /*
