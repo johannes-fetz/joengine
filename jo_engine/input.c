@@ -40,12 +40,15 @@
 #include "jo/malloc.h"
 #include "jo/input.h"
 #include "internal/core.h"
+#include "internal/tools.h"
 
 # define JO_INPUT_SPIN_WAIT     (16)
 
 jo_peripheral                      jo_inputs[JO_INPUT_MAX_DEVICE];
 
 #define JO_INPUT_DEVICES_PER_PORT                          (6)
+/** @brief A bit for each device */
+#define JO_INPUT_ALL_DEVICES                               ((1U << JO_INPUT_MAX_DEVICE) - 1)
 
 _Static_assert(sizeof(jo_peripheral) == 24 && __builtin_offsetof(jo_peripheral, push) == 4 &&
                __builtin_offsetof(jo_peripheral, pull) == 6, "Input edge word layout");
@@ -151,6 +154,9 @@ void                            __jo_input_frame_start(void)
     __jo_core_restore_interrupts(sr);
 }
 
+/** @brief The devices whose last copy had something: a bit for each one. All of them at first: the first copy clears them */
+static unsigned int             jo_input_devices = JO_INPUT_ALL_DEVICES;
+
 /* Copy one port, collecting the active-low edges without publishing them mid-frame. */
 static void                     jo_input_copy_port(const unsigned int first, const jo_peripheral *peripherals)
 {
@@ -161,6 +167,15 @@ static void                     jo_input_copy_port(const unsigned int first, con
         const __jo_uint32_alias     *src = (const __jo_uint32_alias *)peripherals;
         __jo_uint32_alias           *dest = (__jo_uint32_alias *)&jo_inputs[i];
 
+        // (nothing on it, now or before: no copy)
+        if (peripherals->id == JO_PERIPHERAL_ID_NOT_CONNECTED)
+        {
+            if (!(jo_input_devices & __jo_bits[i]))
+                continue;
+            jo_input_devices &= ~__jo_bits[i];
+        }
+        else
+            jo_input_devices |= __jo_bits[i];
         jo_input_edges[i] |= ~src[1];
         dest[0] = src[0];
         dest[1] = ~jo_input_reported_edges[i];
