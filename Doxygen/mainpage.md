@@ -215,7 +215,7 @@ Modules
 | \ref mode7.h | Mode 7 floor |
 | \ref 3d.h | 3D meshes, camera, free camera and orbit camera, matrices, texture subdivision, reflection in a floor, slave CPU rendering |
 | \ref model.h | 3D models (.JOM files, see \ref model_format) made by `Compiler/COMMON/jo_model.py`, skeletons and poses |
-| \ref light.h | Point lights on the static meshes (their gouraud tables): lamps switched, flickering, moving, with shadows (\ref lighting_guide) |
+| \ref light.h | Point lights on the static meshes (their gouraud tables): lamps switched, flickering, moving, with shadows, added to the textures or multiplied by pixel (\ref lighting_guide) |
 | \ref glow.h | Glows: the halo of light around a lamp (VDP2 layers or the transparency layer), its reflection in a floor |
 | \ref light_trails.h | Light trails: the ribbon left behind a moving light |
 | \ref box_shadow.h | The shadow of an object on flat ground, hard or soft |
@@ -306,7 +306,7 @@ generated from the schema of `Compiler/COMMON/jo_level`.
 Samples
 -------
 
-The `Samples` folder contains about 65 demos (sprites, 3D, 3D models, lights and baked lights, environment mapping, chrome, bump mapping,
+The `Samples` folder contains about 65 demos (sprites, 3D, 3D models, lights, lights by pixel and baked lights, environment mapping, chrome, bump mapping,
 stereoscopy, cel shading, VDP2 planes, tile maps, mode 7, audio, reverberation, tracker music, video, backup, gamepads, mouse,
 keyboard, a first person shooter, C++, etc). They are the best way to learn how
 to use each module.
@@ -320,6 +320,7 @@ The Python scripts of `Compiler/COMMON` prepare the assets of a game:
 - `jo_gltf.py`: the glTF 2.0 models (.glb, .gltf exported by Blender) with their skeletons, called by `jo_model.py`
 - `jo_mesh.py`: writes the .JOM file of a model built by a program in Python (no OBJ file)
 - `jo_bump.py`: the bump mapping materials (.JBM) from an image of the colors and an image of the heights (\ref bump.h)
+- `jo_pixel_light.py`: the tables of the point lights by pixel (.JPX) from the textures of the models (\ref lighting_guide)
 - `jo_sprite_pack.py`: the sprite packs (.JSP) and palette files (.JPL) (\ref sprite_pack_format)
 - `jo_tiled.py`: the maps of the Tiled editor (.tmx) into tile maps (.JTM) (\ref tilemap)
 - `jo_tracker.py`: the MOD and XM songs into .JOT files for jo_audio_play_song() (\ref audio.h)

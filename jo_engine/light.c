@@ -43,12 +43,18 @@
 #include "jo/sprites.h"
 #include "jo/math.h"
 #include "jo/list.h"
+#include "jo/fs.h"
+#include "jo/image.h"
+#include "jo/palette.h"
+#include "jo/vdp2_malloc.h"
 #include "jo/3d.h"
+#include "jo/model.h"
 #include "jo/light.h"
 #include "jo/glow.h"
 #include "internal/3d.h"
 #include "internal/core.h"
 #include "internal/vdp1_command_pipeline.h"
+#include "internal/vdp2_malloc.h"
 
 #ifdef JO_COMPILE_WITH_3D_SUPPORT
 
@@ -3277,6 +3283,84 @@ static void                         jo_point_light_write_polygons(void)
         jo_point_light_mark_tables(mesh, first - table_first, last - table_first);
 }
 
+/** @brief Light by pixel (see jo_3d_point_lights_set_per_pixel()): the file made by jo_pixel_light.py, read as it is */
+#define JO_PIXEL_LIGHT_MAGIC                "JPX1"
+#define JO_PIXEL_LIGHT_MAGIC_SIZE           (4)
+#define JO_PIXEL_LIGHT_LEVELS               (32)
+#define JO_PIXEL_LIGHT_LEVEL_MASK           (JO_PIXEL_LIGHT_LEVELS - 1)
+#define JO_PIXEL_LIGHT_COLORS               (JO_PIXEL_LIGHT_LEVELS * JO_PIXEL_LIGHT_LEVELS)
+#define JO_PIXEL_LIGHT_TEXTURE_COLORS       (16)
+#define JO_PIXEL_LIGHT_NAME_SIZE            (16)
+/** @brief The colors of the pixels are the last 4 palettes of the color RAM */
+#define JO_PIXEL_LIGHT_PALETTE_COLORS       (JO_PALETTE_MAX_COLORS + 1)
+#define JO_PIXEL_LIGHT_FIRST_PALETTE        (JO_PALETTE_MAX - JO_PIXEL_LIGHT_COLORS / JO_PIXEL_LIGHT_PALETTE_COLORS)
+/** @brief The gouraud that adds nothing to a channel */
+#define JO_PIXEL_LIGHT_NEUTRAL              (16)
+
+/** @brief A texture of the file: its colors as codes of pixels (its mean color too: the polygons seen on their edge) */
+typedef struct
+{
+    char                            name[JO_PIXEL_LIGHT_NAME_SIZE];
+    unsigned short                  codes[JO_PIXEL_LIGHT_TEXTURE_COLORS];
+    unsigned short                  mean;
+    unsigned short                  reserved;
+}                                   jo_pixel_light_texture;
+
+/** @brief The file: the gouraud level of each light (a logarithm), the color of each code, the textures */
+typedef struct
+{
+    char                            magic[JO_PIXEL_LIGHT_MAGIC_SIZE];
+    unsigned short                  texture_count;
+    unsigned short                  reserved;
+    unsigned short                  levels[JO_PIXEL_LIGHT_LEVELS];
+    jo_color                        colors[JO_PIXEL_LIGHT_COLORS];
+    jo_pixel_light_texture          textures[];
+}                                   jo_pixel_light_file;
+
+/** @brief The colors of a texture of the game, given back when the light by pixel is off */
+typedef struct
+{
+    int                             sprite;
+    jo_color                        colors[JO_PIXEL_LIGHT_TEXTURE_COLORS];
+    unsigned short                  mean;
+}                                   jo_pixel_light_saved_texture;
+
+extern unsigned short               __jo_sprite_mean_color[];
+
+static const jo_pixel_light_file    *__jo_pixel_light = JO_NULL;
+static jo_pixel_light_saved_texture *__jo_pixel_light_saved = JO_NULL;
+static bool                         __jo_pixel_light_on = false;
+
+/** @brief The gouraud color that multiplies a pixel by a light: the levels of its red and of its blue, each one on its
+ *  field of the code of the pixel (bits 0 to 4 and 5 to 9) */
+static  __jo_force_inline unsigned int  jo_pixel_light_convert(const unsigned short * const levels, const unsigned int color)
+{
+    return (JO_COLOR_SATURN_RGB(levels[color & JO_PIXEL_LIGHT_LEVEL_MASK], levels[(color >> 10) & JO_PIXEL_LIGHT_LEVEL_MASK],
+                                JO_PIXEL_LIGHT_NEUTRAL));
+}
+
+/** @brief Copy tables of the work RAM into the VRAM, converted for the light by pixel when it is on */
+static void                         jo_point_light_copy_tables(const jo_color * const colors, const int table, const int count)
+{
+    const volatile unsigned int     *from = (const volatile unsigned int *)JO_CACHE_THROUGH(colors);
+    volatile unsigned int           *to = (volatile unsigned int *)(JO_VDP1_VRAM + JO_MULT_BY_8(table));
+    const unsigned short            *levels;
+    unsigned int                    pair;
+    int                             k;
+
+    if (!__jo_pixel_light_on)
+    {
+        jo_dma_copy_async(colors, (void *)to, (unsigned int)(count * 4 * (int)sizeof(jo_color)));
+        return;
+    }
+    levels = __jo_pixel_light->levels;
+    for (k = JO_MULT_BY_2(count); k > 0; --k)
+    {
+        pair = *from++;
+        *to++ = JO_MULT_BY_65536(jo_pixel_light_convert(levels, JO_DIV_BY_65536(pair))) | jo_pixel_light_convert(levels, pair);
+    }
+}
+
 /** @brief The colors of the polygons whose lights changed written in the tables in the work RAM, then the tables changed
  *  copied into the VRAM by the DMA controller (the CPU goes on), into the copy that the frame drawn by the VDP1 doesn't
  *  read (see __jo_point_light_mesh_table_second): with the changes of the last update too. A job of the slave CPU for an update
@@ -3316,8 +3400,7 @@ static void                         jo_point_light_write_job(void *argument)
             __jo_vdp1_wait_previous_table(__jo_point_light_job_frame);
             ready = true;
         }
-        jo_dma_copy_async(&__jo_point_light_mesh_tables[m][first * 4], (void *)(JO_VDP1_VRAM + JO_MULT_BY_8(table + first)),
-                          (unsigned int)((last - first + 1) * 4 * (int)sizeof(jo_color)));
+        jo_point_light_copy_tables(&__jo_point_light_mesh_tables[m][first * 4], table + first, last - first + 1);
     }
     // (as a job: its copies done when it ends, jo_point_light_wait_job() is the wait for the colors in the VRAM)
     if (argument != JO_NULL)
@@ -3536,6 +3619,147 @@ void                                jo_3d_point_lights_sample(const jo_pos3D_fix
     *b = (int)((unsigned int)*b >> 8);
 }
 
+void                                jo_3d_point_lights_set_per_pixel(const bool enabled)
+{
+    const jo_pixel_light_texture    *texture;
+    jo_pixel_light_saved_texture    *saved;
+    jo_color                        *lut;
+    int                             k;
+    int                             i;
+
+    if (__jo_pixel_light == JO_NULL || __jo_pixel_light_on == enabled)
+        return;
+    jo_point_light_wait_job();
+    __jo_pixel_light_on = enabled;
+    for (JO_ZERO(k); k < (int)__jo_pixel_light->texture_count; ++k)
+    {
+        texture = &__jo_pixel_light->textures[k];
+        saved = &__jo_pixel_light_saved[k];
+        if (saved->sprite < 0)
+            continue;
+        lut = jo_sprite_get_lut(saved->sprite);
+        for (i = 1; i < JO_PIXEL_LIGHT_TEXTURE_COLORS; ++i)
+            lut[i] = enabled ? texture->codes[i] : saved->colors[i];
+        if (saved->mean != 0)
+            __jo_sprite_mean_color[saved->sprite] = enabled ? texture->mean : saved->mean;
+    }
+    // (all the tables written again, in their 2 copies: at the next 2 updates)
+    for (JO_ZERO(k); k < __jo_point_light_mesh_count; ++k)
+    {
+        if (__jo_point_light_mesh_table_count[k] == 0)
+            continue;
+        jo_point_light_mark_tables(k, 0, __jo_point_light_mesh_table_count[k] - 1);
+        JO_SHARED(__jo_point_light_mesh_last_first[k]) = 0;
+        JO_SHARED(__jo_point_light_mesh_last_last[k]) = __jo_point_light_mesh_table_count[k] - 1;
+    }
+}
+
+/** @brief The light by pixel off, its file and its palettes freed, the tables of the meshes with their usual colors */
+static void                         jo_pixel_light_free(void)
+{
+    int                             k;
+
+    if (__jo_pixel_light == JO_NULL)
+        return;
+    if (__jo_pixel_light_on)
+    {
+        jo_3d_point_lights_set_per_pixel(false);
+        for (JO_ZERO(k); k < __jo_point_light_mesh_count; ++k)
+            if (__jo_point_light_mesh_table_count[k] != 0)
+                jo_point_light_copy_tables(__jo_point_light_mesh_tables[k], __jo_point_light_mesh_table_first[k],
+                                           __jo_point_light_mesh_table_count[k]);
+        jo_dma_wait();
+    }
+    jo_palette_free_from(JO_PIXEL_LIGHT_FIRST_PALETTE);
+    jo_free(__jo_pixel_light_saved);
+    jo_free((void *)__jo_pixel_light);
+    __jo_pixel_light_saved = JO_NULL;
+    __jo_pixel_light = JO_NULL;
+}
+
+#ifdef JO_COMPILE_WITH_FS_SUPPORT
+
+/** @brief The last 4 palettes of the color RAM with the colors of the pixels (the palettes before them not created yet are
+ *  created empty: the color RAM is given in order) */
+static bool                         jo_pixel_light_create_palettes(const jo_color * const colors)
+{
+    jo_palette                      palette;
+
+    if (__jo_vdp2_palette_count < JO_PALETTE_MAX || __jo_current_palette_id >= JO_PIXEL_LIGHT_FIRST_PALETTE)
+    {
+#ifdef JO_DEBUG
+        jo_core_error("The light by pixel needs the palettes %d to %d", JO_PIXEL_LIGHT_FIRST_PALETTE, JO_PALETTE_MAX - 1);
+#endif
+        return (false);
+    }
+    do
+    {
+        jo_create_palette(&palette);
+        if (palette.id >= JO_PIXEL_LIGHT_FIRST_PALETTE)
+            jo_palette_set_colors(&palette, 1, &colors[(palette.id - JO_PIXEL_LIGHT_FIRST_PALETTE) * JO_PIXEL_LIGHT_PALETTE_COLORS + 1],
+                                  JO_PALETTE_MAX_COLORS);
+    } while (palette.id < JO_PALETTE_MAX - 1);
+    return (true);
+}
+
+/** @brief Find a texture of the file among the ones of the models, keep its colors */
+static void                         jo_pixel_light_save_texture(const jo_pixel_light_texture * const texture,
+                                                                jo_pixel_light_saved_texture * const saved)
+{
+    const jo_color                  *lut;
+    int                             i;
+
+    saved->sprite = jo_3d_model_loaded_texture(texture->name);
+    lut = saved->sprite < 0 ? JO_NULL : jo_sprite_get_lut(saved->sprite);
+    if (lut == JO_NULL)
+    {
+#ifdef JO_DEBUG
+        jo_core_error("%s: no texture of 16 colors with this name", texture->name);
+#endif
+        saved->sprite = -1;
+        return;
+    }
+    for (JO_ZERO(i); i < JO_PIXEL_LIGHT_TEXTURE_COLORS; ++i)
+        saved->colors[i] = lut[i];
+    saved->mean = __jo_sprite_mean_color[saved->sprite];
+}
+
+bool                                jo_3d_point_lights_load_per_pixel(const char * const filename)
+{
+    jo_pixel_light_file             *file;
+    int                             len;
+    int                             k;
+
+    jo_pixel_light_free();
+    file = (jo_pixel_light_file *)jo_fs_read_file(filename, &len);
+    if (file == JO_NULL)
+        return (false);
+    if (len < (int)sizeof(*file) || jo_memcmp(file->magic, JO_PIXEL_LIGHT_MAGIC, JO_PIXEL_LIGHT_MAGIC_SIZE) != 0 ||
+        len < (int)(sizeof(*file) + file->texture_count * sizeof(file->textures[0])))
+    {
+#ifdef JO_DEBUG
+        jo_core_error("%s: not a file of jo_pixel_light.py", filename);
+#endif
+        jo_free(file);
+        return (false);
+    }
+    __jo_pixel_light_saved = (jo_pixel_light_saved_texture *)jo_malloc((int)file->texture_count * (int)sizeof(*__jo_pixel_light_saved));
+    if (__jo_pixel_light_saved == JO_NULL || !jo_pixel_light_create_palettes(file->colors))
+    {
+        if (__jo_pixel_light_saved != JO_NULL)
+            jo_free(__jo_pixel_light_saved);
+        __jo_pixel_light_saved = JO_NULL;
+        jo_free(file);
+        return (false);
+    }
+    for (JO_ZERO(k); k < (int)file->texture_count; ++k)
+        jo_pixel_light_save_texture(&file->textures[k], &__jo_pixel_light_saved[k]);
+    __jo_pixel_light = file;
+    return (true);
+}
+
+#endif /* !JO_COMPILE_WITH_FS_SUPPORT */
+
 void                                jo_3d_point_lights_clear(void)
 {
     volatile jo_color               *table;
@@ -3546,6 +3770,7 @@ void                                jo_3d_point_lights_clear(void)
     // (the copy of jo_3d_point_lights_update() ended first: it would write the lit tables again after them)
     jo_point_light_wait_job();
     jo_dma_wait();
+    jo_pixel_light_free();
     // The colors of the gouraud tables as they were
     for (k = 0, p = __jo_point_light_polygons; k < __jo_point_light_polygon_count; ++k, ++p)
     {

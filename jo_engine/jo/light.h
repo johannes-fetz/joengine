@@ -45,6 +45,8 @@
  *  - Usage: jo_3d_point_lights_add_mesh() for each mesh (or jo_cells_add_point_light_meshes()), jo_3d_point_light_add()
  *    for each light, then jo_3d_point_lights_update() at each frame. jo_3d_point_lights_clear() before the meshes are freed
  *  - Option: jo_3d_point_lights_enable(false) gives the meshes their colors back (no point light)
+ *  - Option: a light that multiplies the textures at each pixel instead of being added to them (the dark parts of a texture
+ *    stay dark, a warm lamp and a cold one mix): jo_3d_point_lights_load_per_pixel()
  *  - A light that moves at each frame (the headlights of a car, a torch): jo_3d_point_light_set_shadows(false) and
  *    jo_3d_point_light_set_sampled(false), then jo_3d_point_light_set_position() and jo_3d_point_light_set_spot() each frame:
  *    only the polygons in its reach are computed (about 1 ms for a circuit of 500 polygons). Without a cone:
@@ -310,6 +312,34 @@ void                                jo_3d_point_lights_set_update_work(const int
  *  @remarks The walls between a light with shadows and the point stop its light (a ray for each light in reach)
  */
 void                                jo_3d_point_lights_sample(const jo_pos3D_fixed * const position, int * const r, int * const g, int * const b);
+
+#ifdef JO_COMPILE_WITH_FS_SUPPORT
+
+/** @brief Read the tables of the light by pixel (see jo_3d_point_lights_set_per_pixel()): once the models are loaded and their
+ *  meshes added (jo_3d_point_lights_add_mesh(), or jo_3d_scene_load())
+ *  @param filename File made by Compiler/COMMON/jo_pixel_light.py from the textures of the models
+ *  @return false if a file, the memory or the palettes are missing: the usual light goes on
+ *  @remarks Takes the last 4 palettes of the color RAM (4 to 7), and the ones before them that are not created yet: create the
+ *  palettes of the game first, 4 at most with the one of jo_printf(). Freed by jo_3d_point_lights_clear()
+ */
+bool                                jo_3d_point_lights_load_per_pixel(const char * const filename);
+
+#endif
+
+/** @brief The point lights multiply the textures at each pixel, or are added to them (the usual gouraud shading)
+ *
+ *  A pixel drawn by the VDP1 is then a code: 5 bits for the logarithm of its red, 5 bits for the logarithm of its blue. The gouraud
+ *  shading adds the logarithms of the light, the VDP2 makes the color: a product for each pixel. The same time for the
+ *  VDP1, about 0.4 ms more per frame for the CPUs with 7 lamps, nothing when it is not used
+ *  @param enabled true: by pixel (after jo_3d_point_lights_load_per_pixel(), nothing without it); false: the usual light
+ *  (the default). It can change between 2 frames
+ *  @remarks 1024 colors on the screen for all the textures lit this way, their green made from their red and their blue: warm,
+ *  white and cold lamps, stone, wood, metal. No green, purple or pure red lamp nor texture
+ *  @remarks All the polygons of the meshes lit by the point lights have a texture of 16 colors that is in the file. Their light in
+ *  detail is off (jo_3d_point_lights_set_mesh_detail(), jo_3d_scene_set_light_detail()). No fog, no tint and no half
+ *  transparency on them (they work on RGB colors). The other meshes and the sprites don't change
+ */
+void                                jo_3d_point_lights_set_per_pixel(const bool enabled);
 
 /** @brief Remove the lights and the meshes (the gouraud tables get their colors back): before the meshes are freed */
 void                                jo_3d_point_lights_clear(void);

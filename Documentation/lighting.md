@@ -51,6 +51,7 @@ CPU.
 | Environment map | Chrome, the paint of a car | As a texture | `jo_3d_set_mesh_environment()`; `demo - environment mapping`, `demo - 3D chrome` |
 | Bump mapping | The relief of a texture under the light of the engine | The colors of a bank per polygon, not its pixels | `bump.h`; `demo - 3D bump mapping` |
 | Point light that stays where it is | A lamp of a level that is not baked: switched, flickering, pulsing, with shadows | Computed once; then about 20 microseconds per polygon whose light changes | `light.h` |
+| Point lights by pixel | Lamps that multiply the textures instead of being added to them: stone, wood, metal under warm and cold lamps | Nothing for the VDP1, about 0.4 ms per frame for the CPUs, 4 palettes | `jo_3d_point_lights_set_per_pixel()`; `demo - 3D per pixel lights` |
 | **Point light that moves** | A torch, headlights, a fireball | **All the polygons in its reach, at each frame** | `jo_3d_point_light_set_dynamic()`; `demo - 3D dynamic lights` |
 
 ## Baked light
@@ -152,6 +153,38 @@ reach: about 0.5 ms per frame for the 4 pillars of `demo - 3D dynamic lights`, o
 are soft, as wide as a quad of a room: use it for pillars and crates wider than the quads around them.
 
 Never move at each frame an ordinary light that has its shadows on: a ray is cast to every corner in its reach.
+
+## Point lights by pixel: a light that multiplies
+
+The gouraud shading of the VDP1 adds the light to the texture: 16 + 8 brightens a dark joint between 2 stones as much as the
+stone. The relief of the texture fades under a lamp, the colors turn pale. A real light multiplies: a dark texel stays dark, a
+white stone takes the color of the lamp. `jo_3d_point_lights_set_per_pixel(true)` does it for each pixel, with the same
+lights, the same shadows and the same polygons.
+
+How: a pixel drawn by the VDP1 is not a color but a code, 5 bits for the logarithm of its red and 5 bits for the logarithm of its
+blue. The gouraud shading adds the logarithms of the light, and the sum of 2 logarithms is a product. The VDP2 makes the color
+of each code from 1024 colors, for free.
+
+1. The textures of the lit meshes have 16 colors and are embedded in the models (`jo_model.py --embed-textures`, or
+   `jo_mesh.py`).
+2. `python3 Compiler/COMMON/jo_pixel_light.py -o cd/LIGHT.JPX cd/WALL.JOM cd/FLOOR.JOM` makes the tables from these models (in a
+   generator: `jo_pixel_light.write()`).
+3. Once the models are loaded and lit: `jo_3d_point_lights_load_per_pixel("LIGHT.JPX")`, then
+   `jo_3d_point_lights_set_per_pixel(true)`. It can go back to the usual light between 2 frames.
+
+What it costs, measured in Mednafen on a tour of the hall of `demo - 3D per pixel lights` (7 lamps, 3 of them move), usual light
+then by pixel: VDP1 20.7 and 21.0 ms, master CPU 22.0 and 22.4 ms. A game that doesn't use it pays nothing.
+
+Its limits:
+
+- **The colors.** The green of a pixel is made from its red and its blue: warm, white and cold lamps on stone, wood, metal,
+  sand, snow. No green, purple or pure red lamp nor texture (`jo_pixel_light.py` warns about the textures).
+- **The color RAM.** The palettes 4 to 7 are taken: 3 palettes are left to the game next to the one of `jo_printf()`. Create
+  them before the tables are loaded.
+- **All the lit polygons** have a texture that is in the file, without the light in detail, fog, tint nor half transparency.
+  The characters, the sprites and the meshes that are not lit by the point lights stay as they are, next to it.
+- The steps of the light are 1/6 of a factor of 2: a very soft light on a plain texture shows bands. A texture with a grain
+  hides them.
 
 ## Dynamic lights that move: sparingly
 

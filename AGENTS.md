@@ -30,7 +30,7 @@ engine. The details are plain Markdown files that any coding assistant can read 
   | 3D | `jo_3d_load_model()` (`.JOM`), `jo_3d_model_draw()`, the camera (`jo_3d_camera_*`), the matrices (`jo_3d_push_matrix()`...); skip the objects out of view: `jo_3d_is_bounding_sphere_seen()`, `jo_3d_is_bounding_box_seen()` (long or flat objects, `jo_3d_mesh_get_bounding_box()`); the objects smaller than a pixel are skipped by default (`jo_3d_set_min_screen_size()`); a draw distance that follows the load: `jo_3d_set_auto_depth_limit()` |
   | A camera | walked or flown: `jo_3d_free_camera` (`jo_3d_free_camera_move_with_pad()`); around a target: `jo_3d_orbit_camera`; 2 keys as an input: `jo_input_keys_axis()`; a view that turns at each field (60 per second) with the 3D at 30 or 20: `jo_3d_smooth_camera_begin()` (`smooth_camera.h`) |
   | A room, a hall, a street | the scene of a level (`scene.h`): `jo_3d_scene_load(jo_level_load("X.JOL"))`, `jo_3d_scene_draw()`, `jo_3d_scene_push_out()`: models, lamps, reflection and collisions from the file (`Documentation/scene.md`) |
-  | Light | baked in the models first; lamps of a level: `lamp.h`; a flash, a mood: `jo_effect_flash()`, `jo_effect_tint()`; halos: `glow.h`; point lights: `light.h` (`Documentation/lighting.md`) |
+  | Light | baked in the models first; lamps of a level: `lamp.h`; a flash, a mood: `jo_effect_flash()`, `jo_effect_tint()`; halos: `glow.h`; point lights: `light.h`, multiplied by pixel: `jo_3d_point_lights_set_per_pixel()` (`Documentation/lighting.md`) |
   | Files | `jo_fs_read_file()` (reads the files compressed by `jo_lz.py` as they are) |
   | Sound | `jo_audio_play_sound()`, the CD tracks: `jo_audio_play_cd_track()` |
   | The second CPU | `jo_core_exec_on_slave()`, `jo_core_wait_for_slave()` |
@@ -46,6 +46,7 @@ engine. The details are plain Markdown files that any coding assistant can read 
   `Compiler/COMMON/jo_soft.py` (soft sprites `.SFT`: a transparency for each pixel, from a PNG with its alpha),
   `Compiler/COMMON/jo_normals.py` (an object that turns, lit by pixel: `jo_lit_sprite_load()`),
   `Compiler/COMMON/jo_relight.py` (a picture lit in N ways: one picture of the VDP2 and N tables of colors, a light by pixel),
+  `Compiler/COMMON/jo_pixel_light.py` (the tables of the point lights by pixel, from the textures of the models),
   `Compiler/COMMON/jo_ray.py` (ray traced mirrors, gold and glass for `jo_ray_tracing_load()`, from a text: `Documentation/ray_tracing.md`),
   `Compiler/COMMON/jo_maze.py` (a maze seen in 3D for `jo_vdp2_load_maze()`: its walls, its lamps, its light, from a text and 2 pictures),
   `Compiler/COMMON/jo_sprite_pack.py` (16 colors sprites with their anchors `.SPR`, from images or a Python program),

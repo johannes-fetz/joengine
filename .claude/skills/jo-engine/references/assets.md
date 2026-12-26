@@ -23,6 +23,8 @@ a generated file by hand, never write a file format of the engine by hand: the t
   the quads (2 triangles of a quad) come back; the textures map whole on each quad, no atlas. Draw it with
   `jo_3d_model_get_pose()` and `jo_3d_model_draw_pose()`; `jo_gltf.py` has the details, the converter prints the error
   of the poses against the file. Sample: `Samples/demo - 3D vertex animation`.
+- **Lit by the point lights by pixel**: `python3 Compiler/COMMON/jo_pixel_light.py -o cd/LIGHT.JPX cd/A.JOM cd/B.JOM ...` (the
+  textures of 16 colors embedded in these models), loaded with `jo_3d_point_lights_load_per_pixel()`.
 - **Built by a program in Python** (generated scenery, tracks, cars): `Compiler/COMMON/jo_mesh.py` (`Mesh`, `Material`,
   `Texture`, `write()`): it orders the corners, quantizes the textures in 16 colors, limits the gouraud, writes the JOM.
 - **Built in C at run time**: the mesh functions of `3d.h` (`jo_3d_create_mesh()`...).
