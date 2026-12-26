@@ -119,8 +119,8 @@ static bool     jo_common_init_mode7(jo_mode7 * const params, const unsigned sho
         if (screen_y == 0)
             params->__cache.distance[screen_y] = fconst_zy;
         else
-            params->__cache.distance[screen_y] = fconst_zy / screen_y;
-        params->__cache.line_dy[screen_y] = params->__cache.distance[screen_y] / params->scale_x;
+            params->__cache.distance[screen_y] = jo_int_div(fconst_zy, screen_y);
+        params->__cache.line_dy[screen_y] = jo_int_div(params->__cache.distance[screen_y], params->scale_x);
     }
     return (true);
 }

@@ -754,16 +754,30 @@ bool                                    jo_lit_sprite_load(jo_lit_sprite * const
     return (true);
 }
 
+/** @brief The angles of a whole turn */
+# define JO_LIT_SPRITE_TURN_BITS        (16)
+# define JO_LIT_SPRITE_TURN             (1u << JO_LIT_SPRITE_TURN_BITS)
+
 int                                     jo_lit_sprite_show(jo_lit_sprite * const sprite, const jo_angle angle)
 {
     const jo_lit_sprite_line            *lines;
     const unsigned char                 *pixels;
     unsigned short                      *row;
     jo_img                              picture;
+    unsigned int                        turn;
+    unsigned int                        place;
     int                                 view;
     int                                 i;
 
-    view = (int)((unsigned int)(((unsigned short)angle % (unsigned int)sprite->turn) * (unsigned int)sprite->views) / (unsigned int)sprite->turn);
+    // (a whole turn, a half one: no division)
+    turn = (unsigned int)sprite->turn;
+    place = (unsigned short)angle;
+    if (turn == JO_LIT_SPRITE_TURN)
+        view = (int)(place * (unsigned int)sprite->views >> JO_LIT_SPRITE_TURN_BITS);
+    else if (turn == JO_LIT_SPRITE_TURN / 2)
+        view = (int)((place & (JO_LIT_SPRITE_TURN / 2 - 1)) * (unsigned int)sprite->views >> (JO_LIT_SPRITE_TURN_BITS - 1));
+    else
+        view = (int)(place % turn * (unsigned int)sprite->views / turn);
     if (view == sprite->view)
         return (sprite->sprite);
     sprite->view = view;

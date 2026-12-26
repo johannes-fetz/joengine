@@ -1156,8 +1156,20 @@ static void                                 jo_sr_fill_triangle(const jo_softwar
                 w = jo_sr_w_result();
                 u1 = jo_fixed_mult(v[JO_SR_U], w);
                 v1 = jo_fixed_mult(v[JO_SR_V], w);
-                du = count == JO_SR_SPAN ? (u1 - u0) >> JO_SR_SPAN_SHIFT : (u1 - u0) / count;
-                dv = count == JO_SR_SPAN ? (v1 - v0) >> JO_SR_SPAN_SHIFT : (v1 - v0) / count;
+                if (count == JO_SR_SPAN)
+                {
+                    du = (u1 - u0) >> JO_SR_SPAN_SHIFT;
+                    dv = (v1 - v0) >> JO_SR_SPAN_SHIFT;
+                }
+                // (the division unit: free from the result of w to the next start)
+                else if (count > 1)
+                {
+                    du = jo_int_div(u1 - u0, count);
+                    dv = jo_int_div(v1 - v0, count);
+                }
+                // (the last pixel of a line: no other one after it)
+                else
+                    du = dv = 0;
                 next = JO_MIN(x_end - first - count, JO_SR_SPAN);
                 if (next > 0)
                 {
@@ -1200,9 +1212,11 @@ static void                                 jo_sr_fill_triangle(const jo_softwar
                             vw = jo_sr_wrap(vw + dv_wrapped, wrap_height);
                         }
                         else
+                        {
                             color = jo_sr_texel(texture, u0, v0);
-                        u0 += du;
-                        v0 += dv;
+                            u0 += du;
+                            v0 += dv;
+                        }
                         if (depth)
                         {
                             if (color != JO_COLOR_Transparent && jo_sr_depth_test(depth_mask, v[JO_SR_DEPTH], *z))
