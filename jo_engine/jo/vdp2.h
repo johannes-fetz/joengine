@@ -1487,6 +1487,8 @@ void                    jo_vdp2_disable_rotation_screen(void);
  *  @warning RBG0 must be displayed (jo_set_displayed_screens()), even empty behind the image: the VDP2 reads its parameters
  *  only then. 320 and 352 pixels screens only. The rotation parameters are the ones of the RBG0 functions: not with
  *  jo_vdp2_enable_rbg0()
+ *  @remarks A frame rate of 1: the VDP1 erases a frame buffer read this way in the VBLANK only (not all its lines), the engine
+ *  clears it with a polygon as at the other frame rates (jo_3d_set_frame_clear()), about 4 ms of VDP1 time
  */
 bool                    jo_vdp2_enable_frame_buffer_rotation(void);
 

@@ -1607,9 +1607,10 @@ static void                             jo_vdp1_send_frame(void *argument)
     current_window = -1;
     skip = false;
     JO_ZERO(skip_key);
-    if (JO_VDP1_MANUAL_CHANGE && __jo_vdp1_frame_clear)
+    if ((JO_VDP1_MANUAL_CHANGE || __jo_vdp1_rotation) && __jo_vdp1_frame_clear)
     {
-        // The frame buffer is not erased by the VDP1 (manual change mode): a polygon of the transparent color clears it
+        // The frame buffer is not erased by the VDP1 (manual change mode; read with a rotation, it is erased in the VBLANK
+        // only, too short for all the lines): a polygon of the transparent color clears it
         // (not when the program covers the whole screen at each frame, see jo_3d_set_frame_clear(): the polygon costs
         // about 4 ms of VDP1 time)
         jo_vdp1_make_clear(&__jo_vdp1_dma_commands[JO_VDP1_DMA_CLEAR_COMMAND], frame);
@@ -1619,7 +1620,7 @@ static void                             jo_vdp1_send_frame(void *argument)
         // (when the VBLANK erase clears the frame buffer, see jo_vdp1_vblank_erase(): the polygon only covers the lines
         // under the lines erased, or it is skipped)
         clear = offset;
-        erased = (int)JO_SHARED(__jo_vdp1_erase_lines);
+        erased = JO_VDP1_MANUAL_CHANGE ? (int)JO_SHARED(__jo_vdp1_erase_lines) : 0;
         clear_full = __jo_vdp1_dma_commands[JO_VDP1_DMA_CLEAR_COMMAND].ya;
         clear_top = erased > frame->system_clip_bottom ? JO_VDP1_CLEAR_SKIPPED : (short)(clear_full + erased);
         jo_vdp1_dma_add(dma, &entries, &__jo_vdp1_dma_commands[JO_VDP1_DMA_CLEAR_COMMAND], offset, sizeof(jo_vdp1_command));
