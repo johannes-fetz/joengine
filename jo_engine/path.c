@@ -158,6 +158,36 @@ const jo_pos3D_fixed                        *jo_path_get_point(const int index)
     return (&__jo_path_points[index]);
 }
 
+/** @brief The most points kept to test their rays */
+#define JO_PATH_MOST_RAYS                   JO_MAX(JO_PATH_ROOM_RAYS, JO_PATH_FALLBACK_RAYS)
+
+/** @brief The nearest points of a position, the nearest first (the same length: the first one added first) */
+typedef struct
+{
+    int                                     count;
+    int                                     points[JO_PATH_MOST_RAYS];
+    int                                     lengths[JO_PATH_MOST_RAYS];
+}                                           jo_path_nearest;
+
+static void                                 jo_path_add_nearest(jo_path_nearest * const nearest, const int most, const int point, const int length)
+{
+    int                                     j;
+
+    if (nearest->count < most)
+        j = nearest->count++;
+    else if (length >= nearest->lengths[most - 1])
+        return;
+    else
+        j = most - 1;
+    for (; j > 0 && nearest->lengths[j - 1] > length; --j)
+    {
+        nearest->points[j] = nearest->points[j - 1];
+        nearest->lengths[j] = nearest->lengths[j - 1];
+    }
+    nearest->points[j] = point;
+    nearest->lengths[j] = length;
+}
+
 /** @brief The lengths to the points seen from a position (-1: not seen)
  *  @remarks The rays only toward the nearest points of its room (the other side of its doorways too: the walls hide the
  *  others, a point of another room is reached through the doorways of this one). A room has points but none is seen (a
@@ -167,77 +197,40 @@ const jo_pos3D_fixed                        *jo_path_get_point(const int index)
 static void                                 jo_path_seen(const jo_pos3D_fixed * const floor, const jo_pos3D_fixed * const ray,
                                                          int lengths[JO_PATH_MAX_POINTS])
 {
-    int                                     distance[JO_PATH_MAX_POINTS];
-    int                                     room[JO_PATH_ROOM_RAYS + 1];
-    int                                     room_distance[JO_PATH_ROOM_RAYS + 1];
-    int                                     room_count;
+    jo_path_nearest                         nearest;
     int                                     cell;
-    int                                     seen;
-    int                                     tested;
-    int                                     best;
-    int                                     nearest;
-    int                                     distance_nearest;
-    int                                     length;
+    bool                                    seen;
     int                                     i;
-    int                                     j;
 
     cell = jo_path_cell_of(floor);
-    nearest = -1;
-    // (set with nearest: the compiler could not see it)
-    distance_nearest = 0;
-    room_count = 0;
+    nearest.count = 0;
     for (i = 0; i < __jo_path_count; ++i)
     {
-        distance[i] = jo_path_length(floor->x, floor->z, __jo_path_points[i].x, __jo_path_points[i].z);
         lengths[i] = -1;
-        if (cell < 0 || (__jo_path_cells[i] != cell && (!__jo_path_pairs || __jo_path_cells[i ^ 1] != cell)))
-            continue;
-        // (tested: not tested again below)
-        length = distance[i];
-        distance[i] = -1;
-        if (nearest < 0 || length < distance_nearest)
-        {
-            nearest = i;
-            distance_nearest = length;
-        }
-        // (kept by distance, the nearest first)
-        for (j = room_count; j > 0 && room_distance[j - 1] > length; --j)
-        {
-            room[j] = room[j - 1];
-            room_distance[j] = room_distance[j - 1];
-        }
-        room[j] = i;
-        room_distance[j] = length;
-        if (room_count < JO_PATH_ROOM_RAYS)
-            ++room_count;
+        if (cell >= 0 && (__jo_path_cells[i] == cell || (__jo_path_pairs && __jo_path_cells[i ^ 1] == cell)))
+            jo_path_add_nearest(&nearest, JO_PATH_ROOM_RAYS, i, jo_path_length(floor->x, floor->z, __jo_path_points[i].x, __jo_path_points[i].z));
     }
-    for (j = 0, seen = 0; j < room_count; ++j)
-        if (__jo_path_is_clear(ray, &__jo_path_rays[room[j]]))
-        {
-            lengths[room[j]] = room_distance[j];
-            ++seen;
-        }
-    if (seen == 0 && nearest >= 0)
+    if (nearest.count > 0)
     {
-        lengths[nearest] = distance_nearest;
+        seen = false;
+        for (i = 0; i < nearest.count; ++i)
+            if (__jo_path_is_clear(ray, &__jo_path_rays[nearest.points[i]]))
+            {
+                lengths[nearest.points[i]] = nearest.lengths[i];
+                seen = true;
+            }
+        if (!seen)
+            lengths[nearest.points[0]] = nearest.lengths[0];
         return;
     }
-    for (tested = 0; seen == 0 && tested < JO_PATH_FALLBACK_RAYS; ++tested)
-    {
-        best = -1;
-        for (i = 0; i < __jo_path_count; ++i)
-            if (distance[i] >= 0 && (best < 0 || distance[i] < distance[best]))
-                best = i;
-        if (best < 0)
-            break;
-        length = distance[best];
-        distance[best] = -1;
-        if (__jo_path_is_clear(ray, &__jo_path_rays[best]))
+    for (i = 0; i < __jo_path_count; ++i)
+        jo_path_add_nearest(&nearest, JO_PATH_FALLBACK_RAYS, i, jo_path_length(floor->x, floor->z, __jo_path_points[i].x, __jo_path_points[i].z));
+    for (i = 0; i < nearest.count; ++i)
+        if (__jo_path_is_clear(ray, &__jo_path_rays[nearest.points[i]]))
         {
-            lengths[best] = length;
-            ++seen;
+            lengths[nearest.points[i]] = nearest.lengths[i];
+            return;
         }
-    }
 }
 
 bool                                        jo_path_next_point(const jo_pos3D_fixed * const from, const jo_pos3D_fixed * const to,
@@ -248,9 +241,11 @@ bool                                        jo_path_next_point(const jo_pos3D_fi
     int                                     from_start[JO_PATH_MAX_POINTS];
     int                                     best[JO_PATH_MAX_POINTS];
     int                                     first[JO_PATH_MAX_POINTS];
-    int                                     way[JO_PATH_MAX_POINTS];
+    int                                     way[3];
     bool                                    done[JO_PATH_MAX_POINTS];
     const unsigned short                    *lengths;
+    bool                                    start;
+    bool                                    end;
     int                                     total;
     int                                     n;
     int                                     i;
@@ -278,21 +273,36 @@ bool                                        jo_path_next_point(const jo_pos3D_fi
         __jo_path_end_vblank = jo_core_get_vblank_count();
         __jo_path_end_valid = true;
     }
+    start = end = false;
     for (i = 0; i < __jo_path_count; ++i)
     {
-        best[i] = from_start[i] >= 0 ? from_start[i] : JO_PATH_FAR;
+        best[i] = JO_PATH_FAR;
+        if (from_start[i] >= 0)
+        {
+            best[i] = from_start[i];
+            start = true;
+        }
+        if (__jo_path_end_lengths[i] >= 0)
+            end = true;
         first[i] = -1;
         done[i] = false;
     }
+    // (no way out of a side: nothing to look for)
+    if (!start || !end)
+        return (false);
     // Dijkstra from the start (the points seen from it first: the first point of their way)
+    total = JO_PATH_FAR;
     for (;;)
     {
         k = -1;
         for (i = 0; i < __jo_path_count; ++i)
             if (!done[i] && best[i] != JO_PATH_FAR && (k < 0 || best[i] < best[k]))
                 k = i;
-        if (k < 0)
+        // (the points left are farther than a whole way. The same length: another way as short can still be found, the first point of the list is kept)
+        if (k < 0 || best[k] > total)
             break;
+        if (__jo_path_end_lengths[k] >= 0 && best[k] + __jo_path_end_lengths[k] < total)
+            total = best[k] + __jo_path_end_lengths[k];
         done[k] = true;
         lengths = __jo_path_lengths + k * __jo_path_count;
         for (j = 0; j < __jo_path_count; ++j)
@@ -312,17 +322,21 @@ bool                                        jo_path_next_point(const jo_pos3D_fi
         }
     if (k < 0)
         return (false);
-    // The points of the way, from its last one back (first[]: the point before each one, -1: seen from the start)
-    for (n = 0; k >= 0 && n < JO_PATH_MAX_POINTS; k = first[k])
-        way[n++] = k;
+    // The points of the way, from its last one back (first[]: the point before each one, -1: seen from the start). Its 3 first ones are kept
+    way[0] = way[1] = way[2] = -1;
+    for (n = 0; k >= 0 && n < JO_PATH_MAX_POINTS; k = first[k], ++n)
+    {
+        way[2] = way[1];
+        way[1] = way[0];
+        way[0] = k;
+    }
     // (the first one not reached yet)
-    if (n > 0 && from_start[way[n - 1]] < JO_PATH_REACHED)
-        --n;
+    n = from_start[way[0]] < JO_PATH_REACHED ? 1 : 0;
     // The next point; the one after it instead when it is seen (one ray): the shortest way doesn't go back through the
     // side of a doorway already passed
-    k = n > 0 ? way[n - 1] : -1;
-    if (n > 1 && __jo_path_is_clear(&a, &__jo_path_rays[way[n - 2]]))
-        k = way[n - 2];
+    k = way[n];
+    if (way[n + 1] >= 0 && __jo_path_is_clear(&a, &__jo_path_rays[way[n + 1]]))
+        k = way[n + 1];
     if (k >= 0)
         *next = __jo_path_points[k];
     return (true);
@@ -392,7 +406,9 @@ jo_fixed                            jo_rail_wrap(const jo_rail * const rail, jo_
 
 int                                 jo_rail_sample(const jo_rail * const rail, const jo_fixed s)
 {
-    return (JO_MIN(jo_fixed2int(jo_fixed_div(jo_rail_wrap(rail, s), rail->step)), rail->count - 1));
+    const int                       sample = jo_fixed2int(jo_fixed_div(jo_rail_wrap(rail, s), rail->step));
+
+    return (JO_MIN(sample, rail->count - 1));
 }
 
 void                                jo_rail_frame_at(const jo_rail * const rail, const jo_fixed s, jo_rail_frame * const out)
