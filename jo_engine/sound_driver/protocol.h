@@ -93,8 +93,10 @@
 # define JO_DRIVER_QUEUE_LENGTH         (32)
 # define JO_DRIVER_COMMAND_SIZE         (32)
 /* The table of the IMA ADPCM decoder (JO_DRIVER_IMA_TABLE): for each step index (89) and each code (16), a long: the
-** difference added to the sample (bits 31-16, signed), the next step index x 64 (bits 15-0: the offset of its entries in
-** bytes) */
+** difference added to the sample (bits 31-16, signed), the address of the entries of the next step index (bits 15-0: the
+** 68000 reads the next code there without an addition; below 0x8000: its 16 bits addresses are signed) */
+/** @brief The address of the entries of a step index */
+# define JO_DRIVER_IMA_STEP(INDEX)      (JO_DRIVER_IMA_TABLE + (INDEX) * 64)
 
 /*
 ** The jobs: IMA ADPCM decoded by the 68000 into a ring of samples of the sound RAM (16 bits, played by a slot). The

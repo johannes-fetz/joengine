@@ -259,6 +259,11 @@ static unsigned int                 __jo_audio_job_head;
  *  jobs not done are not overwritten */
 static unsigned int                 __jo_audio_job_bytes_at[JO_DRIVER_JOB_LENGTH];
 static unsigned int                 __jo_audio_job_bytes_size[JO_DRIVER_JOB_LENGTH];
+/** @brief The VBLANKs without the end of a job, some of them waiting, before the driver is said to be stuck */
+# define JO_AUDIO_JOB_STUCK_VBLANKS         (120)
+/** @brief The last end of a job seen: the tail of the queue and its VBLANK (see jo_audio_driver_stuck()) */
+static unsigned int                 __jo_audio_job_seen_tail;
+static unsigned int                 __jo_audio_job_seen_vblank;
 
 /** @brief An area of the sound RAM for the compressed bytes of the jobs of a stream */
 typedef struct
@@ -310,6 +315,46 @@ static bool                         jo_audio_job_bytes_used(const unsigned int a
     return (false);
 }
 
+/** @brief The size of the bytes of a job in the sound RAM */
+# define JO_AUDIO_JOB_ALIGN(BYTES)          (((BYTES) + 3) & ~3U)
+
+/** @brief The place of the bytes of the next job in the area of a stream
+ *  @param size Their size (JO_AUDIO_JOB_ALIGN())
+ */
+static  __jo_force_inline unsigned int jo_audio_job_place(const jo_audio_job_area * const area, const unsigned int size)
+{
+    return (area->head + size <= area->size ? area->head : 0);
+}
+
+/** @brief Whether a job can be given to the 68000 now, without waiting for it: a place in the queue, and its bytes not over
+ *  the bytes of a pending job
+ */
+static bool                         jo_audio_job_has_room(const jo_audio_job_area * const area, const unsigned int bytes)
+{
+    const unsigned int              size = JO_AUDIO_JOB_ALIGN(bytes);
+
+    return (jo_audio_jobs_pending() < JO_DRIVER_JOB_LENGTH &&
+            !jo_audio_job_bytes_used(area->start + jo_audio_job_place(area, size), size));
+}
+
+/** @brief Whether the 68000 does not run any more: jobs wait and none ended for JO_AUDIO_JOB_STUCK_VBLANKS (the SH-2
+ *  programs the slots and decodes the music then)
+ *  @remarks Called at each frame or VBLANK that finds the 68000 late
+ */
+static bool                         jo_audio_driver_stuck(void)
+{
+    const unsigned int              tail = JO_AUDIO_RAM16(JO_DRIVER_JOB_TAIL);
+
+    if (tail != __jo_audio_job_seen_tail)
+    {
+        __jo_audio_job_seen_tail = tail;
+        __jo_audio_job_seen_vblank = __jo_core_vblank_count;
+    }
+    else if (__jo_core_vblank_count - __jo_audio_job_seen_vblank > JO_AUDIO_JOB_STUCK_VBLANKS)
+        __jo_audio_driver_running = false;
+    return (!__jo_audio_driver_running);
+}
+
 /** @brief Whether the 68000 decodes IMA ADPCM at this rate (JO_AUDIO_DRIVER_IMA_MAX_RATE), else the SH-2
  *  @param rate Samples per second of a channel
  *  @param channels Channels
@@ -347,10 +392,10 @@ static bool                         jo_audio_job_post(jo_audio_job_area * const 
 
     if (!__jo_audio_driver_running || bytes > area->size)
         return (false);
-    size = (bytes + 3) & ~3U;
-    at = area->head + size <= area->size ? area->head : 0;
-    // (the queue full, or the bytes of a pending job there: the 68000 decodes much faster than the sound plays)
-    for (JO_ZERO(k); jo_audio_jobs_pending() >= JO_DRIVER_JOB_LENGTH || jo_audio_job_bytes_used(area->start + at, size); ++k)
+    size = JO_AUDIO_JOB_ALIGN(bytes);
+    at = jo_audio_job_place(area, size);
+    // (never in an interrupt: see jo_audio_job_has_room())
+    for (JO_ZERO(k); !jo_audio_job_has_room(area, bytes); ++k)
     {
         if (k > JO_AUDIO_DRIVER_TIMEOUT * 8)
         {
@@ -384,6 +429,9 @@ static bool                         jo_audio_job_post(jo_audio_job_area * const 
     i = __jo_audio_job_head & (JO_DRIVER_JOB_LENGTH - 1);
     __jo_audio_job_bytes_at[i] = area->start + at;
     __jo_audio_job_bytes_size[i] = size;
+    // (the queue was empty: the 68000 is late from now at the earliest)
+    if (jo_audio_jobs_pending() == 0)
+        __jo_audio_job_seen_vblank = __jo_core_vblank_count;
     job = (volatile unsigned short *)(JO_SOUND_RAM + JO_DRIVER_JOBS + i * JO_DRIVER_JOB_SIZE);
     job[0] = (unsigned short)flags;
     job[1] = (unsigned short)samples;
@@ -2397,7 +2445,10 @@ static jo_audio_job_area            __jo_audio_music_jobs;
 /** @brief IMA ADPCM samples of the buffer given to the 68000: it decodes them into the rings (the SH-2 only copies the
  *  compressed bytes: 4 times fewer writes on the B bus, no decoding)
  *  @param count Samples wanted (a few more: by 8 for a stereo file)
- *  @return Samples given (0: the next block isn't read yet, or the driver doesn't run any more)
+ *  @return Samples given (0: the next block isn't read yet, the 68000 is late or it doesn't run any more)
+ *  @remarks Never waits for the 68000: called by the VBLANK interrupt. Waiting there, the game stopped until the 68000 was
+ *  on time again, and the VBLANK-OUT interrupt came after the next VBLANK: the image shown was erased (see
+ *  jo_vdp1_vblank_erase())
  */
 static unsigned int                 jo_audio_music_post_ima(const unsigned int count)
 {
@@ -2447,6 +2498,13 @@ static unsigned int                 jo_audio_music_post_ima(const unsigned int c
         {
             codes = JO_MIN(codes, (count - posted + 1) & ~1U);
             bytes = (codes + 1) >> 1;
+        }
+        if (!jo_audio_job_has_room(&__jo_audio_music_jobs, header + bytes) && !jo_audio_driver_stuck())
+        {
+            // (the 68000 is late: the same samples at the next VBLANK, JO_AUDIO_MUSIC_AHEAD samples are ready)
+            if (header != 0)
+                JO_ZERO(__jo_audio_music.ima_left);
+            break;
         }
         if (!jo_audio_job_post(&__jo_audio_music_jobs, flags, codes + (header != 0 ? 1 : 0), __jo_audio_music.ima_data,
                                header + bytes, __jo_audio_music_sound_ram, JO_AUDIO_MUSIC_RING_SAMPLES,
@@ -2639,7 +2697,8 @@ static void                         jo_audio_music_decode(const unsigned int lim
     safe = __jo_audio_music.played_blocks * JO_AUDIO_MUSIC_BLOCK_SAMPLES + JO_AUDIO_MUSIC_BLOCK_SAMPLES * 2;
     if (quota == 0 && (int)(safe - __jo_audio_music.written) <= 0)
         return;
-    if (__jo_audio_music.end_of_data && __jo_audio_music.ima_left == 0)
+    if (__jo_audio_music.end_of_data && __jo_audio_music.ima_left == 0 &&
+        __jo_audio_music.in - __jo_audio_music.out < __jo_audio_music.block_align)
     {
         if (__jo_audio_music.end_written == 0)
             __jo_audio_music.end_written = __jo_audio_music.written;
@@ -2914,7 +2973,7 @@ static void                         jo_audio_music_start(void)
             jo_audio_music_post_ima(JO_MIN(JO_AUDIO_MUSIC_PRIME_SAMPLES - __jo_audio_music.written, JO_AUDIO_MUSIC_PRIME_STEP));
             return;
         }
-        if (jo_audio_jobs_pending() != 0)
+        if (jo_audio_jobs_pending() != 0 && !jo_audio_driver_stuck())
             return;
     }
     else

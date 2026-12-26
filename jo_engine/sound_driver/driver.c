@@ -178,6 +178,7 @@ static void                         run_commands(void)
 static void                         tick(void)
 {
     unsigned int                    slot;
+    unsigned int                    active;
     short                           diff;
     short                           step;
 
@@ -186,13 +187,14 @@ static void                         tick(void)
     RAM16(JO_DRIVER_TICKS) = RAM16(JO_DRIVER_TICKS) + 1;
     if (!glide_active)
         return;
-    for (slot = 0; slot < SLOTS; ++slot)
+    // (up to the last glide only: the 32 slots looked at each millisecond took a third of the time of the 68000)
+    for (slot = 0, active = glide_active; active != 0; ++slot, active >>= 1)
     {
-        if (!(glide_active & (1U << slot)))
+        if (!(active & 1))
             continue;
         diff = glide_target[slot] - glide_pitch[slot];
-        // (16 x 16 bits: muls)
-        step = (short)(((int)diff * (int)glide_speed[slot]) >> 15);
+        // (16 x 16 bits: muls; >> 15: the 68000 shifts a bit at a time, the high word of the double is an addition and a swap)
+        step = (short)((((int)diff * (int)glide_speed[slot]) << 1) >> 16);
         if (step == 0)
             step = diff > 0 ? 1 : (diff < 0 ? -1 : 0);
         glide_pitch[slot] += step;
@@ -249,7 +251,7 @@ static void                         ima_table(void)
                 next = 0;
             else if (next > 88)
                 next = 88;
-            *table++ = ((unsigned long)(unsigned short)diff << 16) | (unsigned short)(next * 64);
+            *table++ = ((unsigned long)(unsigned short)diff << 16) | (unsigned short)JO_DRIVER_IMA_STEP(next);
         }
     }
 }
@@ -258,7 +260,7 @@ static void                         ima_table(void)
 typedef struct
 {
     short                           sample;
-    unsigned short                  index;      /**< The step index x 64: the offset of its entries in the table */
+    unsigned short                  entries;    /**< The address of the entries of its step index (JO_DRIVER_IMA_STEP()) */
     unsigned short                  group;      /**< WAV: the bytes before the end of the group of 4 bytes */
 }                                   ima_channel;
 
@@ -285,8 +287,8 @@ static void                         ima_one(ima_channel * const state, volatile 
     unsigned long                   e;
     long                            sample;
 
-    e = ((const volatile unsigned long *)JO_DRIVER_IMA_TABLE)[(state->index >> 2) + code];
-    state->index = (unsigned short)e;
+    e = ((const volatile unsigned long *)(unsigned long)state->entries)[code];
+    state->entries = (unsigned short)e;
     sample = state->sample + (short)(e >> 16);
     if (sample > 32767)
         sample = 32767;
@@ -392,7 +394,7 @@ static void                         ima_job_start(void)
         for (c = 0; c < channels; ++c)
         {
             job_state[c].sample = (short)((src[0] << 8) | src[1]);
-            job_state[c].index = (unsigned short)((src[2] > 88 ? 88 : src[2]) * 64);
+            job_state[c].entries = (unsigned short)JO_DRIVER_IMA_STEP(src[2] > 88 ? 88 : src[2]);
             job_src[c] = src + 4;
             src += 4 + ((job_left + 1) >> 1);
         }
@@ -404,7 +406,7 @@ static void                         ima_job_start(void)
         for (c = 0; c < channels; ++c, src += 4)
         {
             job_state[c].sample = (short)(src[0] | (src[1] << 8));
-            job_state[c].index = (unsigned short)((src[2] > 88 ? 88 : src[2]) * 64);
+            job_state[c].entries = (unsigned short)JO_DRIVER_IMA_STEP(src[2] > 88 ? 88 : src[2]);
             job_ring[c][job_place] = (short)job_state[c].sample;
             if (job_place == 0)
                 job_ring[c][job_mask + 1] = (short)job_state[c].sample;
