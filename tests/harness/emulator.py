@@ -13,6 +13,9 @@ from . import media
 
 IS_WINDOWS = os.name == "nt"
 
+# Seconds of the run that writes the clock, a longer one when Mednafen had no time to load the game (a busy computer)
+CLOCK_SECONDS = (1.5, 4.0, 10.0)
+
 # Same picture on all the computers: no aspect correction, no doubled pixels. The clock is the same at each run (the
 # engine seeds jo_random() with it): see Mednafen._prepare_clock()
 BASE_SETTINGS = [
@@ -86,10 +89,11 @@ class RunResult:
 
 
 class Mednafen:
-    def __init__(self, exe, firmware, work_dir, display=None):
+    def __init__(self, exe, firmware, work_dir, display=None, slot=0):
+        """slot: the number of the process of a parallel run (a directory of settings for each Mednafen)"""
         self.exe = exe
         self.firmware = firmware
-        self.home = os.path.join(work_dir, "mednafen_home")
+        self.home = os.path.join(work_dir, "mednafen_home" + ("_%d" % slot if slot else ""))
         self.display = display
 
     def _prepare_home(self):
@@ -116,6 +120,12 @@ class Mednafen:
         return env
 
     def _prepare_clock(self, cue):
+        for seconds in CLOCK_SECONDS:
+            if self._write_clock(cue, seconds):
+                return True
+        return False
+
+    def _write_clock(self, cue, seconds):
         """A short run with the clock of the host writes the clock of the game (sav/*.smpc), then its date becomes
         2000-01-01 12:00:00: the next run starts with this clock (ss.smpc.autortc 0), the same at each run. Without a
         clock set, the BIOS shows its setup screen."""
@@ -125,7 +135,7 @@ class Mednafen:
         args.append(os.path.abspath(cue))
         with open(os.devnull, "w") as null:
             proc = subprocess.Popen(args, env=self._env(), stdout=null, stderr=subprocess.STDOUT, cwd=self.home)
-            time.sleep(1.5)
+            time.sleep(seconds)
             self._stop(proc)
         files = glob.glob(os.path.join(self.home, "sav", "*.smpc"))
         for f in glob.glob(os.path.join(self.home, "sav", "*")):

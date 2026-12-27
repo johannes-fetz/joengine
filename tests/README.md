@@ -18,10 +18,31 @@ The emulator runs with its own settings in `tests/_work/mednafen_home`: your `me
 |---|---|---|
 | `run_tests.bat` | before a commit (about 1 minute) | quick: layers 0, 1 and 2 |
 | `run_tests.bat --full` | on demand, after a big change (30 minutes or more) | all the layers |
-| `run_tests.bat --approve` | after an intended change | runs everything and records the results as the new references |
+| `run_tests.bat --approve --why "..."` | after an intended change | runs everything and records the results as the new references |
 
 Other options: `--only fighters rom` (names that contain one of the words), `--rom-only`, `--no-build` (the builds of the
 last run), `--no-audio` (the samples run without sound, so faster than real time), `--jobs N` (parallel builds).
+
+### One test, two engines
+
+| Command | What | Time |
+|---|---|---|
+| `run_tests.bat --step cubes_40` | only the steps of the test ROM whose name contains `cubes_40` (several names allowed), against the references | about 30 s |
+| `run_tests.bat --list-steps` | the names of the steps: the checks (`unit`, `fuzz`, `leaks`), the measures, the scenes, the anti-glitch views (`g_...`) | |
+| `run_tests.bat --compare` | the engine of the last commit against the one of the working tree: only what changed | 2 to 3 min |
+| `run_tests.bat --compare <before>` | the same with another commit, or a directory (an engine or a repository) | |
+
+`--compare` doesn't use the references: the sizes, the checks, the values, the measures (1 % or more) and the pictures of
+the 2 engines. The test ROM is the one of the working tree for both. It is a failure only when a check that passed fails,
+or when a picture is not shown any more; the other differences are warnings, to look at. The first variant without the long
+anti-glitch views by default; `--full`: all the variants and views, `--only "rom release"`: this variant, `--step`: these
+steps. An engine already measured is not run again (`tests/_work/compare_cache`).
+
+With `--step`, the first variant, or the ones of `--only "rom release"`. The ROM holds the same code, but a measure can
+change by 2 % with the place of the code in the cache of the CPU: compare 2 engines rather than one with its reference.
+
+The variants of the test ROM run in parallel (`--jobs`), the samples too with `--no-audio` (with the sound, one at a time at
+the real speed). The anti-glitch check of a picture already checked is not done again (`tests/_work/glitch_cache`).
 
 The exit code is 0 when everything passed. The report is `tests/_work/report.html`: failures first, with the reference
 picture, the new picture and their difference. `tests/_work/results.json` has the same results for scripts.
@@ -64,7 +85,8 @@ settings), so a picture is compared pixel by pixel (tolerances in `config.json`)
 After an intended change (a new effect, a faster function):
 
 1. `run_tests.bat --full`, then check the differences in the report
-2. `run_tests.bat --approve`
+2. `run_tests.bat --approve --why "the sky is darker at night"`: the reason, the date and the last commit are kept with
+   each reference that changes (`golden/reasons.json`), and shown when it fails later
 3. commit `tests/golden` with the change
 
 A result without reference is `NEW` (not a failure): a new scene, a new sample, a new value.

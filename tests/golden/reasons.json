@@ -1,0 +1,212 @@
+{
+ "320x224 value:screen.320x224.regs": {
+  "commit": "5f92e93",
+  "date": "2026-12-26",
+  "why": "CYCA0U and CYCA1U: no CPU access where the VDP2 reads the other bank (writes lost on a console)"
+ },
+ "320x224 value:screen.320x240.regs": {
+  "commit": "5f92e93",
+  "date": "2026-12-26",
+  "why": "CYCA0U and CYCA1U: no CPU access where the VDP2 reads the other bank (writes lost on a console)"
+ },
+ "320x224 value:screen.320x448.regs": {
+  "commit": "5f92e93",
+  "date": "2026-12-26",
+  "why": "CYCA0U and CYCA1U: no CPU access where the VDP2 reads the other bank (writes lost on a console)"
+ },
+ "320x224 value:screen.640x224.regs": {
+  "commit": "5f92e93",
+  "date": "2026-12-26",
+  "why": "CYCA0U and CYCA1U: no CPU access where the VDP2 reads the other bank (writes lost on a console)"
+ },
+ "320x224 value:screen.640x448.regs": {
+  "commit": "5f92e93",
+  "date": "2026-12-26",
+  "why": "CYCA0U and CYCA1U: no CPU access where the VDP2 reads the other bank (writes lost on a console)"
+ },
+ "320x224 value:screen.640x480.regs": {
+  "commit": "5f92e93",
+  "date": "2026-12-26",
+  "why": "CYCA0U and CYCA1U: no CPU access where the VDP2 reads the other bank (writes lost on a console)"
+ },
+ "704x480 value:screen.352x224.regs": {
+  "commit": "5f92e93",
+  "date": "2026-12-26",
+  "why": "CYCA0U and CYCA1U: no CPU access where the VDP2 reads the other bank (writes lost on a console)"
+ },
+ "704x480 value:screen.352x240.regs": {
+  "commit": "5f92e93",
+  "date": "2026-12-26",
+  "why": "CYCA0U and CYCA1U: no CPU access where the VDP2 reads the other bank (writes lost on a console)"
+ },
+ "704x480 value:screen.352x480.regs": {
+  "commit": "5f92e93",
+  "date": "2026-12-26",
+  "why": "CYCA0U and CYCA1U: no CPU access where the VDP2 reads the other bank (writes lost on a console)"
+ },
+ "704x480 value:screen.704x240.regs": {
+  "commit": "5f92e93",
+  "date": "2026-12-26",
+  "why": "CYCA0U and CYCA1U: no CPU access where the VDP2 reads the other bank (writes lost on a console)"
+ },
+ "704x480 value:screen.704x448.regs": {
+  "commit": "5f92e93",
+  "date": "2026-12-26",
+  "why": "CYCA0U and CYCA1U: no CPU access where the VDP2 reads the other bank (writes lost on a console)"
+ },
+ "704x480 value:screen.704x480.regs": {
+  "commit": "5f92e93",
+  "date": "2026-12-26",
+  "why": "CYCA0U and CYCA1U: no CPU access where the VDP2 reads the other bank (writes lost on a console)"
+ },
+ "fuzz value:screen.320x224.regs": {
+  "commit": "5f92e93",
+  "date": "2026-12-26",
+  "why": "CYCA0U and CYCA1U: no CPU access where the VDP2 reads the other bank (writes lost on a console)"
+ },
+ "fuzz value:screen.320x240.regs": {
+  "commit": "5f92e93",
+  "date": "2026-12-26",
+  "why": "CYCA0U and CYCA1U: no CPU access where the VDP2 reads the other bank (writes lost on a console)"
+ },
+ "fuzz value:screen.320x448.regs": {
+  "commit": "5f92e93",
+  "date": "2026-12-26",
+  "why": "CYCA0U and CYCA1U: no CPU access where the VDP2 reads the other bank (writes lost on a console)"
+ },
+ "fuzz value:screen.640x224.regs": {
+  "commit": "5f92e93",
+  "date": "2026-12-26",
+  "why": "CYCA0U and CYCA1U: no CPU access where the VDP2 reads the other bank (writes lost on a console)"
+ },
+ "fuzz value:screen.640x448.regs": {
+  "commit": "5f92e93",
+  "date": "2026-12-26",
+  "why": "CYCA0U and CYCA1U: no CPU access where the VDP2 reads the other bank (writes lost on a console)"
+ },
+ "fuzz value:screen.640x480.regs": {
+  "commit": "5f92e93",
+  "date": "2026-12-26",
+  "why": "CYCA0U and CYCA1U: no CPU access where the VDP2 reads the other bank (writes lost on a console)"
+ },
+ "fuzz_release value:screen.320x224.regs": {
+  "commit": "5f92e93",
+  "date": "2026-12-26",
+  "why": "CYCA0U and CYCA1U: no CPU access where the VDP2 reads the other bank (writes lost on a console)"
+ },
+ "fuzz_release value:screen.320x240.regs": {
+  "commit": "5f92e93",
+  "date": "2026-12-26",
+  "why": "CYCA0U and CYCA1U: no CPU access where the VDP2 reads the other bank (writes lost on a console)"
+ },
+ "fuzz_release value:screen.320x448.regs": {
+  "commit": "5f92e93",
+  "date": "2026-12-26",
+  "why": "CYCA0U and CYCA1U: no CPU access where the VDP2 reads the other bank (writes lost on a console)"
+ },
+ "fuzz_release value:screen.640x224.regs": {
+  "commit": "5f92e93",
+  "date": "2026-12-26",
+  "why": "CYCA0U and CYCA1U: no CPU access where the VDP2 reads the other bank (writes lost on a console)"
+ },
+ "fuzz_release value:screen.640x448.regs": {
+  "commit": "5f92e93",
+  "date": "2026-12-26",
+  "why": "CYCA0U and CYCA1U: no CPU access where the VDP2 reads the other bank (writes lost on a console)"
+ },
+ "fuzz_release value:screen.640x480.regs": {
+  "commit": "5f92e93",
+  "date": "2026-12-26",
+  "why": "CYCA0U and CYCA1U: no CPU access where the VDP2 reads the other bank (writes lost on a console)"
+ },
+ "measures of rom:320x224": {
+  "commit": "5f92e93",
+  "date": "2026-12-26",
+  "why": "cubes_40: 240 quads drawn one by one, +10 % of 3D polygons: engine compiled with -Os, more settings per draw"
+ },
+ "measures of rom:704x480": {
+  "commit": "5f92e93",
+  "date": "2026-12-26",
+  "why": "cubes_40: 240 quads drawn one by one, +10 % of 3D polygons: engine compiled with -Os, more settings per draw"
+ },
+ "measures of rom:fuzz": {
+  "commit": "5f92e93",
+  "date": "2026-12-26",
+  "why": "cubes_40: 240 quads drawn one by one, +10 % of 3D polygons: engine compiled with -Os, more settings per draw"
+ },
+ "measures of rom:fuzz_release": {
+  "commit": "5f92e93",
+  "date": "2026-12-26",
+  "why": "cubes_40: 240 quads drawn one by one, +10 % of 3D polygons: engine compiled with -Os, more settings per draw"
+ },
+ "measures of rom:release": {
+  "commit": "5f92e93",
+  "date": "2026-12-26",
+  "why": "cubes_40: 240 quads drawn one by one, +10 % of 3D polygons: engine compiled with -Os, more settings per draw"
+ },
+ "release value:screen.320x224.regs": {
+  "commit": "5f92e93",
+  "date": "2026-12-26",
+  "why": "CYCA0U and CYCA1U: no CPU access where the VDP2 reads the other bank (writes lost on a console)"
+ },
+ "release value:screen.320x240.regs": {
+  "commit": "5f92e93",
+  "date": "2026-12-26",
+  "why": "CYCA0U and CYCA1U: no CPU access where the VDP2 reads the other bank (writes lost on a console)"
+ },
+ "release value:screen.320x448.regs": {
+  "commit": "5f92e93",
+  "date": "2026-12-26",
+  "why": "CYCA0U and CYCA1U: no CPU access where the VDP2 reads the other bank (writes lost on a console)"
+ },
+ "release value:screen.640x224.regs": {
+  "commit": "5f92e93",
+  "date": "2026-12-26",
+  "why": "CYCA0U and CYCA1U: no CPU access where the VDP2 reads the other bank (writes lost on a console)"
+ },
+ "release value:screen.640x448.regs": {
+  "commit": "5f92e93",
+  "date": "2026-12-26",
+  "why": "CYCA0U and CYCA1U: no CPU access where the VDP2 reads the other bank (writes lost on a console)"
+ },
+ "release value:screen.640x480.regs": {
+  "commit": "5f92e93",
+  "date": "2026-12-26",
+  "why": "CYCA0U and CYCA1U: no CPU access where the VDP2 reads the other bank (writes lost on a console)"
+ },
+ "sizes of test rom [320x224]": {
+  "commit": "5f92e93",
+  "date": "2026-12-26",
+  "why": "more tests in the ROM since the last reference"
+ },
+ "sizes of test rom [704x480]": {
+  "commit": "5f92e93",
+  "date": "2026-12-26",
+  "why": "more tests in the ROM since the last reference"
+ },
+ "sizes of test rom [all_modules]": {
+  "commit": "5f92e93",
+  "date": "2026-12-26",
+  "why": "more tests in the ROM since the last reference"
+ },
+ "sizes of test rom [all_modules_release]": {
+  "commit": "5f92e93",
+  "date": "2026-12-26",
+  "why": "more tests in the ROM since the last reference"
+ },
+ "sizes of test rom [fuzz]": {
+  "commit": "5f92e93",
+  "date": "2026-12-26",
+  "why": "more tests in the ROM since the last reference"
+ },
+ "sizes of test rom [fuzz_release]": {
+  "commit": "5f92e93",
+  "date": "2026-12-26",
+  "why": "more tests in the ROM since the last reference"
+ },
+ "sizes of test rom [release]": {
+  "commit": "5f92e93",
+  "date": "2026-12-26",
+  "why": "more tests in the ROM since the last reference"
+ }
+}

@@ -2,7 +2,9 @@
 REM Regression tests of the Jo Engine with Mednafen, see tests\README.md
 REM   run_tests.bat              quick: builds, checks of the test ROM - before a commit
 REM   run_tests.bat --full       everything: images, sound, measures, samples - on demand, after a big change
-REM   run_tests.bat --approve    record the current results as the references in tests\golden, to commit
+REM   run_tests.bat --approve --why "reason"   record the current results as the references in tests\golden, to commit
+REM   run_tests.bat --step cubes_40   only these steps of the test ROM, --list-steps for their names
+REM   run_tests.bat --compare         the engine of the last commit against the working tree
 REM   run_tests.bat --help       the other options
 SETLOCAL
 CD /D "%~dp0"

@@ -15,10 +15,10 @@ def slug(name):
 
 
 class Toolchain:
-    def __init__(self, repo, compiler_dir=None):
+    def __init__(self, repo, compiler_dir=None, engine_dir=None):
         self.repo = repo
         self.compiler_dir = os.path.abspath(compiler_dir or os.path.join(repo, "Compiler"))
-        self.engine_dir = os.path.join(repo, "jo_engine")
+        self.engine_dir = engine_dir or os.path.join(repo, "jo_engine")
         self.env = dict(os.environ)
         if IS_WINDOWS:
             win = os.path.join(self.compiler_dir, "WINDOWS")
@@ -57,6 +57,12 @@ def generate_rom_makefile(path, modules, sources):
         f.write("\n".join(lines) + "\n")
 
 
+def write_selected_steps(path, steps):
+    """The header of the ROM with the steps to run (T_SELECT_STEPS, see tests/rom/main.c)."""
+    with open(path, "w", newline="\n") as f:
+        f.write("#define T_SELECTED_STEPS    %s\n" % ", ".join('"%s"' % s for s in steps))
+
+
 def parse_map(path):
     """Sizes of the sections of a game.map: text, rodata, data, bss (bytes)."""
     sizes = {}
@@ -72,13 +78,15 @@ def parse_map(path):
 
 
 class BuildJob:
-    def __init__(self, name, variant, source_dir, out_dir, variables, rom=None):
+    def __init__(self, name, variant, source_dir, out_dir, variables, rom=None, steps=None, toolchain=None):
         self.name = name
         self.variant = variant
         self.source_dir = source_dir
         self.out_dir = out_dir
         self.variables = variables
         self.rom = rom              # (modules, sources) for the test ROM: its makefile is generated
+        self.steps = steps          # the steps of the test ROM to run (parts of their names), None: all
+        self.toolchain = toolchain  # its engine, None: the one of the run (see run_tests.py --compare)
         self.ok = False
         self.message = ""
         self.warnings = []
@@ -102,6 +110,7 @@ class BuildJob:
         return self
 
     def _run(self, toolchain):
+        toolchain = self.toolchain or toolchain
         src = os.path.join(self.out_dir, "src")
         engine = os.path.join(self.out_dir, "engine")
         if os.path.exists(self.out_dir):
@@ -109,7 +118,11 @@ class BuildJob:
         shutil.copytree(self.source_dir, src, ignore=_ignore_build_files)
         shutil.copytree(toolchain.engine_dir, engine, ignore=_ignore_build_files)
         if self.rom is not None:
-            generate_rom_makefile(os.path.join(src, "makefile"), self.rom[0], self.rom[1])
+            modules = dict(self.rom[0])
+            if self.steps:
+                modules["T_SELECT_STEPS"] = "1"
+                write_selected_steps(os.path.join(src, "t_steps.h"), self.steps)
+            generate_rom_makefile(os.path.join(src, "makefile"), modules, self.rom[1])
         try:
             compiler = os.path.relpath(os.path.realpath(toolchain.compiler_dir), os.path.realpath(src)).replace("\\", "/")
         except ValueError:

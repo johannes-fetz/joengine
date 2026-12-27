@@ -31,6 +31,8 @@ flagged CONTROL is a known bad case (a textured quad through the near plane with
 else the check is broken (a FAIL). See tests/README.md.
 """
 
+import hashlib
+import json
 import math
 import os
 import re
@@ -1024,21 +1026,100 @@ def _view_frame(reader, start, end):
     return best
 
 
+class Cache:
+    """The checks of the views already done: the same picture of the same view has the same result (the checks of 349 views
+    take 3 minutes). A new version of the checks or of the views doesn't use the old results."""
+
+    MOST_FILES = 20000
+
+    def __init__(self, directory):
+        self.directory = directory
+        self.hits = 0
+        self.version = hashlib.sha1()
+        for path in (os.path.abspath(__file__.replace(".pyc", ".py")), VIEWS_HEADER, media.__file__):
+            with open(path, "rb") as f:
+                self.version.update(f.read())
+        os.makedirs(directory, exist_ok=True)
+        names = os.listdir(directory)
+        if len(names) > self.MOST_FILES:
+            for name in names:
+                try:
+                    os.remove(os.path.join(directory, name))
+                except OSError:
+                    pass
+
+    def path(self, view, pictures):
+        key = self.version.copy()
+        key.update(view["name"].encode())
+        for picture in pictures:
+            key.update(hashlib.sha1(picture).digest())
+        return os.path.join(self.directory, key.hexdigest() + ".json")
+
+    def load(self, path, chk):
+        try:
+            with open(path, "r") as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            return False
+        chk.problems = [(kind, message, []) for kind, message in data["problems"]]
+        chk.measures = data["measures"]
+        chk.worst = data["worst"]
+        self.hits += 1
+        return True
+
+    def save(self, path, chk):
+        # (another process may write the same result: the file appears complete)
+        part = "%s.%d" % (path, os.getpid())
+        with open(part, "w") as f:
+            json.dump({"problems": [(kind, message) for kind, message, _ in chk.problems], "measures": chk.measures,
+                       "worst": chk.worst}, f)
+        try:
+            os.replace(part, path)
+        except OSError:
+            # (Windows: the file is open in another process, with the same result)
+            os.remove(part)
+
+
+def _check_view(view, frame, result, master_index, run_length, defines, quads, colors, chk):
+    if run_length < 2:
+        chk.measure("the picture of the view was shown during 1 frame only (a slow view)")
+    if view["scene"] == "QUAD":
+        check_quad(view, frame, quads, colors, chk)
+    else:
+        check_cover(view, frame, defines, colors, chk)
+        if view["scene"].startswith("GROUND_MIP"):
+            check_mip(view, frame, defines, chk)
+    if not view["flags"] & FLAGS["SLAVE"]:
+        return
+    if master_index is None:
+        chk.problem("slave", "the view of the master CPU was not checked before", [])
+        return
+    master = Frame(result.reader.frame(master_index))
+    diff = [(x, y) for y in range(SCREEN_H) for x in range(SCREEN_W) if master.rgb[y][x] != frame.rgb[y][x]]
+    chk.measure("%d pixels different from the master CPU" % len(diff))
+    if diff:
+        chk.problem("slave", "%d pixels different from the same view drawn by the master CPU in %s" %
+                    (len(diff), _bbox_text(diff)), diff)
+
+
 def run_checks(run, variant, result, results, quick):
-    """Check the views of the ROM seen in a run (the markers 'g_...'). run: tests/run_tests.py Run (images)."""
+    """Check the views of the ROM seen in a run (the markers 'g_...'). run: tests/run_tests.py Run (images).
+    Returns the picture of each view (its hash)."""
     try:
         defines, views, quads, colors = read_views()
     except OSError as e:
         results.add(LAYER, "glitch %s" % variant, "FAIL", "no views: %s" % e)
-        return
+        return {}
     markers = sorted((last, name) for name, last, _ in result.collector.markers if name.startswith("g_"))
     others = sorted([last for name, last, _ in result.collector.markers if not name.startswith("g_")] +
                     ([result.collector.end_frame] if result.collector.end_frame is not None else []))
     if not markers:
         if not quick:
             results.add(LAYER, "glitch %s" % variant, "FAIL", "no view of the anti-glitch checks shown by the ROM")
-        return
+        return {}
+    cache = Cache(os.path.join(run.work, "glitch_cache"))
     frames = {}
+    pictures = {}
     summary = {}
     count = 0
     seen = set()
@@ -1056,34 +1137,26 @@ def run_checks(run, variant, result, results, quick):
         if index is None:
             results.add(LAYER, "glitch %s %s" % (variant, name), "FAIL", "no frame recorded after the marker")
             continue
-        image = result.reader.frame(index)
-        frame = Frame(image)
-        frames[name] = frame
+        picture = result.reader.raw(index)
+        pictures[name] = hashlib.sha1(picture).hexdigest()
+        frames[name] = index
         chk = Check(view)
-        if run_length < 2:
-            chk.measure("the picture of the view was shown during 1 frame only (a slow view)")
-        if view["scene"] == "QUAD":
-            check_quad(view, frame, quads, colors, chk)
-        else:
-            check_cover(view, frame, defines, colors, chk)
-            if view["scene"].startswith("GROUND_MIP"):
-                check_mip(view, frame, defines, chk)
-        if view["flags"] & FLAGS["SLAVE"]:
-            master = frames.get(name[:-len("_slave")])
-            if master is None:
-                chk.problem("slave", "the view of the master CPU was not checked before", [])
-            else:
-                diff = [(x, y) for y in range(SCREEN_H) for x in range(SCREEN_W) if master.rgb[y][x] != frame.rgb[y][x]]
-                chk.measure("%d pixels different from the master CPU" % len(diff))
-                if diff:
-                    chk.problem("slave", "%d pixels different from the same view drawn by the master CPU in %s" %
-                                (len(diff), _bbox_text(diff)), diff)
+        expected_fail = view["flags"] & (FLAGS["DEFECT"] | FLAGS["CONTROL"])
+        master_index = frames.get(name[:-len("_slave")]) if view["flags"] & FLAGS["SLAVE"] else None
+        cached = cache.path(view, [picture, b"slow" if run_length < 2 else b""] +
+                            ([result.reader.raw(master_index)] if master_index is not None else []))
+        frame = None
+        if not cache.load(cached, chk):
+            frame = Frame(result.reader.frame(index))
+            _check_view(view, frame, result, master_index, run_length, defines, quads, colors, chk)
+            # (the pixels of a problem to show are not kept)
+            if bool(chk.problems) == bool(expected_fail):
+                cache.save(cached, chk)
         count += 1
         _report(run, variant, view, frame, chk, index, results)
         group = view["scene"] + ("" if view["mode"] in ("NONE",) else " " + view["mode"])
         s = summary.setdefault(group, {"views": 0, "failed": 0, "worst": {}})
         s["views"] += 1
-        expected_fail = view["flags"] & (FLAGS["DEFECT"] | FLAGS["CONTROL"])
         if bool(chk.problems) != bool(expected_fail):
             if not expected_fail and _known(view, chk):
                 s["known"] = s.get("known", 0) + 1
@@ -1105,6 +1178,9 @@ def run_checks(run, variant, result, results, quick):
     failed = sum(s["failed"] for s in summary.values())
     results.add(LAYER, "glitch %s summary" % variant, "FAIL" if failed else "PASS",
                 "%d views checked, %d failed" % (count, failed), details=lines)
+    if cache.hits:
+        print("  (%d of the %d views: the pictures were already checked)" % (cache.hits, count))
+    return pictures
 
 
 # Glitches of the engine known and not fixed (see the report of the tests in tests/README.md): (view name pattern, kinds

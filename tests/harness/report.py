@@ -41,10 +41,12 @@ def describe_registers(blob_hex):
 
 
 class Results:
-    def __init__(self, report_dir):
+    def __init__(self, report_dir, clean=True):
         self.items = []
         self.report_dir = report_dir
-        shutil.rmtree(report_dir, ignore_errors=True)
+        # (a process of a parallel run writes its pictures in the report of the others)
+        if clean:
+            shutil.rmtree(report_dir, ignore_errors=True)
         os.makedirs(report_dir, exist_ok=True)
 
     def add(self, layer, name, status, message="", details=None, images=None, quiet=False):

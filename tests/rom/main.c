@@ -7,6 +7,10 @@
 
 #include "jt.h"
 #include "tests.h"
+#ifdef T_SELECT_STEPS
+/* (written by the harness: run_tests.py --step) */
+# include "t_steps.h"
+#endif
 
 /* (in the low work RAM, see JT_LOW_RAM_STEPS) */
 static jt_step * const  steps = JT_LOW_RAM_STEPS;
@@ -28,6 +32,47 @@ static void             memory_metrics(void)
     jt_metric("ram.sprite_percent", jo_sprite_usage_percent());
     jt_metric("ram.sprite_count", jo_sprite_count());
 }
+
+#ifdef T_SELECT_STEPS
+static bool             is_part_of(const char * const part, const char *name)
+{
+    int                 i;
+
+    for (; *name != '\0'; ++name)
+    {
+        for (i = 0; part[i] != '\0' && part[i] == name[i]; ++i)
+            ;
+        if (part[i] == '\0')
+            return (true);
+    }
+    return (false);
+}
+
+static bool             is_selected(const jt_step * const step)
+{
+    static const char * const selected[] = {T_SELECTED_STEPS};
+    int                 i;
+
+    // (the reports are the end of each stage for the harness)
+    if (step->kind == JT_STEP_REPORT)
+        return (true);
+    for (i = 0; i < JT_COUNT(selected); ++i)
+        if (is_part_of(selected[i], step->name))
+            return (true);
+    return (false);
+}
+
+static int              select_steps(const int count)
+{
+    int                 kept;
+    int                 i;
+
+    for (kept = 0, i = 0; i < count; ++i)
+        if (is_selected(&steps[i]))
+            steps[kept++] = steps[i];
+    return (kept);
+}
+#endif
 
 void                    jo_main(void)
 {
@@ -58,5 +103,8 @@ void                    jo_main(void)
         count += i;
         steps[count++] = (jt_step){JT_STEP_REPORT, "glitch", JO_NULL, JO_NULL, JO_NULL, JO_NULL, 0};
     }
+#ifdef T_SELECT_STEPS
+    count = select_steps(count);
+#endif
     jt_run(steps, count);
 }
