@@ -287,12 +287,6 @@ static unsigned int                     jo_map_index_start(const unsigned int la
     return (lo);
 }
 
-/** @brief The number of the lowest bit of a word: [(word & -word) x 0x077CB531 >> 27] (a de Bruijn sequence) */
-static const unsigned char              jo_map_lowest_bit[32] =
-{
-    0, 1, 28, 2, 29, 14, 24, 3, 30, 22, 20, 15, 25, 17, 4, 8, 31, 27, 13, 23, 21, 19, 16, 7, 26, 12, 18, 6, 11, 5, 10, 9
-};
-
 /** @brief Mark the tiles of a layer that meet a rectangle (see gl_map_marks: the index is ready)
  *  @param layer Layer
  *  @param x Rectangle (the same test as jo_square_intersect())
@@ -359,7 +353,7 @@ static int                              jo_map_next_marked(const unsigned int la
         if (word == 0)
             continue;
         marks[k] = word & (word - 1);
-        return ((int)(k << 5) + jo_map_lowest_bit[((word & -word) * 0x077CB531u) >> 27]);
+        return ((int)(k << 5) + jo_lowest_bit(word));
     }
     return (-1);
 }

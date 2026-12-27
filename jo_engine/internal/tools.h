@@ -50,6 +50,15 @@ void            __jo_dma_read_port32(const volatile void * const port, void * co
  */
 extern const unsigned int   __jo_bits[32];
 
+/** @brief See jo_lowest_bit() */
+extern const unsigned char  __jo_lowest_bits[32];
+
+/** @brief The number of the lowest bit of a word, not 0 (Internal usage): a de Bruijn sequence, its 5 highest bits are different for each shift */
+static  __jo_force_inline int   jo_lowest_bit(const unsigned int word)
+{
+    return (__jo_lowest_bits[((word & -word) * 0x077CB531u) >> 27]);
+}
+
 #endif /* !__JO_INTERNAL_TOOLS_H__ */
 
 /*

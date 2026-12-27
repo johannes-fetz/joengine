@@ -1036,6 +1036,11 @@ const unsigned int              __jo_bits[32] =
     0x01000000u, 0x02000000u, 0x04000000u, 0x08000000u, 0x10000000u, 0x20000000u, 0x40000000u, 0x80000000u
 };
 
+const unsigned char             __jo_lowest_bits[32] =
+{
+    0, 1, 28, 2, 29, 14, 24, 3, 30, 22, 20, 15, 25, 17, 4, 8, 31, 27, 13, 23, 21, 19, 16, 7, 26, 12, 18, 6, 11, 5, 10, 9
+};
+
 void                            __jo_dma_read_port32(const volatile void * const port, void * const dest, const unsigned int size)
 {
     register volatile unsigned int  *src;
