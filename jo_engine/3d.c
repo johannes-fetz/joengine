@@ -2475,14 +2475,16 @@ void                                        jo_3d_floor_reflection_end(void)
 void                                        jo_3d_view_to_world(const jo_pos3D_fixed * const eye, const int yaw, const int pitch,
                                                                 const jo_pos3D_fixed * const view, jo_pos3D_fixed * const world)
 {
-    const jo_fixed                          cp = jo_cos(pitch);
-    const jo_fixed                          sp = jo_sin(pitch);
-    const jo_fixed                          cy = jo_cos(yaw);
-    const jo_fixed                          sy = jo_sin(yaw);
+    jo_fixed                                cp;
+    jo_fixed                                sp;
+    jo_fixed                                cy;
+    jo_fixed                                sy;
     const jo_fixed                          vx = view->x;
     jo_fixed                                fy;
     jo_fixed                                fz;
 
+    jo_sincos(pitch, &sp, &cp);
+    jo_sincos(yaw, &sy, &cy);
     // (around X by the pitch, then around Y by the yaw)
     fy = jo_fixed_mult(view->y, cp) + jo_fixed_mult(view->z, sp);
     fz = jo_fixed_mult(view->z, cp) - jo_fixed_mult(view->y, sp);
@@ -2500,15 +2502,17 @@ void                                        jo_3d_view_to_world(const jo_pos3D_f
 void                                        jo_3d_world_to_view(const jo_pos3D_fixed * const eye, const int yaw, const int pitch,
                                                                 const jo_pos3D_fixed * const world, jo_pos3D_fixed * const view)
 {
-    const jo_fixed                          cp = jo_cos(pitch);
-    const jo_fixed                          sp = jo_sin(pitch);
-    const jo_fixed                          cy = jo_cos(yaw);
-    const jo_fixed                          sy = jo_sin(yaw);
+    jo_fixed                                cp;
+    jo_fixed                                sp;
+    jo_fixed                                cy;
+    jo_fixed                                sy;
     jo_fixed                                dx;
     jo_fixed                                dy;
     jo_fixed                                dz;
     jo_fixed                                fz;
 
+    jo_sincos(pitch, &sp, &cp);
+    jo_sincos(yaw, &sy, &cy);
     dx = world->x;
     dy = world->y;
     dz = world->z;
