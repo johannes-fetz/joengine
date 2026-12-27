@@ -260,6 +260,7 @@ static void                     draw_world(void)
 static void                     draw_texts(void)
 {
     static bool                 message_shown = false;
+    static bool                 pause_shown = false;
 
     if (message_frames > 0)
     {
@@ -273,10 +274,11 @@ static void                     draw_texts(void)
         jo_printf(2, 25, "                                      ");
         message_shown = false;
     }
-    if (paused)
-        jo_printf(17, 13, "PAUSED");
-    else
-        jo_printf(17, 13, "      ");
+    if (paused != pause_shown)
+    {
+        jo_printf(17, 13, "%s", paused ? "PAUSED" : "      ");
+        pause_shown = paused;
+    }
 }
 
 
