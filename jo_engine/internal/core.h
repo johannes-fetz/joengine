@@ -143,11 +143,21 @@ bool    __jo_core_is_slave_running(void);
  *  @remarks The slave CPU purges its cache before each job: the job reads the data written by the master CPU before this call
  */
 void    __jo_core_add_slave_job(const jo_slave_job_function function, void *argument);
+/** @brief A pause in a job of the slave CPU that waits for something (in a loop): the next job of the queue is done meanwhile, if there is one
+ *  @remarks The VDP1 commands of the frame are sent in time when the job waits for an image to be displayed
+ */
+void    __jo_core_slave_job_wait(void);
 
 #endif /* !JO_COMPILE_WITH_DUAL_CPU_SUPPORT */
 
 /** @brief VBLANKs per frame (Internal usage, see jo_core_set_framerate()); read by the slave CPU with JO_SHARED() */
 extern unsigned int                 __jo_core_framerate;
+
+/** @brief Wait for the next VBLANK: the frame begins there (Internal usage)
+ *  @remarks After a late frame, the next ones begin as soon as they can: their images can stay a VBLANK behind the CPUs, that wait for them. A frame
+ *  dropped puts them in time again
+ */
+void    __jo_core_drop_frame(void);
 
 /** @brief Wait for the end of the current frame (Internal usage)
  *  @remarks Send the VDP1 commands and wait for jo_core_get_framerate() VBLANK

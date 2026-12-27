@@ -271,6 +271,9 @@ void           jo_core_remove_slave_callback(const int event_id)
     jo_list_remove(&__slave_callbacks, (jo_node *)event_id);
 }
 
+/** @brief Jobs done before their turn, inside a job that waits (slave CPU only, see __jo_core_slave_job_wait()) */
+static unsigned int                 __jo_slave_jobs_ahead = 0;
+
 /** @brief Main loop of the slave CPU
  *  @remarks Executes the jobs of the queue in order
  *  @remarks The master CPU wakes up the slave CPU by writing to JO_SLAVE_WAKE_UP
@@ -351,7 +354,10 @@ static void                         jo_slave_main(void)
         jo_profile_begin(JO_PROFILE_SLAVE);
         function(argument);
         jo_profile_end(JO_PROFILE_SLAVE);
-        JO_SLAVE_QUEUE_TAIL = ++tail;
+        // (with the jobs done inside this one)
+        tail += 1 + __jo_slave_jobs_ahead;
+        JO_ZERO(__jo_slave_jobs_ahead);
+        JO_SLAVE_QUEUE_TAIL = tail;
     }
 }
 
@@ -420,6 +426,21 @@ void                                __jo_core_add_slave_job(const jo_slave_job_f
     JO_SLAVE_QUEUE_HEAD = head + 1;
     // Wake up the slave CPU (FRT input capture)
     JO_SLAVE_WAKE_UP = JO_SLAVE_WAKE_UP_VALUE;
+}
+
+void                                __jo_core_slave_job_wait(void)
+{
+    unsigned int                    next;
+
+    next = JO_SLAVE_QUEUE_TAIL + 1 + __jo_slave_jobs_ahead;
+    if (!__jo_slave_started || (int)(JO_SLAVE_QUEUE_HEAD - next) <= 0)
+    {
+        jo_cpu_pause();
+        return;
+    }
+    ++__jo_slave_jobs_ahead;
+    jo_cpu_cache_purge();
+    JO_SLAVE_JOB(next).function(JO_SLAVE_JOB(next).argument);
 }
 
 /** @brief Execute a user callback and notify the master CPU

@@ -568,6 +568,17 @@ static void                                 jo_core_init_system(void)
     __jo_core_set_sr(JO_SH2_SR_INTERRUPTS_ON);
 }
 
+void                                        __jo_core_drop_frame(void)
+{
+    unsigned int                            vblank;
+
+    for (vblank = __jo_core_vblank_count; __jo_core_vblank_count == vblank;)
+        __jo_core_pause();
+    __jo_core_last_synch_vblank = __jo_core_vblank_count;
+    // (its image is displayed twice)
+    ++__jo_core_late_frames;
+}
+
 void                                        __jo_core_synch(void)
 {
     unsigned int                            vblank;
