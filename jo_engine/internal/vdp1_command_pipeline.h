@@ -72,7 +72,7 @@ void                        __jo_vdp1_init(void);
 void                        __jo_vdp1_end_frame(void);
 
 /** @brief Copy from the high work RAM to the VRAM of the VDP1 or of the VDP2 with the SCU DMA, about 6 times faster than a CPU (both CPUs wait for the
- *  bus). By the CPU that sends the commands to the VDP1 (the same DMA level), or with no command sent meanwhile. Multiples of 4 bytes
+ *  bus). By any CPU: it waits for the commands sent to the VDP1 by the other one (the same DMA level). Multiples of 4 bytes
  */
 void                        __jo_scu_dma_copy_to_vram(const void * const src, void * const dest, const unsigned int size);
 

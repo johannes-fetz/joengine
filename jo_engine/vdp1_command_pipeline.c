@@ -489,7 +489,9 @@ void                                    __jo_bus_end(void)
     JO_SHARED(__jo_bus_users[cpu]) = JO_SHARED(__jo_bus_users[cpu]) - 1;
 }
 
-/** @brief Before a start of the SCU DMA: the other CPU doesn't use the B-bus, and waits before it does */
+/** @brief Before a start of the SCU DMA, before its registers are written: the other CPU doesn't use the B-bus nor these registers, and waits before it does.
+ *  Each CPU writes its flag, then reads the one of the other CPU: when both start together, the slave CPU gives way
+ */
 static void                             jo_bus_begin_copy(void)
 {
     const int                           cpu = jo_bus_cpu();
@@ -497,12 +499,17 @@ static void                             jo_bus_begin_copy(void)
     for (;;)
     {
         JO_SHARED(__jo_bus_copies[cpu]) = true;
-        if (JO_SHARED(__jo_bus_users[cpu ^ 1]) == 0)
-            return ;
+        while (cpu == 0 && JO_SHARED(__jo_bus_copies[1]))
+            jo_cpu_pause();
+        if (JO_SHARED(__jo_bus_users[cpu ^ 1]) == 0 && !JO_SHARED(__jo_bus_copies[cpu ^ 1]))
+            break;
         JO_SHARED(__jo_bus_copies[cpu]) = false;
-        while (JO_SHARED(__jo_bus_users[cpu ^ 1]) != 0)
+        while (JO_SHARED(__jo_bus_users[cpu ^ 1]) != 0 || (cpu == 1 && JO_SHARED(__jo_bus_copies[0])))
             jo_cpu_pause();
     }
+    // (the commands of a frame are copied without waiting for the end)
+    while ((JO_SCU_DMA_STATUS & JO_SCU_DMA_STATUS_BUSY(JO_VDP1_SCU_DMA_LEVEL)) != 0)
+        ;
 }
 
 /** @brief After the start of the SCU DMA (its status is read first: the start has reached the SCU) */
@@ -1871,11 +1878,11 @@ static void                             jo_vdp1_send_frame(void *argument)
     // The SCU DMA reads the work RAM (the cache of the CPU writes through: the memory is up to date; the commands of
     // the slave CPU copied by the DMA controller of this CPU during the sort, see jo_3d_slave_copy_job(): finished)
     jo_dma_wait();
+    jo_bus_begin_copy();
     JO_SCU_DMA_ENABLE(JO_VDP1_SCU_DMA_LEVEL) = 0;
     JO_SCU_DMA_WRITE(JO_VDP1_SCU_DMA_LEVEL) = (unsigned int)dma;
     JO_SCU_DMA_ADD(JO_VDP1_SCU_DMA_LEVEL) = JO_SCU_DMA_ADD_READ4_WRITE2;
     JO_SCU_DMA_MODE(JO_VDP1_SCU_DMA_LEVEL) = JO_SCU_DMA_MODE_INDIRECT;
-    jo_bus_begin_copy();
     JO_SCU_DMA_ENABLE(JO_VDP1_SCU_DMA_LEVEL) = JO_SCU_DMA_ENABLE_START;
     jo_bus_end_copy();
     JO_SHARED(__jo_vdp1_next_table) = (table == JO_VDP1_TABLE_A_OFFSET) ? JO_VDP1_TABLE_B_OFFSET : JO_VDP1_TABLE_A_OFFSET;
@@ -2022,14 +2029,9 @@ void                                    __jo_scu_dma_copy_to_vram(const void * c
         piece = JO_MIN(size - done, JO_VDP1_TEXTURE_COPY_PIECE);
         // (the commands of a frame can be sent during a wait)
         while (in_vblank && !jo_vdp1_is_vblank_left(JO_VDP2_COPY_PIECE_LINES))
-        {
-            JO_SHARED(__jo_vdp1_texture_copy) = false;
             jo_cpu_pause();
-        }
-        JO_SHARED(__jo_vdp1_texture_copy) = true;
-        while (jo_vdp1_dma_busy())
-            ;
         jo_bus_begin_copy();
+        JO_SHARED(__jo_vdp1_texture_copy) = true;
         JO_SCU_DMA_ENABLE(JO_VDP1_SCU_DMA_LEVEL) = 0;
         JO_SCU_DMA_READ(JO_VDP1_SCU_DMA_LEVEL) = JO_SCU_ADDRESS(src) + done;
         JO_SCU_DMA_WRITE(JO_VDP1_SCU_DMA_LEVEL) = JO_SCU_ADDRESS(dest) + done;
@@ -2040,9 +2042,9 @@ void                                    __jo_scu_dma_copy_to_vram(const void * c
         (void)JO_SCU_DMA_STATUS;
         while (jo_vdp1_dma_busy())
             ;
+        JO_SHARED(__jo_vdp1_texture_copy) = false;
         jo_bus_end_copy();
     }
-    JO_SHARED(__jo_vdp1_texture_copy) = false;
 #ifdef JO_DEBUG
     if (!in_vblank || jo_vdp1_is_vblank_left(JO_VDP2_COPY_CHECK_LINES))
         __jo_check_vram_copy(src, dest, size);
@@ -2093,14 +2095,9 @@ void                                    __jo_scu_dma_copy_lists_to_vram(const __
     {
         // (the commands of a frame can be sent during a wait)
         while (__jo_vdp2_is_vblank_needed((const void *)lists[i].parts[0][1]) && !jo_vdp1_is_vblank_left(lists[i].bytes / JO_VDP2_COPY_LINE_BYTES + JO_VDP2_COPY_LIST_LINES))
-        {
-            JO_SHARED(__jo_vdp1_texture_copy) = false;
             jo_cpu_pause();
-        }
-        JO_SHARED(__jo_vdp1_texture_copy) = true;
-        while (jo_vdp1_dma_busy())
-            ;
         jo_bus_begin_copy();
+        JO_SHARED(__jo_vdp1_texture_copy) = true;
         JO_SCU_DMA_ENABLE(JO_VDP1_SCU_DMA_LEVEL) = 0;
         JO_SCU_DMA_WRITE(JO_VDP1_SCU_DMA_LEVEL) = JO_SCU_ADDRESS(lists[i].parts);
         JO_SCU_DMA_ADD(JO_VDP1_SCU_DMA_LEVEL) = JO_SCU_DMA_ADD_READ4_WRITE2;
@@ -2109,9 +2106,9 @@ void                                    __jo_scu_dma_copy_lists_to_vram(const __
         (void)JO_SCU_DMA_STATUS;
         while (jo_vdp1_dma_busy())
             ;
+        JO_SHARED(__jo_vdp1_texture_copy) = false;
         jo_bus_end_copy();
     }
-    JO_SHARED(__jo_vdp1_texture_copy) = false;
 #ifdef JO_DEBUG
     if (jo_vdp1_is_vblank_left(JO_VDP2_COPY_CHECK_LINES))
         jo_vdp1_check_copy_lists(lists, count);
