@@ -12,6 +12,18 @@ Website: https://jo-engine.org/
 
 Documentation: https://www.jo-engine.org/doxygen/
 
+## What changed in 2026
+
+Jo Engine was rebuilt in version 2026.1 (October 31, 2026). The articles and the tutorials written before this date describe the previous engine.
+
+| | Up to 2025.1 | Since 2026.1 |
+|---|---|---|
+| Sega libraries | Made with the SGL | None: the engine drives the hardware directly |
+| 3D | The one of the SGL | Its own 3D pipeline, with loops in SH-2 assembly and the 2 SH-2 CPUs |
+| Sound | The sound driver of Sega | Its own driver on the 68000 and reverberation, then streamed WAV and IMA ADPCM, MOD and XM songs, FM and 3D sound |
+
+Every version: [CHANGELOG.md](CHANGELOG.md). Porting a game from the SGL, the PlayStation, a 2D console or a PC: [Documentation/porting.md](Documentation/porting.md).
+
 ## Features
 
 - Drives the Saturn hardware directly: 2 SH-2 CPUs, SCU, VDP1, VDP2, SMPC, sound, CD-ROM.
@@ -34,7 +46,7 @@ Documentation: https://www.jo-engine.org/doxygen/
 your images, 3D models, sounds and maps into files of the Saturn (drop them on it), and tells what is wrong in a project:
 [Documentation/tools.md](Documentation/tools.md).
 
-The [FAQ](FAQ.TXT) answers the usual questions (memory, resolution, frame rate, CD audio, porting from SGL).
+The [FAQ](FAQ.TXT) answers the usual questions (memory, resolution, frame rate, CD audio, what changed in 2026, porting from SGL).
 
 ## Coding with an AI assistant
 
@@ -46,7 +58,7 @@ and [llms.txt](llms.txt) (a summary of the project for the language models).
 ## Games made with Jo Engine
 
 Jo Engine was used for Saturn ports of X-Men (arcade, 1992), Celeste, and for homebrew games like
-Bridget Bishop and Vigilante Paradise. More on https://jo-engine.org/#games
+Bridget Bishop and Vigilant Paradise. More on https://jo-engine.org/#games
 
 ## Community
 

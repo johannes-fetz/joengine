@@ -132,6 +132,23 @@ A:	No. Jo Engine doesn't use the Sega libraries anymore (SGL, GFS, CDC, CPK, SDD
 	Replace these calls with the Jo Engine functions (see the samples and the documentation in the Doxygen folder).
 	If a feature you need is missing, please open an issue on GitHub: https://github.com/johannes-fetz/joengine/issues
 
+Q:	Is Jo Engine still a wrapper of the SGL?
+A:	No, not since the version 2026.1 (October 31, 2026). The engine was rebuilt: it has its own drivers, its own
+	3D pipeline and its own sound driver, without any Sega library. The versions up to 2025.1 used the SGL.
+	See CHANGELOG.md.
+
+Q:	Is Jo Engine only for 2D games?
+A:	No. It draws 3D models and levels (OBJ or glTF converted by the tools of the engine) with skeletons, lights, fog,
+	water, reflections and levels of detail, on the 2 CPUs.
+	See the samples "demo - first person shooter", "demo - 3D water" and "demo - anti-gravity racing".
+
+Q:	What changed in the sound since 2025?
+A:	Everything: the sound driver of Sega was replaced by the one of the engine, on the 68000 (version 2026.1).
+	It plays PCM sounds, music streamed from the CD (WAV, IMA ADPCM), MOD and XM songs, FM sounds and CD audio tracks,
+	with reverberation and 3D sound. The fixes made since are in CHANGELOG.md, version by version.
+	If a sound is wrong with the last version, please open an issue with the file and the emulator or the console used:
+	https://github.com/johannes-fetz/joengine/issues
+
 Q:	Can I develop on macOS?
 A:	Yes. Build the SH-2 toolchain once with Compiler/MACOS/build_toolchain.sh (see Compiler/MACOS/README.txt),
 	then use compile.sh like on Linux.
