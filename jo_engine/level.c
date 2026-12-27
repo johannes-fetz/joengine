@@ -56,6 +56,7 @@
 # include "jo/vdp2.h"
 # include "jo/transparency.h"
 # include "jo/scene.h"
+# include "internal/3d.h"
 #endif
 
 /** @brief Sections known by this engine and their versions: a required section must be known (else the level is refused) */
@@ -754,11 +755,12 @@ void                                jo_3d_lamps_update(const int time)
 void                                jo_3d_lamps_draw(const int time)
 {
     const jo_lamp                   *lamp;
+    const jo_fixed                  stretch = __jo_3d_get_matrix_stretch();
     int                             i;
 
     for (JO_ZERO(i), lamp = __jo_lamps; i < __jo_lamp_count; ++i, ++lamp)
     {
-        if (lamp->core == JO_NULL || !jo_3d_is_bounding_sphere_seen(&lamp->position, lamp->core_bound))
+        if (lamp->core == JO_NULL || !__jo_3d_is_stretched_sphere_seen(&lamp->position, lamp->core_bound, stretch))
             continue;
         jo_3d_push_matrix();
         {
@@ -1422,12 +1424,11 @@ static void                         jo_scene_fade(void)
 void                                jo_3d_scene_draw(const int time)
 {
     const int                       count = __jo_scene.reflection ? __jo_scene.draw_count : __jo_scene.plain_count;
-    jo_vector_fixed                 light;
 
     if (__jo_scene.auto_least > 0 && __jo_scene.set_far > 0)
         jo_scene_auto_distance();
     if (jo_scene_has_distances())
-        jo_3d_get_light_and_eye_in_object(&light, &__jo_scene.eye);
+        jo_3d_get_light_and_eye_in_object(JO_NULL, &__jo_scene.eye);
     if (__jo_scene.fade_start > 0 && __jo_scene.far_distance > __jo_scene.fade_start)
         jo_scene_fade();
     __jo_scene.depth_bias = jo_3d_get_depth_bias();

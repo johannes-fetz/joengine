@@ -39,6 +39,14 @@
 
 #ifdef JO_COMPILE_WITH_3D_SUPPORT
 
+/** @brief How much the current matrix makes a sphere bigger: once for all the spheres tested with the same matrix (Internal usage) */
+jo_fixed                            __jo_3d_get_matrix_stretch(void);
+
+/** @brief jo_3d_is_bounding_sphere_seen() with this known (Internal usage)
+ *  @param stretch __jo_3d_get_matrix_stretch() of the current matrix
+ */
+bool                                __jo_3d_is_stretched_sphere_seen(const jo_pos3D_fixed * const center, const jo_fixed radius, const jo_fixed stretch);
+
 /** @brief The polygon data of the meshes and the models drawn by the master CPU replaced by this function before they are
  *  drawn, JO_NULL: none (Internal usage: the masks of the transparency layer, see jo_3d_transparency_mask_begin())
  *  @return The polygon data to draw, JO_NULL: nothing drawn

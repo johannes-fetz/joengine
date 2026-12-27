@@ -2688,16 +2688,19 @@ void                                        jo_3d_get_light_and_eye_in_object(jo
         squared = jo_fixed_dot(m[i], m[i]);
         if (squared <= 0)
             squared = JO_FIXED_1;
-        l[i] = jo_fixed_div(jo_fixed_dot(m[i], (const jo_fixed *)&__jo_3d_light_direction), squared);
+        if (light != JO_NULL)
+            l[i] = jo_fixed_div(jo_fixed_dot(m[i], (const jo_fixed *)&__jo_3d_light_direction), squared);
         e[i] = -jo_fixed_div(jo_fixed_dot(m[i], m[3]), squared);
     }
+    eye->x = e[0];
+    eye->y = e[1];
+    eye->z = e[2];
+    if (light == JO_NULL)
+        return;
     direction.x = l[0];
     direction.y = l[1];
     direction.z = l[2];
     jo_vector_fixed_normalize(&direction, light);
-    eye->x = e[0];
-    eye->y = e[1];
-    eye->z = e[2];
 }
 
 /*
@@ -3906,6 +3909,20 @@ typedef struct
     jo_fixed                                planes[4];      // Edges of the screen: left, right, top, bottom (|x| or |y| / z at the limit)
 }                                           jo_3d_clip_context;
 
+/** @brief The last clipping context computed by a CPU and what it comes from: the next objects of the window have the same one */
+typedef struct
+{
+    jo_fixed                                pd;
+    int                                     cx;
+    int                                     cy;
+    int                                     right;
+    int                                     bottom;
+    jo_3d_clip_context                      context;
+}                                           jo_3d_known_clip;
+
+/** @brief The one of the master CPU, the one of the slave CPU */
+static jo_3d_known_clip                     __jo_3d_known_clips[2];
+
 /** @brief Read the 4 colors of a gouraud table in the VDP1 VRAM: 2 32 bits reads (a read of the VRAM is slow, the table
  *  is 8 bytes aligned)
  *  @param table_address Gouraud table address / 8
@@ -4090,21 +4107,37 @@ static int                                  jo_3d_clip_plane(const jo_3d_clip_ve
     return (count);
 }
 
-/** @brief Prepare the clipping context of an object (once, when a polygon of it is clipped or drawn in parts) */
+/** @brief Prepare the clipping context of an object (once, when a polygon of it is clipped or drawn in parts): 5 divisions,
+ *  only when the window or the projection of the CPU changes */
 static void                                 jo_3d_ready_clip_context(const jo_3d_cpu_context * const ctx, const jo_vdp1_window * const w,
                                                                      const int right, const int bottom, jo_3d_clip_context * const context)
 {
+    jo_3d_known_clip                        *known;
     jo_fixed                                pd;
+    int                                     cx;
+    int                                     cy;
 
     if (context->ready)
         return;
+    known = &__jo_3d_known_clips[ctx->slave ? 1 : 0];
     pd = *ctx->projection_distance;
-    context->ready = true;
-    context->inverse_pd = jo_fixed_div(JO_FIXED_1, pd);
-    context->planes[0] = jo_fixed_div(JO_MULT_BY_65536(JO_3D_WINDOW_CX(w) + JO_3D_CLIP_MARGIN), pd);
-    context->planes[1] = jo_fixed_div(JO_MULT_BY_65536(right + JO_3D_CLIP_MARGIN - JO_3D_WINDOW_CX(w)), pd);
-    context->planes[2] = jo_fixed_div(JO_MULT_BY_65536(JO_3D_WINDOW_CY(w) + JO_3D_CLIP_MARGIN), pd);
-    context->planes[3] = jo_fixed_div(JO_MULT_BY_65536(bottom + JO_3D_CLIP_MARGIN - JO_3D_WINDOW_CY(w)), pd);
+    cx = JO_3D_WINDOW_CX(w);
+    cy = JO_3D_WINDOW_CY(w);
+    if (!known->context.ready || known->pd != pd || known->cx != cx || known->cy != cy || known->right != right || known->bottom != bottom)
+    {
+        known->pd = pd;
+        known->cx = cx;
+        known->cy = cy;
+        known->right = right;
+        known->bottom = bottom;
+        known->context.ready = true;
+        known->context.inverse_pd = jo_fixed_div(JO_FIXED_1, pd);
+        known->context.planes[0] = jo_fixed_div(JO_MULT_BY_65536(cx + JO_3D_CLIP_MARGIN), pd);
+        known->context.planes[1] = jo_fixed_div(JO_MULT_BY_65536(right + JO_3D_CLIP_MARGIN - cx), pd);
+        known->context.planes[2] = jo_fixed_div(JO_MULT_BY_65536(cy + JO_3D_CLIP_MARGIN), pd);
+        known->context.planes[3] = jo_fixed_div(JO_MULT_BY_65536(bottom + JO_3D_CLIP_MARGIN - cy), pd);
+    }
+    *context = known->context;
 }
 
 /** @brief The sort key of all the parts of a polygon for JO_3D_SORT_MIN, JO_3D_SORT_MAX and JO_3D_SORT_PREVIOUS
@@ -16982,13 +17015,13 @@ static  __jo_force_inline bool              jo_3d_is_sphere_beyond_sides(const j
 /** @brief Check if a bounding sphere can be seen with the matrix of a CPU in a window (see jo_3d_is_bounding_sphere_seen())
  *  @param ctx The CPU
  *  @param window The window it draws in
+ *  @param stretch See jo_3d_matrix_stretch(), 0: not known (the sphere can be seen)
  */
 static bool                                 jo_3d_is_bounding_sphere_seen_in(const jo_3d_cpu_context * const ctx, const int window,
-                                                                             const jo_pos3D_fixed * const center, const jo_fixed radius)
+                                                                             const jo_pos3D_fixed * const center, const jo_fixed radius, const jo_fixed stretch)
 {
     const jo_vdp1_window                    *w;
     jo_pos3D_fixed                          v;
-    jo_fixed                                stretch;
     jo_fixed                                r;
     int                                     cx;
     int                                     cy;
@@ -16997,7 +17030,7 @@ static bool                                 jo_3d_is_bounding_sphere_seen_in(con
     int                                     half_x;
     int                                     half_y;
 
-    if (radius <= 0 || (stretch = jo_3d_matrix_stretch(ctx->matrix)) <= 0)
+    if (radius <= 0 || stretch <= 0)
         return (true);
     r = (jo_fixed)JO_MIN((long long)JO_DIV_BY_65536((unsigned long long)((long long)radius * stretch)) + 1, (long long)JO_FIXED_MAX);
     // (a plain 32 bits value for GCC 8: taken from a 64 bits value, its products were 3 multiplications, not one)
@@ -17026,13 +17059,24 @@ static bool                                 jo_3d_is_bounding_sphere_seen_in(con
 bool                                        jo_3d_is_bounding_sphere_seen(const jo_pos3D_fixed * const center, const jo_fixed radius)
 {
     __jo_3d_master.matrix = JO_3D_CURRENT_MATRIX;
-    return (jo_3d_is_bounding_sphere_seen_in(&__jo_3d_master, __jo_vdp1_current_window, center, radius));
+    return (jo_3d_is_bounding_sphere_seen_in(&__jo_3d_master, __jo_vdp1_current_window, center, radius, jo_3d_matrix_stretch(__jo_3d_master.matrix)));
+}
+
+jo_fixed                                    __jo_3d_get_matrix_stretch(void)
+{
+    return (jo_3d_matrix_stretch(JO_3D_CURRENT_MATRIX));
+}
+
+bool                                        __jo_3d_is_stretched_sphere_seen(const jo_pos3D_fixed * const center, const jo_fixed radius, const jo_fixed stretch)
+{
+    __jo_3d_master.matrix = JO_3D_CURRENT_MATRIX;
+    return (jo_3d_is_bounding_sphere_seen_in(&__jo_3d_master, __jo_vdp1_current_window, center, radius, stretch));
 }
 
 bool                                        jo_3d_slave_is_bounding_sphere_seen(const jo_pos3D_fixed * const center, const jo_fixed radius)
 {
 #ifdef JO_COMPILE_WITH_DUAL_CPU_SUPPORT
-    return (jo_3d_is_bounding_sphere_seen_in(&__jo_3d_slave, __jo_3d_slave_window, center, radius));
+    return (jo_3d_is_bounding_sphere_seen_in(&__jo_3d_slave, __jo_3d_slave_window, center, radius, jo_3d_matrix_stretch(__jo_3d_slave.matrix)));
 #else
     // (no slave CPU: the master CPU runs its jobs)
     return (jo_3d_is_bounding_sphere_seen(center, radius));

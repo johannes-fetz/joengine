@@ -1133,7 +1133,7 @@ void                                jo_3d_set_palette_light(const int levels, co
 
 /** @brief The light of jo_3d_light() and the camera in the axes of the current matrix (an object placed by its translate
  *  and rotate): to light an object by hand (see bump.h), or to know where it is seen from
- *  @param light Output: toward the light (unit vector, the vector of jo_3d_light())
+ *  @param light Output: toward the light (unit vector, the vector of jo_3d_light()), JO_NULL: not needed
  *  @param eye Output: position of the camera (units of the object)
  *  @remarks After the translate and rotate of the object, before its draw
  */
