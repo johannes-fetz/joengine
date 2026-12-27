@@ -458,7 +458,8 @@ void    jo_core_suspend(void);
 
 #ifdef JO_DEBUG
 /** @brief The words that were not what had been copied, in the memory of the VDP1 and of the VDP2 (some of them are checked after each copy by the SCU DMA or
- *  by jo_dma_copy()), since the start of the game. Not 0: something else used the bus during a copy (see jo_vdp2_begin_access())
+ *  by jo_dma_copy()), since the start of the game. Not 0: something else used the bus during a copy (see jo_vdp2_begin_access()), or the VDP2 was reading
+ *  the bank (see jo_vdp2_rotation_show_depth_bank())
  *  @remarks With JO_DEBUG only. jo_log() has the address
  */
 unsigned int    jo_core_get_vram_copy_errors(void);

@@ -66,6 +66,20 @@ void    __jo_vdp2_nbg1_bitmap_blit(const jo_img * const img, const int src_x, co
  */
 void            __jo_vdp2_end_frame(void);
 
+/** @brief Lines of a frame of the television: 313 in PAL, 263 in NTSC (Internal usage) */
+int             __jo_vdp2_frame_lines(void);
+
+/** @brief The line of the VBLANK (Internal usage)
+ *  @return 0 out of it. The read of EXTEN keeps it in VCNT, unless it is kept by a light gun: the first one then
+ */
+int             __jo_vdp2_vblank_line(void);
+
+/** @brief Is this place of the VRAM quick to write in the VBLANK only? RBG0 reads a bank of the same half (A0 and A1, B0 and B1) at each dot: on a
+ *  console, the SCU DMA copies about 28 KB in a whole display, and the CPUs wait (128 KB: 17.4 ms, 2.6 ms in the VBLANK) (Internal usage)
+ *  @param address Address
+ */
+bool            __jo_vdp2_is_vblank_needed(const void * const address);
+
 /** @brief Number of the last frame whose VDP2 state was applied (Internal usage, the test ROM)
  *  @return Frame number (see __jo_vdp1_frame_tag())
  */

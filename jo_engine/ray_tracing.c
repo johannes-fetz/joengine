@@ -37,6 +37,7 @@
 */
 #include "jo/jo.h"
 #include "internal/tools.h"
+#include "internal/vdp2.h"
 #include "internal/vdp2_malloc.h"
 
 #ifdef JO_COMPILE_WITH_FS_SUPPORT
@@ -138,16 +139,12 @@
 /** @brief How many pixels the slave CPU writes during a VBLANK of 240 lines displayed (measured on a PAL console, computed for NTSC) */
 # define JO_RAY_PIXELS_PAL              (5000)
 # define JO_RAY_PIXELS_NTSC             (1500)
-/** @brief The lines of a frame, the last ones where a pose may start (after them, it waits for the next VBLANK) */
-# define JO_RAY_LINES_PAL               (313)
-# define JO_RAY_LINES_NTSC              (263)
+/** @brief The last line where a pose may start (after it, the pose waits for the next VBLANK) */
 # define JO_RAY_LAST_START              (JO_TV_HEIGHT + 7)
 /** @brief The lines kept free at the end of the VBLANK */
 # define JO_RAY_LINES_KEPT              (4)
-/** @brief TVSTAT: in the VBLANK. VCNT: its bits, after the synchronization it counts to 512 at the end of the frame */
+/** @brief TVSTAT: in the VBLANK */
 # define JO_RAY_TVSTAT_VBLANK           (1 << 3)
-# define JO_RAY_VCNT_MASK               (0x3FF)
-# define JO_RAY_VCNT_END                (512)
 
 /** @brief The picture leaves the floor and comes back from it: lines per tick. Between 2 files, the floor goes in a mist: levels per tick */
 # define JO_RAY_OPEN_LINES              (9)
@@ -647,28 +644,10 @@ static void                             jo_ray_write_black_spans(const int limit
     __jo_ray->spans_left[1] = spans;
 }
 
-static  __jo_force_inline int           jo_ray_frame_lines(void)
-{
-    return (jo_core_get_refresh_rate() == 50 ? JO_RAY_LINES_PAL : JO_RAY_LINES_NTSC);
-}
-
-/** @brief The line of the VBLANK, 0 out of it. The read of EXTEN keeps it in VCNT, unless it is kept by a light gun: the first one then */
-static int                              jo_ray_vblank_line(void)
-{
-    int                                 line;
-
-    if (!(JO_VDP2_TVSTAT & JO_RAY_TVSTAT_VBLANK))
-        return (0);
-    if (JO_VDP2_EXTEN & JO_VDP2_EXTEN_EXLTEN)
-        return (JO_TV_HEIGHT);
-    line = JO_VDP2_VCNT & JO_RAY_VCNT_MASK;
-    return (line > JO_RAY_LINES_PAL ? line + jo_ray_frame_lines() - JO_RAY_VCNT_END : line);
-}
-
 /** @brief Is it the start of the VBLANK? A frame that read the CD ends anywhere */
 static bool                             jo_ray_is_vblank_start(void)
 {
-    const int                           line = jo_ray_vblank_line();
+    const int                           line = __jo_vdp2_vblank_line();
 
     return (line && line <= JO_RAY_LAST_START);
 }
@@ -717,14 +696,14 @@ static void                             jo_ray_write_pose(void)
     // (the same number of pixels in each image, less when there is no time: the other CPU and its DMA slow this one)
     ++__jo_ray->images;
     most = JO_MIN(__jo_ray->images * (JO_RAY_POSE_PARTS / __jo_ray->parts), JO_RAY_POSE_PARTS);
-    last = jo_ray_frame_lines() - JO_RAY_LINES_KEPT;
-    line = jo_ray_vblank_line();
+    last = __jo_vdp2_frame_lines() - JO_RAY_LINES_KEPT;
+    line = __jo_vdp2_vblank_line();
     JO_ZERO(lines);
     do
     {
         jo_ray_write_part(pose);
         before = line;
-        line = jo_ray_vblank_line();
+        line = __jo_vdp2_vblank_line();
         lines = JO_MAX(lines, line - before);
     } while (__jo_ray->part < most && line && line + lines <= last);
     if (__jo_ray->part < JO_RAY_POSE_PARTS)

@@ -71,6 +71,37 @@ void                        __jo_vdp1_init(void);
 /** @brief Sort the commands of the frame and copy them into the VDP1 VRAM (internal usage) */
 void                        __jo_vdp1_end_frame(void);
 
+/** @brief Copy from the high work RAM to the VRAM of the VDP1 or of the VDP2 with the SCU DMA, about 6 times faster than a CPU (both CPUs wait for the
+ *  bus). By the CPU that sends the commands to the VDP1 (the same DMA level), or with no command sent meanwhile. Multiples of 4 bytes
+ */
+void                        __jo_scu_dma_copy_to_vram(const void * const src, void * const dest, const unsigned int size);
+
+/** @brief Parts to copy together by the SCU DMA (its indirect mode) */
+# define JO_VRAM_COPY_PARTS         (84)
+/** @brief Bytes of a list at most: the VBLANK interrupt is taken between 2 lists. Each start costs a part of a line: with 8 KB, 4 to 5 lines of the 39 of
+ *  the VBLANK in NTSC */
+# define JO_VRAM_COPY_LIST_BYTES    (32768u)
+typedef struct
+{
+    /** @brief For each part: bytes, address in the VRAM, address in the high work RAM (with JO_SCU_DMA_INDIRECT_END for the last one). The SCU reads
+     *  it: in the high work RAM, on a multiple of its size */
+    unsigned int            parts[JO_VRAM_COPY_PARTS][3];
+    unsigned int            count;
+    unsigned int            bytes;
+}                           __attribute__((aligned(1024))) __jo_vram_copy_list;
+
+/** @brief Copy lists of parts in the VRAM of the VDP2, like __jo_scu_dma_copy_to_vram() (Internal usage)
+ *  @param lists Lists (see __jo_vram_copy_add())
+ *  @param count Count of them
+ */
+void                        __jo_scu_dma_copy_lists_to_vram(const __jo_vram_copy_list * const lists, const int count);
+
+/** @brief Add a part to lists (Internal usage)
+ *  @param list The last list, its count is 0 for the first part
+ *  @return The last list now
+ */
+__jo_vram_copy_list         *__jo_vram_copy_add(__jo_vram_copy_list *list, const void * const src, void * const dest, unsigned int size);
+
 /** @brief Copy a texture in the VDP1 VRAM with the SCU DMA, finished when the function returns (internal usage)
  *  @param src Pixels in the high work RAM (the SCU DMA can't read the low work RAM)
  *  @param dest Address in the VDP1 VRAM

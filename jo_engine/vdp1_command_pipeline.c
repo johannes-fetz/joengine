@@ -50,6 +50,7 @@
 #include "jo/profile.h"
 #include "internal/core.h"
 #include "internal/vdp1_command_pipeline.h"
+#include "internal/vdp2.h"
 #include "internal/sprites.h"
 #include "internal/profile.h"
 
@@ -429,12 +430,20 @@ static void                             jo_vdp1_write_jump(const unsigned int ta
     head->ctrl = JO_VDP1_CMD_SKIP_ASSIGN;
 }
 
-/** @brief A texture is copied by the SCU DMA: the table waiting for its VBLANK is already in the VRAM (see
- *  __jo_vdp1_copy_texture()) */
+/** @brief The SCU DMA copies something else than the commands: the table waiting for its VBLANK is already in the VRAM (see
+ *  __jo_scu_dma_copy_to_vram()) */
 static volatile bool                    __jo_vdp1_texture_copy = false;
-/** @brief Bytes of a texture copied at once by the SCU DMA: the CPUs wait for the bus meanwhile, the VBLANK interrupt is
- *  taken between 2 pieces (late, the VDP1 misses the change of its frame buffers) */
+/** @brief Bytes copied at once by the SCU DMA: the CPUs wait for the bus meanwhile, the VBLANK interrupt is taken between 2
+ *  pieces (late, the VDP1 misses the change of its frame buffers) */
 # define JO_VDP1_TEXTURE_COPY_PIECE         (2048u)
+/** @brief The lines of the VBLANK a piece needs (less than one, and the start of the line), and the check of a copy */
+# define JO_VDP2_COPY_PIECE_LINES           (2)
+/** @brief Bytes copied in a line (128 KB in 2.6 ms on a console) */
+# define JO_VDP2_COPY_LINE_BYTES            (3200u)
+/** @brief The lines a list needs more (its start). A list that ends a little after the VBLANK only waits for the horizontal blankings, a list that waits
+ *  for the next VBLANK loses a frame */
+# define JO_VDP2_COPY_LIST_LINES            (1)
+# define JO_VDP2_COPY_CHECK_LINES           (6)
 
 /*
 ** THE B-BUS (VDP1, VDP2): the SCU DMA or the CPUs, never both
@@ -450,6 +459,8 @@ static volatile bool                    __jo_bus_copies[2] = {false, false};
 static volatile unsigned int            __jo_vram_copy_errors = 0;
 /** @brief The words checked after a copy: one out of this, not the same ones the next time */
 # define JO_VRAM_CHECK_STEP                 (251u)
+/** @brief The bytes of a small part where a word is checked (a mask) */
+# define JO_VRAM_CHECK_PLACES               (127u)
 #endif
 
 /** @brief The number of this CPU: 1 for the slave CPU (its stack is in the first 16 KB of the high work RAM) */
@@ -1947,20 +1958,77 @@ static  __jo_force_inline void          jo_vdp1_wait_frames_sent(void)
 #endif
 }
 
-bool                                    __jo_vdp1_copy_texture(const void * const src, void * const dest, const unsigned int size)
+/** @brief Is there this count of lines before the end of the VBLANK? */
+static bool                             jo_vdp1_is_vblank_left(const int lines)
+{
+    const int                           line = __jo_vdp2_vblank_line();
+
+    return (line && line + lines <= __jo_vdp2_frame_lines());
+}
+
+#ifdef JO_DEBUG
+/** @brief Check lists of parts just copied: a word of a part of each list, not the same ones the next time (a word of all the parts took as long as
+ *  their copy) */
+static void                             jo_vdp1_check_copy_lists(const __jo_vram_copy_list * const lists, const int count)
+{
+    static unsigned int                 turn = 0;
+    unsigned int                        place;
+    const unsigned int                  *part;
+    unsigned int                        errors;
+    unsigned int                        k;
+    int                                 i;
+
+    JO_ZERO(errors);
+    __jo_bus_begin();
+    ++turn;
+    place = (turn * sizeof(unsigned int)) & JO_VRAM_CHECK_PLACES;
+    for (JO_ZERO(i); i < count; ++i)
+    {
+        k = (turn / (JO_VRAM_CHECK_PLACES / sizeof(unsigned int) + 1) + (unsigned int)i) % JO_VRAM_COPY_PARTS;
+        if (k >= lists[i].count)
+            continue;
+        part = lists[i].parts[k];
+        if (place < part[0])
+            errors += *(const volatile unsigned int *)JO_CACHE_THROUGH((part[1] + place)) !=
+                      *(const volatile unsigned int *)JO_CACHE_THROUGH(((part[2] & ~JO_SCU_DMA_INDIRECT_END) + place));
+    }
+    __jo_bus_end();
+    if (errors == 0)
+        return;
+    JO_SHARED(__jo_vram_copy_errors) = JO_SHARED(__jo_vram_copy_errors) + errors;
+    jo_log("VRAM copy of %d lists: %u wrong parts", count, errors);
+}
+#endif
+
+void                                    __jo_scu_dma_copy_to_vram(const void * const src, void * const dest, const unsigned int size)
 {
     unsigned int                        done;
     unsigned int                        piece;
+    bool                                in_vblank;
 
-    if (!JO_IS_PTR_IN_HIGH_WORK_RAM(src) || (((unsigned int)src | (unsigned int)dest | size) & 3) != 0)
-        return (false);
-    jo_vdp1_wait_frames_sent();
+#ifdef JO_DEBUG
+    if (!JO_IS_PTR_IN_HIGH_WORK_RAM(src) || (((unsigned int)src | (unsigned int)dest | size) & 3) != 0 || !JO_IS_PTR_IN_B_BUS(dest) ||
+        !JO_IS_PTR_IN_B_BUS((unsigned int)dest + size - 1))
+    {
+        jo_core_error("SCU DMA: %x to %x, %u bytes (from the high work RAM to the VDP1 or the VDP2, multiples of 4)", (unsigned int)src, (unsigned int)dest, size);
+        return;
+    }
+#endif
     while (jo_vdp1_dma_busy())
         ;
-    JO_SHARED(__jo_vdp1_texture_copy) = true;
+    in_vblank = __jo_vdp2_is_vblank_needed(dest);
     for (JO_ZERO(done); done < size; done += piece)
     {
         piece = JO_MIN(size - done, JO_VDP1_TEXTURE_COPY_PIECE);
+        // (the commands of a frame can be sent during a wait)
+        while (in_vblank && !jo_vdp1_is_vblank_left(JO_VDP2_COPY_PIECE_LINES))
+        {
+            JO_SHARED(__jo_vdp1_texture_copy) = false;
+            jo_cpu_pause();
+        }
+        JO_SHARED(__jo_vdp1_texture_copy) = true;
+        while (jo_vdp1_dma_busy())
+            ;
         jo_bus_begin_copy();
         JO_SCU_DMA_ENABLE(JO_VDP1_SCU_DMA_LEVEL) = 0;
         JO_SCU_DMA_READ(JO_VDP1_SCU_DMA_LEVEL) = JO_SCU_ADDRESS(src) + done;
@@ -1976,8 +2044,86 @@ bool                                    __jo_vdp1_copy_texture(const void * cons
     }
     JO_SHARED(__jo_vdp1_texture_copy) = false;
 #ifdef JO_DEBUG
-    __jo_check_vram_copy(src, dest, size);
+    if (!in_vblank || jo_vdp1_is_vblank_left(JO_VDP2_COPY_CHECK_LINES))
+        __jo_check_vram_copy(src, dest, size);
 #endif
+}
+
+__jo_vram_copy_list                     *__jo_vram_copy_add(__jo_vram_copy_list *list, const void * const src, void * const dest, unsigned int size)
+{
+    unsigned int                        *part;
+    unsigned int                        done;
+    unsigned int                        bytes;
+
+    for (JO_ZERO(done); done < size; done += bytes)
+    {
+        if (list->count == JO_VRAM_COPY_PARTS || list->bytes == JO_VRAM_COPY_LIST_BYTES)
+        {
+            ++list;
+            list->count = list->bytes = 0;
+        }
+        bytes = JO_MIN(size - done, JO_VRAM_COPY_LIST_BYTES - list->bytes);
+        if (list->count)
+            list->parts[list->count - 1][2] &= ~JO_SCU_DMA_INDIRECT_END;
+        part = list->parts[list->count++];
+        part[0] = bytes;
+        part[1] = JO_SCU_ADDRESS(dest) + done;
+        part[2] = (JO_SCU_ADDRESS(src) + done) | JO_SCU_DMA_INDIRECT_END;
+        list->bytes += bytes;
+    }
+    return (list);
+}
+
+void                                    __jo_scu_dma_copy_lists_to_vram(const __jo_vram_copy_list * const lists, const int count)
+{
+    int                                 i;
+
+#ifdef JO_DEBUG
+    // (without an end, the SCU goes on with what is after the list, anywhere in the memory)
+    for (JO_ZERO(i); i < count; ++i)
+        if (lists[i].count - 1 >= JO_VRAM_COPY_PARTS || !(lists[i].parts[lists[i].count - 1][2] & JO_SCU_DMA_INDIRECT_END))
+        {
+            jo_core_error("SCU DMA: no end in the list %d of %d (%u parts)", i, count, lists[i].count);
+            return;
+        }
+#endif
+    while (jo_vdp1_dma_busy())
+        ;
+    for (JO_ZERO(i); i < count; ++i)
+    {
+        // (the commands of a frame can be sent during a wait)
+        while (__jo_vdp2_is_vblank_needed((const void *)lists[i].parts[0][1]) && !jo_vdp1_is_vblank_left(lists[i].bytes / JO_VDP2_COPY_LINE_BYTES + JO_VDP2_COPY_LIST_LINES))
+        {
+            JO_SHARED(__jo_vdp1_texture_copy) = false;
+            jo_cpu_pause();
+        }
+        JO_SHARED(__jo_vdp1_texture_copy) = true;
+        while (jo_vdp1_dma_busy())
+            ;
+        jo_bus_begin_copy();
+        JO_SCU_DMA_ENABLE(JO_VDP1_SCU_DMA_LEVEL) = 0;
+        JO_SCU_DMA_WRITE(JO_VDP1_SCU_DMA_LEVEL) = JO_SCU_ADDRESS(lists[i].parts);
+        JO_SCU_DMA_ADD(JO_VDP1_SCU_DMA_LEVEL) = JO_SCU_DMA_ADD_READ4_WRITE2;
+        JO_SCU_DMA_MODE(JO_VDP1_SCU_DMA_LEVEL) = JO_SCU_DMA_MODE_INDIRECT;
+        JO_SCU_DMA_ENABLE(JO_VDP1_SCU_DMA_LEVEL) = JO_SCU_DMA_ENABLE_START;
+        (void)JO_SCU_DMA_STATUS;
+        while (jo_vdp1_dma_busy())
+            ;
+        jo_bus_end_copy();
+    }
+    JO_SHARED(__jo_vdp1_texture_copy) = false;
+#ifdef JO_DEBUG
+    if (jo_vdp1_is_vblank_left(JO_VDP2_COPY_CHECK_LINES))
+        jo_vdp1_check_copy_lists(lists, count);
+#endif
+}
+
+bool                                    __jo_vdp1_copy_texture(const void * const src, void * const dest, const unsigned int size)
+{
+    if (!JO_IS_PTR_IN_HIGH_WORK_RAM(src) || (((unsigned int)src | (unsigned int)dest | size) & 3) != 0)
+        return (false);
+    jo_vdp1_wait_frames_sent();
+    __jo_scu_dma_copy_to_vram(src, dest, size);
     return (true);
 }
 

@@ -83,13 +83,13 @@ static const unsigned char      *__jo_rbg0_r_table = (unsigned char *)(JO_VDP2_V
 //static unsigned char          *__jo_remaing_spaceA1 = (unsigned char *)(JO_VDP2_VRAM_A1 + KTABLE_SIZE + ROTATION_TABLE_SIZE);
 static const unsigned char      *__jo_back_color = (unsigned char *)(JO_VDP2_VRAM_A1 + 0x1fffe); // The two last bytes in A1 Bank is for background color
 // B0
-# define B0_SEGMENT_COUNT       (6)
+# define B0_SEGMENT_COUNT       (12)
 static unsigned char            *__jo_b0 = (unsigned char *)JO_VDP2_VRAM_B0;
 #ifdef JO_DEBUG
 /** @brief No error message when the memory is full (__jo_vdp2_malloc_try()) */
 static bool                     __jo_vdp2_quiet = false;
 #endif
-static jo_vdp2_memory_segment   __jo_b0_segments[6];
+static jo_vdp2_memory_segment   __jo_b0_segments[B0_SEGMENT_COUNT];
 // B1
 # define B1_SEGMENT_COUNT       (12)
 #ifdef JO_COMPILE_WITH_PRINTF_SUPPORT
@@ -102,6 +102,10 @@ static jo_vdp2_memory_segment   __jo_b0_segments[6];
 #endif
 static unsigned char            *__jo_b1 = JO_VDP2_B1_START;
 static jo_vdp2_memory_segment   __jo_b1_segments[12];
+#ifdef JO_COMPILE_WITH_PRINTF_SUPPORT
+/** @brief The map of jo_printf() is in the bank B1 (see jo_vdp2_free_printf()) */
+static bool                     __jo_b1_has_hole = true;
+#endif
 
 JO_LOW_WORK_RAM_CODE
 void                            jo_vdp2_malloc_init(void)
@@ -299,7 +303,7 @@ static void                     *jo_vdp2_malloc_b1(const jo_vdp2_ram_usage usage
             // an aligned map belongs to the block: freed with it)
             start = jo_vdp2_block_start(__jo_b1, usage);
 #ifdef JO_COMPILE_WITH_PRINTF_SUPPORT
-            if (start < JO_VDP2_B1_HOLE_END && start + n > JO_VDP2_B1_HOLE_START)
+            if (__jo_b1_has_hole && start < JO_VDP2_B1_HOLE_END && start + n > JO_VDP2_B1_HOLE_START)
                 start = jo_vdp2_block_start(JO_VDP2_B1_HOLE_END, usage);
 #endif
             if (start + n > (unsigned char *)(JO_VDP2_VRAM + 0x80000))
@@ -314,7 +318,7 @@ static void                     *jo_vdp2_malloc_b1(const jo_vdp2_ram_usage usage
         start = jo_vdp2_block_start(__jo_b1_segments[i].ptr, usage);
 #ifdef JO_COMPILE_WITH_PRINTF_SUPPORT
         // (a free block over the map of jo_printf(): after it, as a new block)
-        if (start < JO_VDP2_B1_HOLE_END && start + n > JO_VDP2_B1_HOLE_START)
+        if (__jo_b1_has_hole && start < JO_VDP2_B1_HOLE_END && start + n > JO_VDP2_B1_HOLE_START)
             start = jo_vdp2_block_start(JO_VDP2_B1_HOLE_END, usage);
 #endif
         if (__jo_b1_segments[i].is_free && start + n <= __jo_b1_segments[i].ptr + __jo_b1_segments[i].size)
@@ -322,6 +326,31 @@ static void                     *jo_vdp2_malloc_b1(const jo_vdp2_ram_usage usage
     }
     return (JO_NULL);
 }
+
+#ifdef JO_COMPILE_WITH_PRINTF_SUPPORT
+JO_LOW_WORK_RAM_CODE
+void                            __jo_vdp2_free_printf_memory(void)
+{
+    register unsigned int       i;
+
+    __jo_b1_has_hole = false;
+    if (__jo_b1 == JO_VDP2_B1_START)
+    {
+        __jo_b1 = (unsigned char *)JO_VDP2_VRAM_B1;
+        return;
+    }
+    // (blocks after the font: its place is a free block)
+    for (JO_ZERO(i); i < B1_SEGMENT_COUNT; ++i)
+    {
+        if (__jo_b1_segments[i].size != 0)
+            continue;
+        __jo_b1_segments[i].ptr = __jo_b1_segments[i].data = (unsigned char *)JO_VDP2_VRAM_B1;
+        __jo_b1_segments[i].size = JO_VDP2_PRINTF_CELL_SIZE;
+        __jo_b1_segments[i].is_free = true;
+        return;
+    }
+}
+#endif
 
 /** @brief A block in the bank B0 (the maps of NBG1 and RBG0)
  *  @param usage The usage of the block
@@ -425,9 +454,13 @@ void                            *jo_vdp2_malloc(const jo_vdp2_ram_usage usage, u
         case JO_VDP2_RAM_CELL_NBG0:
         case JO_VDP2_RAM_CELL_NBG2:
         case JO_VDP2_RAM_CELL_NBG3:
-        case JO_VDP2_LINE_COLOR_TABLE:
             // (B1 full, with the 2 layers of 256 colors of NBG2 and NBG3: the rest in B0)
             if ((ptr = jo_vdp2_malloc_b1(usage, n)) != JO_NULL || (jo_vdp2_b0_can_help() && (ptr = jo_vdp2_malloc_b0(usage, n)) != JO_NULL))
+                return (ptr);
+            break;
+        case JO_VDP2_LINE_COLOR_TABLE:
+            // (read by the VDP2 in the horizontal blanking, from any bank)
+            if ((ptr = jo_vdp2_malloc_b1(usage, n)) != JO_NULL || (ptr = jo_vdp2_malloc_b0(usage, n)) != JO_NULL)
                 return (ptr);
             break;
         case JO_VDP2_RAM_MAP_NBG1:

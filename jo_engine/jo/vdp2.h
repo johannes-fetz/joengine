@@ -1343,7 +1343,8 @@ typedef struct
      *  same one, or 2 banks). With a map: the cells (256 colors), the same ones for A and B */
     const void                      *texture_a;
     const void                      *texture_b;
-    /** @brief true: the cells go on in the bank after the one of texture_a (A0 then A1, or B0 then B1: 512 x 512 pixels) */
+    /** @brief true: the cells go on in the bank after the one of texture_a (A0 then A1, or B0 then B1: 512 x 512 pixels). The same without
+     *  map: a bitmap of 512 x 512 pixels */
     bool                            texture_in_2_banks;
     /** @brief JO_NULL, or pages of 64 x 64 cells (jo_vdp2_map_entry()), one under the other. In B0 or A0 with the text of
      *  jo_printf(): the VDP2 reads maps in 2 banks at most, A0 or B0, and A1 or B1 (the map of the text is in B1) */
@@ -1373,6 +1374,8 @@ typedef struct
     /** @brief true: the entries of the map have 32 bits (JO_VDP2_LONG_MAP_ENTRY()): 16384 cells or more, and with colors16 the 128 groups of 16 colors of
      *  the color RAM (palette_id is not used). A page has 16 KB */
     bool                            long_map;
+    /** @brief true: what is outside the 512 x 512 first pixels of the parameters A is transparent (the texture is repeated by default) */
+    bool                            not_repeated;
 }                                   jo_vdp2_rotation_screen;
 
 /** @brief An entry of a map of 32 bits (jo_vdp2_rotation_screen.long_map)
@@ -1380,6 +1383,23 @@ typedef struct
  *  @param PALETTE 0 to 127: a group of 16 colors, or a palette x 16
  */
 # define JO_VDP2_LONG_MAP_ENTRY(CELL, PALETTE)  (((unsigned int)(PALETTE) << 16) | (unsigned int)(CELL))
+
+/** @brief Keep a whole bank of the VRAM (128 KB) for the game: the other blocks of the engine go in the other banks
+ *  @param bank 0 (A0), 1 (A1) or 2 (B0): A0 before A1 (B1 has the text of jo_printf(), and jo_vdp2_malloc(JO_VDP2_RAM_USER))
+ *  @return Address of the bank, JO_NULL if something is already in it: call it at the start, before the backgrounds
+ *  @remarks jo_vdp2_free() gives it back. The last 2 bytes of A1 hold the color of the back screen
+ */
+void                    *jo_vdp2_malloc_bank(const int bank);
+
+#ifdef JO_COMPILE_WITH_PRINTF_SUPPORT
+/** @brief Give the VRAM of jo_printf() (16 KB of the bank B1, its font and its map) to jo_vdp2_malloc(): the whole bank is then free, in one block
+ *  @remarks For a game without room for the text of the VDP2 (its text is made of sprites: jo_font_create_printf()). jo_printf() writes nothing
+ *  any more, NBG0 is hidden. Call it before the blocks of the game. The error screens take their memory back
+ */
+void                    jo_vdp2_free_printf(void);
+/** @brief The font and the map of jo_printf() again, over the blocks of the game (Internal usage: the error screens) */
+void                    __jo_vdp2_restore_printf(void);
+#endif
 
 /** @brief Show RBG0 with the data of the game (in the place of jo_vdp2_enable_rbg0())
  *  @param screen What it shows
@@ -1394,7 +1414,7 @@ bool                    jo_vdp2_enable_rotation_screen(const jo_vdp2_rotation_sc
 **
 ** The VDP2 shows then only them and the sprites: no NBG screen, so no jo_printf(). They take the 4 banks of the VRAM. RBG0 has a depth and
 ** a color to add for each column of the screen, RBG1 a depth for each line. It is what a maze needs: walls, then a floor and a ceiling,
-** with an exact perspective
+** with an exact perspective (Samples/demo - VDP2 maze)
 */
 
 /** @brief Columns with a depth for RBG0, lines with a depth for RBG1 */
@@ -1463,7 +1483,7 @@ void                    jo_vdp2_begin_access(void);
 void                    jo_vdp2_end_access(void);
 
 /** @brief 2 banks of depths, a table in each one: the VDP2 reads only the one displayed, the CPUs write in the other one at full speed
- *  @param bank The bank of the table of the frame (0 to 2: A0, A1, B0)
+ *  @param bank The bank of the table of the frame (0 to 2: A0, A1, B0), or -1: none, before other data is written in both (RBG0 not displayed)
  *  @remarks After jo_vdp2_enable_rotation_screen() with depths_in_2_banks. Applied with the image of the frame
  */
 void                    jo_vdp2_rotation_show_depth_bank(const int bank);
@@ -1485,6 +1505,14 @@ void                    jo_vdp2_set_rotation_window(const int window, const jo_v
  *  @remarks After jo_vdp2_enable_rotation_screen() with a map of 1 page
  */
 void                    jo_vdp2_set_rotation_planes(const int parameter, const unsigned short * const pages[JO_VDP2_ROTATION_PLANES]);
+
+/** @brief The size of the planes of a rotation parameter: a bigger picture before it is repeated (2048 x 2048 pixels with 1 page)
+ *  @param parameter 0: A, 1: B
+ *  @param pages 1, 2 (side by side: 4096 x 2048) or 4 (2 lines of 2 pages, one after the other in the VRAM: 4096 x 4096)
+ *  @remarks After jo_vdp2_enable_rotation_screen(), then jo_vdp2_set_rotation_planes() with the first page of each plane, aligned on the size
+ *  of the plane (a page: 8 KB, 2 KB with large cells)
+ */
+void                    jo_vdp2_set_rotation_plane_pages(const int parameter, const int pages);
 
 /** @brief Hide the screen of jo_vdp2_enable_rotation_screen(): RBG0 is again the one of jo_vdp2_enable_rbg0() */
 void                    jo_vdp2_disable_rotation_screen(void);
@@ -1528,6 +1556,17 @@ jo_fixed                jo_vdp2_fit_frame_buffer(const jo_angle angle);
  *  @param b Parameters B (JO_NULL: not changed)
  */
 void                    jo_vdp2_set_rotation(const jo_vdp2_rotation_parameter * const a, const jo_vdp2_rotation_parameter * const b);
+
+/** @brief The number of the frame the CPUs work on, to give to jo_vdp2_is_frame_displayed() */
+unsigned int            jo_vdp2_get_frame(void);
+
+/** @brief Are the changes of the VDP2 made in a frame (rotation parameters, scrolls, windows, colors) applied ?
+ *  @param frame Number given by jo_vdp2_get_frame() in this frame
+ *  @return true when its image, or a later one, is displayed
+ *  @remarks The image is 1 to 3 frames late: a table of the VRAM replaced by another one is still read until then. Write in it
+ *  only after it, or the image tears
+ */
+bool                    jo_vdp2_is_frame_displayed(const unsigned int frame);
 
 /** @brief Rotation parameters without rotation
  *  @param p Parameters
@@ -1615,24 +1654,6 @@ bool                    jo_vdp2_set_depth_light(const int red, const int green, 
 /** @brief The same as jo_vdp2_rotation_set_depths() for depths of 32 bits (jo_vdp2_rotation_screen.long_depths) */
 void                    jo_vdp2_rotation_set_long_depths(jo_vdp2_rotation_parameter * const p, const unsigned int * const depths,
                                                          const int line_step, const jo_fixed pixel_step);
-
-/** @brief The number of the frame the CPUs work on, to give to jo_vdp2_is_frame_displayed() */
-unsigned int            jo_vdp2_get_frame(void);
-
-/** @brief Are the changes of the VDP2 made in a frame (rotation parameters, scrolls, windows, colors) applied ?
- *  @param frame Number given by jo_vdp2_get_frame() in this frame
- *  @return true when its image, or a later one, is displayed
- *  @remarks The image is 1 to 3 frames late: a table of the VRAM replaced by another one is still read until then. Write in it
- *  only after it, or the image tears
- */
-bool                    jo_vdp2_is_frame_displayed(const unsigned int frame);
-
-/** @brief Keep a whole bank of the VRAM (128 KB) for the game: the other blocks of the engine go in the other banks
- *  @param bank 0 (A0), 1 (A1) or 2 (B0): A0 before A1 (B1 has the text of jo_printf(), and jo_vdp2_malloc(JO_VDP2_RAM_USER))
- *  @return Address of the bank, JO_NULL if something is already in it: call it at the start, before the backgrounds
- *  @remarks jo_vdp2_free() gives it back. The last 2 bytes of A1 hold the color of the back screen
- */
-void                    *jo_vdp2_malloc_bank(const int bank);
 
 /** @brief Show cells of the game in a scroll screen
  *  @param screen JO_NBG0_SCREEN to JO_NBG3_SCREEN

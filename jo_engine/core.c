@@ -1018,9 +1018,10 @@ void            jo_core_set_error_handler(const jo_core_error_handler handler)
  */
 static void                                 jo_core_error_background(const jo_color color)
 {
-    // (the text needs a bank that RBG0 doesn't read)
+    // (the text needs its memory, and a bank that RBG0 doesn't read)
     jo_vdp2_disable_rotation_pair();
     jo_vdp2_disable_rotation_screen();
+    __jo_vdp2_restore_printf();
     if (__jo_vdp2_reserve_nbg1_bitmap())
         jo_vdp2_clear_bitmap_nbg1(color);
     else

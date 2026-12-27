@@ -92,6 +92,11 @@ typedef enum
  */
 void                            *jo_vdp2_malloc(const jo_vdp2_ram_usage usage, const unsigned int n);
 
+#ifdef JO_COMPILE_WITH_PRINTF_SUPPORT
+/** @brief The places of the font and of the map of jo_printf() are free (Internal usage: jo_vdp2_free_printf()) */
+void                            __jo_vdp2_free_printf_memory(void);
+#endif
+
 /** @brief Dynamic VDP2 memory allocator for known size usage (JO_VDP2_RAM_RTABLE, JO_VDP2_RAM_KTABLE, JO_VDP2_RAM_COLOR)
  *  @param usage VDP2 memory segment usage
  *  @return a pointer to the allocated memory or NULL if failed
