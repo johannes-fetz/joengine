@@ -55,6 +55,7 @@ Options:
 What the converter does for the Saturn:
     - the faces become quads (VDP1 polygons). The VDP1 maps the whole texture on a quad (no texture coordinates): the
       corner with the top left of the texture (OBJ vt: u small, v big) becomes A, the texture is drawn from A-B to D-C.
+      A face that shows its texture mirrored (the second half of a symmetric model) uses it flipped (jo_flip h).
       A triangle is a quad (A, B, C, C) with its shortest edge in A-B (the VDP1
       draws a quad line by line from A-D to B-C: a thin triangle costs about the square of its length otherwise),
       a face of 5 points or more is cut in quads. A twisted quad (see --check-twist) is cut in 2 triangles along its
@@ -164,6 +165,7 @@ MAT_SUBDIVISION = 1 << 11
 MAT_HIGH_SPEED_SHRINK = 1 << 13
 MAT_SUBDIVISION_NEAR = 1 << 12
 MAT_SUBDIVISION_FINE = 1 << 14
+MIRRORED = ' (mirrored)'    # The copy of a material for the faces that show its texture mirrored
 
 
 class ModelError(Exception):
@@ -380,6 +382,13 @@ def grid_cells(corners, normals, uv, points, colors, point_groups):
             out.append(([grid[i, j], grid[i + 1, j], grid[i + 1, j + 1], grid[i, j + 1]],
                         None if normals is None else [near] * 4))
     return out
+
+
+def is_uv_mirrored(uv):
+    """The texture of a face (its corners clockwise on the screen) is seen from its back: the corners turn the other way in
+    the texture (OBJ vt: v up), as on the second half of a symmetric model"""
+    n = len(uv)
+    return sum(uv[k][0] * uv[(k + 1) % n][1] - uv[(k + 1) % n][0] * uv[k][1] for k in range(n)) > 0
 
 
 def to_quads(corners, normals, points, keep_triangles, uv=None):
@@ -978,6 +987,18 @@ def convert(obj_path, out_path=None, scale=1.0, saturn_axes=False, keep_triangle
     for corners, corner_normals, material, group, uv in faces:
         if len(corners) == 3:
             triangles += 1
+        if len(corners) == 4 and uv is not None and material in materials and materials[material].texture and is_uv_mirrored(uv):
+            # The quad has the corners of the texture in their order only: A is its top right corner, the texture is
+            # flipped by a copy of the material (without it, the texture is turned by 90 degrees)
+            uv = [(-c[0],) + tuple(c[1:]) for c in uv]
+            mirrored = material + MIRRORED
+            if mirrored not in materials:
+                materials[mirrored] = copy.copy(materials[material])
+                materials[mirrored].flags ^= MAT_FLIP_H
+                if materials[mirrored].flags & MAT_MIPMAPS:
+                    warnings.append('material %s: jo_mipmaps with a texture seen mirrored, its last column can show along the '
+                                    'first one far away (a mirrored texture of its own avoids it)' % material)
+            material = mirrored
         for c, n in to_quads(corners, corner_normals, points, keep_triangles, uv):
             if grid and uv is not None and len(corners) == 4:
                 # (the vt of the corners in the order of the quad)
