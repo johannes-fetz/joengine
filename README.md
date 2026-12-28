@@ -46,6 +46,9 @@ Every version: [CHANGELOG.md](CHANGELOG.md). Porting a game from the SGL, the Pl
 your images, 3D models, sounds and maps into files of the Saturn (drop them on it), and tells what is wrong in a project:
 [Documentation/tools.md](Documentation/tools.md).
 
+**The same game on a PC**: `compile_pc_executable.bat` makes a native program for Windows from the sources of the game, without an emulator,
+`./jo_tools.sh pc "Projects/my game"` the one for Linux: [Documentation/pc.md](Documentation/pc.md).
+
 The [FAQ](FAQ.TXT) answers the usual questions (memory, resolution, frame rate, CD audio, what changed in 2026, porting from SGL).
 
 ## Coding with an AI assistant

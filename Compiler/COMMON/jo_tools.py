@@ -7,6 +7,7 @@ Windows: drop files on "Jo Tools.bat", or double-click it for the menu. Linux an
     jo_tools.py FILE...             convert files: what they are is found by itself
     jo_tools.py check FOLDER        check a project: what is missing, what will not work, and how to fix it
     jo_tools.py new NAME            a new project
+    jo_tools.py pc MAKEFILE         export a project to PC (or drop its makefile here)
     jo_tools.py example KIND        an example to play with (see KINDS)
     jo_tools.py test                try all the tools on small files (is everything installed?)
 
@@ -1193,6 +1194,18 @@ def missing_name(names, index):
     return 'it is written nowhere: is its name right? Is its C file in SRCS, in the makefile?'
 
 
+def export_to_pc(project):
+    """The game as a program for PC (jo_pc.py)"""
+    import jo_pc
+    try:
+        program = jo_pc.export(project)
+    except jo_pc.Problem as e:
+        raise Problem(str(e))
+    answer = ask('Now?', ['Play', 'Open its folder', 'Nothing more']) if ASK else 2
+    if answer < 2:
+        open_folder(os.path.dirname(program) if answer else program)
+
+
 def run_emulator(folder):
     if os.name == 'nt':
         for program, script in EMULATORS:
@@ -1623,7 +1636,7 @@ def menu():
     say('========')
     say('Tip: drop a file on "%s" (an image, a 3D model, a sound, a map of Tiled...).' % ('Jo Tools.bat' if os.name == 'nt' else 'jo_tools.sh'))
     while True:
-        choice = ask('What do you want to do?', ['Try an example', 'Start a new project', 'Convert a file', 'Check a project (it does not work, why?)', 'Build and run a project', 'Test the tools', 'Quit'])
+        choice = ask('What do you want to do?', ['Try an example', 'Start a new project', 'Convert a file', 'Check a project (it does not work, why?)', 'Build and run a project', 'Export a project to PC', 'Test the tools', 'Quit'])
         try:
             if choice == 0:
                 example()
@@ -1640,6 +1653,8 @@ def menu():
                 if not show_check(folder) and build(folder):
                     run_emulator(folder)
             elif choice == 5:
+                export_to_pc(choose_project())
+            elif choice == 6:
                 test()
             else:
                 return 0
@@ -1673,6 +1688,8 @@ def main(argv):
             new_project(' '.join(argv[1:]) or None)
         elif argv[0] == 'example':
             example(argv[1] if len(argv) > 1 else None)
+        elif argv[0] == 'pc' or os.path.basename(argv[0]).lower() == 'makefile':
+            export_to_pc(argv[0] if argv[0] != 'pc' else argv[1] if len(argv) > 1 else choose_project())
         elif argv[0] == 'test':
             return 1 if test() else 0
         else:

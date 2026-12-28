@@ -47,3 +47,6 @@ game.ip.o
 # The Python of the tools
 /Compiler/.python/
 /Compiler/WINDOWS/python/**/__pycache__/
+# The exports to PC, their compiler
+build_pc/
+/Compiler/.pc/

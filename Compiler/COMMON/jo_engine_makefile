@@ -567,6 +567,8 @@ MAKEFILE = makefile
 # was written and the build stopped on "No rule to make target jo_options.txt"): the shell writes it
 JO_OPTIONS_FILE = $(JO_ENGINE_SRC_DIR)/jo_options.txt
 JO_OPTIONS = $(strip $(CCFLAGS) $(_CCFLAGS) $(DFLAGS))
+# (pc_project, below, builds nothing)
+ifneq ($(MAKECMDGOALS),pc_project)
 ifneq ($(filter 3.% 4.0 4.0.% 4.1 4.1.%,$(MAKE_VERSION)),)
 JO_OPTIONS_LAST := $(shell cat "$(JO_OPTIONS_FILE)" 2>/dev/null)
 ifneq ($(strip $(JO_OPTIONS_LAST)),$(JO_OPTIONS))
@@ -577,10 +579,49 @@ ifneq ($(strip $(file < $(JO_OPTIONS_FILE))),$(JO_OPTIONS))
 $(file > $(JO_OPTIONS_FILE),$(JO_OPTIONS))
 endif
 endif
+endif
 
-.PHONY : all clean re
+.PHONY : all clean re pc_project
 
 all: $(TARGET) $(TARGET1) $(TARGET2) $(TARGET3)
+
+# What a build for a PC asks of the makefile (Compiler/COMMON/jo_pc.py, which says what JO_PC_xxx are). $(info), not
+# echo: the options as they are, with their quotes
+pc_project:
+	$(info ENGINE $(JO_ENGINE_SRC_DIR))
+	$(info PROGRAM $(strip $(JO_PC_PROGRAM)))
+	$(info TITLE $(or $(strip $(JO_PC_TITLE)),$(strip $(JO_GAME_TITLE))))
+	$(info OPTIONS $(filter -D% -I%,$(CCFLAGS) $(DFLAGS)))
+	$(info SRCS $(SRCS))
+	$(info MODULE_SRCS $(JO_PC_MODULE_SRCS))
+	$(info VERSION $(strip $(JO_GAME_VERSION)))
+	$(info ICON $(strip $(JO_PC_ICON)))
+	$(info AS_SATURN $(strip $(JO_PC_AS_SATURN)))
+	$(info SMOOTH_MESH $(strip $(JO_PC_SMOOTH_MESH)))
+	$(info SMOOTH_COLORS $(strip $(JO_PC_SMOOTH_COLORS)))
+	$(info PRECISE_3D $(strip $(JO_PC_PRECISE_3D)))
+	$(info SMOOTH_TEXTURES $(strip $(JO_PC_SMOOTH_TEXTURES)))
+	$(info SOFT_SHADOWS $(strip $(JO_PC_SOFT_SHADOWS)))
+	$(info GLOW $(strip $(JO_PC_GLOW)))
+	$(info LIGHTS $(strip $(JO_PC_LIGHTS)))
+	$(info SUNLIGHT $(strip $(JO_PC_SUNLIGHT)))
+	$(info SMOOTH_MOTION $(strip $(JO_PC_SMOOTH_MOTION)))
+	$(info WIDE $(strip $(JO_PC_WIDE)))
+	$(info SHARP_DETAILS $(strip $(JO_PC_SHARP_DETAILS)))
+	$(info COLORS $(strip $(JO_PC_COLORS)))
+	$(info DRAW_DISTANCE $(strip $(JO_PC_DRAW_DISTANCE)))
+	$(info FULL_MODELS $(strip $(JO_PC_FULL_MODELS)))
+	$(info FULL_SCREEN $(strip $(JO_PC_FULL_SCREEN)))
+	$(info RESOLUTION $(strip $(JO_PC_RESOLUTION)))
+	$(info ANTIALIASING $(strip $(JO_PC_ANTIALIASING)))
+	$(info SCREEN $(strip $(JO_PC_SCREEN)))
+	$(info RENDERING $(strip $(JO_PC_RENDERING)))
+	$(info DEFINES $(strip $(JO_PC_DEFINES)))
+	$(info PORT1 $(strip $(JO_PC_PORT1)))
+	$(info PORT2 $(strip $(JO_PC_PORT2)))
+	$(info PLAYERS $(strip $(JO_PC_PLAYERS)))
+	$(info CD_AUDIO_DIR $(or $(strip $(JO_CD_AUDIO_DIR)),.))
+	@echo END
 # (game.cue made again when game.bin is missing with JO_CD_SECTOR_SIZE = 2352, or there with 2048: the size changed)
 ifeq ($(JO_CD_SECTOR_SIZE),2352)
 ifeq ($(wildcard $(TARGET4)),)
