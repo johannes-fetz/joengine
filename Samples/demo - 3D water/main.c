@@ -99,7 +99,7 @@ static void                 draw_crates(void)
     {
         jo_3d_push_matrix();
         {
-            jo_3d_translate_matrix(crates[k].x, -jo_fixed2int(crates[k].y), crates[k].z);
+            jo_3d_translate_matrix_fixed(jo_int2fixed(crates[k].x), -crates[k].y, jo_int2fixed(crates[k].z));
             jo_3d_rotate_matrix_angle_x(crates[k].tilt_x);
             jo_3d_rotate_matrix_angle_z(crates[k].tilt_z);
             jo_3d_rotate_matrix_angle_y(crate_heading[k]);
