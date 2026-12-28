@@ -7,6 +7,17 @@ The files of each version are in the [releases](https://github.com/johannes-fetz
 **Before updating a game**, read the "Breaking" lines between your version and the new one.
 The version of a game: see "Which version of the engine was my game built with?" in the [FAQ](FAQ.TXT).
 
+## 2026.15 (2026-12-28)
+
+- New: export of a game to a native program for Windows or Linux, from the same sources (`compile_pc_executable.bat`, [Documentation/pc.md](Documentation/pc.md)). The idea and the first version come from alfanhui (#123).
+- New: smooth camera, a view that turns at 60 images per second with the 3D at 30, 20 or 15.
+- New: point lights by pixel, that multiply the textures instead of being added to them.
+- Faster: lights, glows, entities, water, software renderer, audio, tile maps, particles, paths and collisions; files decompressed 2 times faster.
+- Fixed: music missing or file read wrong when the drive still gives sectors of the previous read, sprites erased for a moment when the 68000 is late with the music.
+- Fixed: crash with some 16 bits stereo WAV music, null pointer in the textures drawn in bands or as a grid (#124, alfanhui).
+- Fixed: volume of the positioned sounds with the distance, `JO_3D_SORT_PREVIOUS` after a polygon not drawn, error screens without text with the rotation screens of the VDP2.
+- `jo_model.py`: the texture of a face mirrored in the model is no longer turned by 90 degrees.
+
 ## 2026.14 (2026-12-24)
 
 - New: ray traced mirrors, gold and glass on the VDP2, mazes in 3D and grids drawn by the VDP2, RBG0 and RBG1 together.
