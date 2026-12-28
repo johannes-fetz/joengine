@@ -458,7 +458,9 @@ static void                 draw_objects_on_slave(const jo_water * const w)
         if (o->heading != 0)
             jo_3d_slave_rotate(JO_3D_AXIS_Y, o->heading);
         jo_3d_slave_set_depth_bias(pass == 0 ? in_view[i >> 1].free_bias : in_view[i >> 1].bias);
+        __jo_pc_under_water(true);
         jo_3d_slave_mesh_draw_ranges(o->mesh, o->mesh->data.point_count, ranges, n);
+        __jo_pc_under_water(false);
         jo_3d_slave_pop_matrix();
     }
     jo_3d_slave_set_depth_bias(0);

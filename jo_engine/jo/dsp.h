@@ -95,7 +95,11 @@ void                                jo_dsp_read_data(const unsigned int bank, co
  */
 static  __jo_force_inline void      jo_dsp_start(const unsigned int pc)
 {
+#ifdef JO_PC
+    __jo_pc_dsp_start(pc);
+#else
     JO_DSP_PPAF = JO_DSP_PPAF_EXECUTE | JO_DSP_PPAF_LOAD | (pc & 0xFF);
+#endif
 }
 
 /** @brief Check if the DSP is running
@@ -105,7 +109,11 @@ static  __jo_force_inline void      jo_dsp_start(const unsigned int pc)
  */
 static  __jo_force_inline bool      jo_dsp_is_running(void)
 {
+#ifdef JO_PC
+    return (false); // (it ran to its end when it was started)
+#else
     return ((JO_DSP_PPAF & (JO_DSP_PPAF_EXECUTE | JO_DSP_PPAF_DMA)) != 0);
+#endif
 }
 
 /** @brief Wait for the end of the program started by jo_dsp_start() */

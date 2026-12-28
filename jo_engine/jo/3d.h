@@ -640,7 +640,11 @@ static  __jo_force_inline unsigned int       jo_3d_get_vertices_count(void)
  */
 static  __jo_force_inline unsigned int       jo_3d_get_displayed_polygon_count(void)
 {
+#ifdef JO_PC
+    return ((unsigned int)__jo_pc_commands(__jo_3d_displayed_polygon_count));
+#else
     return (__jo_3d_displayed_polygon_count);
+#endif
 }
 
 /*

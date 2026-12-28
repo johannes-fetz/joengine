@@ -807,6 +807,16 @@ void                            jo_memcpy(void * const restrict dst, const void 
             unsigned int blocks = size >> 4;
             unsigned int word;
 
+#ifdef JO_PC
+            (void)word;
+            for (; blocks > 0; --blocks, d32 += 4, s32 += 4)
+            {
+                d32[0] = s32[0];
+                d32[1] = s32[1];
+                d32[2] = s32[2];
+                d32[3] = s32[3];
+            }
+#else
             __asm__ volatile ("1:\n\t"
                               "mov.l @%1+, %3\n\t"
                               "mov.l %3, @%0\n\t"
@@ -821,6 +831,7 @@ void                            jo_memcpy(void * const restrict dst, const void 
                               "add #16, %0"
                               : "+&r" (d32), "+&r" (s32), "+&r" (blocks), "=&r" (word)
                               : : "t", "memory");
+#endif
             size &= 15;
         }
         for (; size >= 4; size -= 4)
@@ -890,8 +901,12 @@ static void                     jo_dma_purge_cache(const void * const addr, cons
         return;
     }
     end = a + size;
+#ifndef JO_PC // (no cache to purge)
     for (a &= ~(JO_SH2_CACHE_LINE_SIZE - 1); a < end; a += JO_SH2_CACHE_LINE_SIZE)
         *(volatile unsigned int *)(JO_SH2_CACHE_PURGE_AREA | a) = 0;
+#else
+    JO_UNUSED_ARG(end);
+#endif
 }
 
 /** @brief Start a transfer on the DMA channel 0 of the current CPU
@@ -903,6 +918,10 @@ static void                     jo_dma_purge_cache(const void * const addr, cons
  */
 static bool                     jo_dma_start(const void * const src, void * const dest, const unsigned int size, const unsigned int src_mode)
 {
+#ifdef JO_PC
+    // (the callers copy by the CPU then, as for a small transfer)
+    return (false);
+#else
     unsigned int                align;
     unsigned int                unit;
     unsigned int                chcr;
@@ -946,6 +965,7 @@ static bool                     jo_dma_start(const void * const src, void * cons
     JO_SH2_CHCR0 = JO_SH2_CHCR_DEST_INCREMENT | src_mode | chcr | JO_SH2_CHCR_AUTO_REQUEST | JO_SH2_CHCR_ENABLE;
     __jo_core_restore_interrupts(sr);
     return (true);
+#endif
 }
 
 void                            jo_dma_wait(void)

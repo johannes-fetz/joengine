@@ -388,6 +388,7 @@ static void                     jo_video_stop_audio(void)
         // Key off (the address of the sound kept: it is still read until the release ends, a click with another address)
         for (slot = JO_VIDEO_AUDIO_SLOT; slot < JO_VIDEO_AUDIO_SLOT + 2; ++slot)
             JO_SCSP_SLOT(slot, JO_SCSP_SLOT_CONTROL) = (JO_SCSP_SLOT(slot, JO_SCSP_SLOT_CONTROL) & JO_SCSP_KEY_MASK) | JO_SCSP_KEY_ON_EXECUTE;
+        JO_SOUND_KEYS();
     }
     __jo_video_movie.audio_started = false;
     JO_ZERO(__jo_video_movie.audio_queued);
@@ -899,6 +900,7 @@ static void                     jo_video_queue_audio(const unsigned char *data, 
                                                  JO_SCSP_DIRECT_PAN(m->audio_channels == 1 ? JO_SCSP_PAN_CENTER : (c == 0 ? JO_SCSP_PAN_LEFT : JO_SCSP_PAN_RIGHT));
         JO_SCSP_SLOT(slot, JO_SCSP_SLOT_CONTROL) = (JO_SCSP_SLOT(slot, JO_SCSP_SLOT_CONTROL) & JO_SCSP_KEY_MASK) | JO_SCSP_KEY_ON | JO_SCSP_KEY_ON_EXECUTE;
     }
+    JO_SOUND_KEYS();
     m->audio_started = true;
 }
 

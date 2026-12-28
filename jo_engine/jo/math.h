@@ -688,11 +688,15 @@ static __jo_force_inline int            jo_fixed_mult_to_int(const jo_fixed x, c
 {
     int                                 high;
 
+#ifdef JO_PC
+    high = __jo_pc_mulh(x, y);
+#else
     __asm__ ("dmuls.l %1, %2\n\t"
              "sts mach, %0"
              : "=r" (high)
              : "r" (x), "r" (y)
              : "mach", "macl");
+#endif
     return (high);
 }
 
@@ -705,6 +709,9 @@ static __jo_force_inline int            jo_fixed_mult_to_int(const jo_fixed x, c
  */
 static __jo_force_inline jo_fixed       jo_fixed_dot(const jo_fixed ptA[3], const jo_fixed ptB[3])
 {
+#ifdef JO_PC
+    return ((jo_fixed)(__jo_pc_mac(ptA, ptB, 3, 1) >> 16));
+#else
     const jo_fixed                      *a;
     const jo_fixed                      *b;
     jo_fixed                            high;
@@ -723,6 +730,7 @@ static __jo_force_inline jo_fixed       jo_fixed_dot(const jo_fixed ptA[3], cons
              : "m" (*(const jo_fixed (*)[3])ptA), "m" (*(const jo_fixed (*)[3])ptB)
              : "mach", "macl");
     return (low);
+#endif
 }
 
 /** @brief Divide fixed-point numbers (expresses dividend / divisor)
@@ -739,7 +747,7 @@ static __jo_force_inline jo_fixed       jo_fixed_div(const jo_fixed dividend, co
     JO_SH2_DVDNTH = dividend >> 16;
     // Writing the low part starts the division
     JO_SH2_DVDNTL = dividend << 16;
-    return ((jo_fixed)JO_SH2_DVDNTL);
+    return ((jo_fixed)JO_SH2_QUOTIENT);
 }
 
 /** @brief Divide 2 integers (dividend / divisor, rounded toward 0 as in C)
@@ -755,8 +763,8 @@ static __jo_force_inline int            jo_int_div(const int dividend, const int
     JO_SH2_DVSR = divisor;
     // (writing the dividend starts the division. The quotient read in DVDNTL, as jo_fixed_div(): the register saved and
     // restored by the VBLANK interrupt)
-    JO_SH2_DVDNT = dividend;
-    return (JO_SH2_DVDNTL);
+    JO_SH2_START_DIV32(dividend);
+    return (JO_SH2_QUOTIENT);
 }
 
 /** @brief Divide 2 unsigned integers (dividend / divisor, rounded down)
@@ -773,7 +781,7 @@ static __jo_force_inline unsigned int   jo_uint_div(const unsigned int dividend,
     JO_SH2_DVDNTH = 0;
     // Writing the low part starts the division
     JO_SH2_DVDNTL = (int)dividend;
-    return ((unsigned int)JO_SH2_DVDNTL);
+    return ((unsigned int)JO_SH2_QUOTIENT);
 }
 
 /** @brief Arithmetic right shift by 8 bits (x >> 8, rounded toward minus infinity) of any value
@@ -817,7 +825,7 @@ static __jo_force_inline void           jo_fixed_div_start(const jo_fixed divide
  */
 static __jo_force_inline jo_fixed       jo_fixed_div_result(void)
 {
-    return ((jo_fixed)JO_SH2_DVDNTL);
+    return ((jo_fixed)JO_SH2_QUOTIENT);
 }
 
 /** @brief Convert fixed degree to fixed radian
@@ -1124,6 +1132,19 @@ static  __jo_force_inline unsigned int __jo_angle_to_sin_index(const jo_angle an
     return (((((unsigned short)angle) + 8) >> 4) & 0xfff);
 }
 
+#ifdef JO_PC
+/** @brief Between two steps of the table: a view that turns slowly goes evenly (a step is seen on a big picture)
+ *  @param angle Angle, from 0 (unsigned: it wraps)
+ */
+static  __jo_force_inline jo_fixed     __jo_sin_between(const unsigned int angle)
+{
+    const jo_fixed                      from = __jo_sin_index((angle >> 4) & 0xfff);
+    const jo_fixed                      to = __jo_sin_index(((angle >> 4) + 1) & 0xfff);
+
+    return (from + (((to - from) * (int)(angle & 15) + 8) >> 4));
+}
+#endif
+
 /** @brief Sinus of an angle (table lookup, fast)
  *  @param angle jo_angle (0x10000 = 360 degrees, it wraps: for instance (jo_angle)(degrees * 182) for an angle that grows)
  *  @return Q16.16 fixed number
@@ -1131,7 +1152,11 @@ static  __jo_force_inline unsigned int __jo_angle_to_sin_index(const jo_angle an
  */
 static  __jo_force_inline jo_fixed     jo_sin_angle(const jo_angle angle)
 {
+#ifdef JO_PC
+    return (__jo_sin_between((unsigned short)angle));
+#else
     return (__jo_sin_index(__jo_angle_to_sin_index(angle)));
+#endif
 }
 
 /** @brief Cosinus of an angle (table lookup, fast)
@@ -1140,7 +1165,11 @@ static  __jo_force_inline jo_fixed     jo_sin_angle(const jo_angle angle)
  */
 static  __jo_force_inline jo_fixed     jo_cos_angle(const jo_angle angle)
 {
+#ifdef JO_PC
+    return (__jo_sin_between((unsigned short)angle + 0x4000u));
+#else
     return (__jo_sin_index((__jo_angle_to_sin_index(angle) + 1024) & 0xfff));
+#endif
 }
 
 /** @brief Sinus and cosinus of the same angle (table lookup, fast)
@@ -1151,11 +1180,16 @@ static  __jo_force_inline jo_fixed     jo_cos_angle(const jo_angle angle)
  */
 static  __jo_force_inline void         jo_sincos_angle(const jo_angle angle, jo_fixed * const sin_value, jo_fixed * const cos_value)
 {
+#ifdef JO_PC
+    *sin_value = jo_sin_angle(angle);
+    *cos_value = jo_cos_angle(angle);
+#else
     unsigned int                        index;
 
     index = __jo_angle_to_sin_index(angle);
     *sin_value = __jo_sin_index(index);
     *cos_value = __jo_sin_index((index + 1024) & 0xfff);
+#endif
 }
 
 /** @brief Convert fixed degree to jo_angle
@@ -2162,6 +2196,9 @@ static __jo_force_inline void jo_matrixf_transpose(const jo_matrixf * const matr
  */
 static __jo_force_inline jo_fixed       __jo_fixed_dot4(const jo_fixed ptA[4], const jo_fixed ptB[4])
 {
+#ifdef JO_PC
+    return ((jo_fixed)(__jo_pc_mac(ptA, ptB, 4, 1) >> 16));
+#else
     const jo_fixed                      *a;
     const jo_fixed                      *b;
     jo_fixed                            high;
@@ -2181,6 +2218,7 @@ static __jo_force_inline jo_fixed       __jo_fixed_dot4(const jo_fixed ptA[4], c
              : "m" (*(const jo_fixed (*)[4])ptA), "m" (*(const jo_fixed (*)[4])ptB)
              : "mach", "macl");
     return (low);
+#endif
 }
 
 /** @brief Multiply a matrix by a vector4 (using fixed numbers)

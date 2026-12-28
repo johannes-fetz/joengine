@@ -304,6 +304,10 @@ int                             jo_get_player_input_port(const int player)
 
 unsigned char                   jo_get_input_axis(const int port, const jo_input_axis axis)
 {
+#ifdef JO_PC
+    if (axis == JoAxis1 || axis == JoAxis2)
+        __jo_pc_stick_read();
+#endif
     // TODO: Implement other analog devices
     switch (jo_get_input_type(port))
     {
@@ -367,6 +371,7 @@ int                             jo_get_input_axis_centered(const int port, const
     if ((unsigned int)axis > JoAxis2)
         return (0);
 
+    __jo_pc_stick_read();
     // (the triggers and the throttle start at 0: only the stick and the wheel have a middle)
     analog = (const jo_peripheral_analog *)&jo_inputs[port];
     id = analog->id;

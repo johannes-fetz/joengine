@@ -40,12 +40,12 @@ extern "C" {
 #endif
 
 // serial registers
-#define SERIAL_REG_SMR (*(volatile unsigned char*)(0xFFFFFE00)) // serial mode register
-#define SERIAL_REG_BRR (*(volatile unsigned char*)(0xFFFFFE01)) // bit rate register
-#define SERIAL_REG_SCR (*(volatile unsigned char*)(0xFFFFFE02)) // serial control register
-#define SERIAL_REG_TDR (*(volatile unsigned char*)(0xFFFFFE03)) // transmit data register
-#define SERIAL_REG_SSR (*(volatile unsigned char*)(0xFFFFFE04)) // serial status register
-#define SERIAL_REG_RDR (*(volatile unsigned char*)(0xFFFFFE05)) // receive data register
+#define SERIAL_REG_SMR (*(volatile unsigned char*)(JO_SH2_REGISTER(0xFE00))) // serial mode register
+#define SERIAL_REG_BRR (*(volatile unsigned char*)(JO_SH2_REGISTER(0xFE01))) // bit rate register
+#define SERIAL_REG_SCR (*(volatile unsigned char*)(JO_SH2_REGISTER(0xFE02))) // serial control register
+#define SERIAL_REG_TDR (*(volatile unsigned char*)(JO_SH2_REGISTER(0xFE03))) // transmit data register
+#define SERIAL_REG_SSR (*(volatile unsigned char*)(JO_SH2_REGISTER(0xFE04))) // serial status register
+#define SERIAL_REG_RDR (*(volatile unsigned char*)(JO_SH2_REGISTER(0xFE05))) // receive data register
 
 // serial register bit fields
 #define SERIAL_BIT_TDRE     (1<<7)

@@ -435,6 +435,37 @@ static void __attribute__((interrupt_handler)) jo_smpc_handler(void)
  */
 void                                    __jo_smpc_vblank_in(void)
 {
+#ifdef JO_PC
+    // The bytes of the SMPC, all at once, then the light guns (read by the SH-2 on the Saturn)
+    unsigned char                       clock[7];
+    unsigned short                      buttons;
+    jo_peripheral_gun                   *gun;
+    bool                                light;
+    int                                 port;
+    int                                 first;
+
+    __jo_pc_clock(clock);
+    __jo_smpc_status.year = (unsigned short)((clock[0] << 8) | clock[1]);
+    __jo_smpc_status.month = clock[2];
+    __jo_smpc_status.day = clock[3];
+    __jo_smpc_status.hour = clock[4];
+    __jo_smpc_status.minute = clock[5];
+    __jo_smpc_status.second = clock[6];
+    __jo_smpc_status.smpc_memory = (unsigned int)__jo_pc_language() << 24;
+    __jo_smpc_intback_length = __jo_pc_peripherals(__jo_smpc_intback_buffer);
+    jo_smpc_parse_port(jo_smpc_parse_port(0, 0), JO_SMPC_PERIPHERAL_PER_PORT);
+    for (JO_ZERO(port); port < 2; ++port)
+    {
+        first = port * JO_SMPC_PERIPHERAL_PER_PORT;
+        gun = (jo_peripheral_gun *)&__jo_smpc_peripherals[first];
+        if (!__jo_pc_gun(port, &buttons, &gun->x, &gun->y, &light))
+            continue;
+        gun->id = JO_PERIPHERAL_ID_GUN;
+        gun->light = light;
+        jo_smpc_set_buttons(first, ~buttons);
+        __jo_smpc_port_end[port] = (unsigned char)(first + 1);
+    }
+#else
     // An INTBACK still running at the second VBLANK-IN, the SMPC idle: it was dropped. The SMPC waits for the request of the
     // next batch until the VBLANK-IN only (its interrupt handled too late: the interrupts masked a long time), then stops
     // without an interrupt; the peripherals were never read again (the pads frozen, measured in Mednafen NTSC)
@@ -468,6 +499,7 @@ void                                    __jo_smpc_vblank_in(void)
                                        ((__jo_smpc_gun_ports & 2) ? JO_SMPC_INTBACK_NO_DATA(1) : 0));
     jo_smpc_write_byte(InputRegister2, JO_SMPC_INTBACK_END);
     jo_smpc_write_byte(CommandRegister, FetchStatusAndPeripheralData);
+#endif
 }
 
 /*
@@ -651,7 +683,7 @@ void                                    __jo_smpc_command(const jo_smpc_command 
     for (;;)
     {
         while (__jo_smpc_intback_busy)
-            ;
+            JO_HARDWARE_WAIT();
         sr = __jo_core_disable_interrupts();
         if (!__jo_smpc_intback_busy)
             break;

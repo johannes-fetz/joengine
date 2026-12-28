@@ -3563,6 +3563,14 @@ void                                jo_3d_point_lights_update(void)
 #endif
         jo_point_light_write_job(JO_NULL);
     JO_SHARED(__jo_point_light_updating) = 0;
+#ifdef JO_PC
+    __jo_pc_point_lights_start();
+    for (JO_ZERO(i), l = __jo_point_lights; i < JO_MAX_POINT_LIGHTS; ++i, ++l)
+        if (l->used && l->enabled)
+            __jo_pc_point_light(&l->position.x, l->radius * (l->dynamic ? 2 : 4),
+                                l->spot || (l->dynamic ? l->dynamic_shadows : l->shadows && __jo_point_light_hit != JO_NULL) ? 0 :
+                                jo_point_light_intensity(l) * JO_MAX(l->r, JO_MAX(l->g, l->b)));
+#endif
 }
 
 void                                jo_3d_point_lights_sample(const jo_pos3D_fixed * const position, int * const r, int * const g, int * const b)

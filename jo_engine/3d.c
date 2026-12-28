@@ -56,6 +56,10 @@
 #include "internal/sprites.h"
 #include "internal/3d.h"
 #include "internal/profile.h"
+#ifdef JO_PC
+static int                                  jo_pc_projection_width_2(void) { return (__jo_screen.width_2); }
+# define __jo_screen                        __jo_3d_screen
+#endif
 
 #ifdef JO_COMPILE_WITH_3D_SUPPORT
 
@@ -2084,7 +2088,7 @@ static void                                 jo_3d_normalize(jo_pos3D_fixed *v)
         JO_SH2_DVSR = len;
         JO_SH2_DVDNTH = 1 << 14;
         JO_SH2_DVDNTL = len - 1;
-        inverse = (jo_fixed)JO_SH2_DVDNTL;
+        inverse = (jo_fixed)JO_SH2_QUOTIENT;
         v->x = jo_3d_normalize_component(v->x, inverse, 30);
         v->y = jo_3d_normalize_component(v->y, inverse, 30);
         v->z = jo_3d_normalize_component(v->z, inverse, 30);
@@ -2095,7 +2099,7 @@ static void                                 jo_3d_normalize(jo_pos3D_fixed *v)
         JO_SH2_DVSR = len;
         JO_SH2_DVDNTH = 1 << 6;
         JO_SH2_DVDNTL = len - 1;
-        inverse = (jo_fixed)JO_SH2_DVDNTL;
+        inverse = (jo_fixed)JO_SH2_QUOTIENT;
         v->x = jo_3d_normalize_component(v->x, inverse, 22);
         v->y = jo_3d_normalize_component(v->y, inverse, 22);
         v->z = jo_3d_normalize_component(v->z, inverse, 22);
@@ -2229,6 +2233,10 @@ static void                                 jo_3d_matrix_translate(jo_fixed (* c
         jo_fixed                            delta;
 
         // MAC.L advances four bytes. Skip the other two columns to reach the next row.
+#ifdef JO_PC
+        (void)high;
+        delta = (jo_fixed)(__jo_pc_mac(axis, column, 3, 3) >> 16);
+#else
         __asm__ ("clrmac\n\t"
                  "mac.l @%2+, @%3+\n\t"
                  "add #8, %3\n\t"
@@ -2241,6 +2249,7 @@ static void                                 jo_3d_matrix_translate(jo_fixed (* c
                  : "=&r" (high), "=&r" (delta), "+r" (axis), "+r" (column)
                  : "m" (translation)
                  : "mach", "macl", "memory");
+#endif
         m[3][i] += delta;
     }
 }
@@ -2278,6 +2287,10 @@ static __jo_force_inline jo_fixed          jo_3d_rotation_mult(const jo_fixed x,
     jo_fixed                                high;
     jo_fixed                                product;
 
+#ifdef JO_PC
+    (void)high;
+    product = (jo_fixed)(((long long)x * y) >> 16);
+#else
     __asm__ ("dmuls.l %2, %3\n\t"
              "sts mach, %0\n\t"
              "sts macl, %1\n\t"
@@ -2285,6 +2298,7 @@ static __jo_force_inline jo_fixed          jo_3d_rotation_mult(const jo_fixed x,
              : "=&r" (high), "=&r" (product)
              : "r" (x), "r" (y)
              : "mach", "macl");
+#endif
     return (product);
 }
 
@@ -2446,6 +2460,8 @@ void                                        jo_3d_place_matrix(const jo_pos3D_fi
 void                                        jo_3d_set_mirror(const bool mirror)
 {
     __jo_3d_master.mirror = mirror;
+    if (mirror)
+        __jo_pc_mirror();
 }
 
 /** @brief The depth bias before jo_3d_floor_reflection_begin() */
@@ -2612,6 +2628,7 @@ void                                        __jo_3d_look_at(const jo_fixed * con
         jo_3d_multiply_matrix(JO_3D_CURRENT_MATRIX, roll);
     }
     jo_3d_multiply_matrix(JO_3D_CURRENT_MATRIX, v);
+    __jo_pc_looks_from(JO_3D_CURRENT_MATRIX[0]);
 }
 
 void                                        jo_3d_look_from_axes(const jo_pos3D_fixed * const eye, const jo_pos3D_fixed * const right,
@@ -2632,6 +2649,7 @@ void                                        jo_3d_look_from_axes(const jo_pos3D_
     v[3][1] = -jo_fixed_dot((const jo_fixed *)down, (const jo_fixed *)eye);
     v[3][2] = -jo_fixed_dot((const jo_fixed *)forward, (const jo_fixed *)eye);
     jo_3d_multiply_matrix(JO_3D_CURRENT_MATRIX, v);
+    __jo_pc_looks_from(JO_3D_CURRENT_MATRIX[0]);
 }
 
 /*
@@ -2653,7 +2671,12 @@ void                                        __jo_3d_set_perspective(const jo_ang
         s = 1;
     // Distance between the eye and the screen: (screen width / 2) / tan(angle / 2)
     // (the divider of the CPU instead of a 64 bits division: the same quotient, (width / 2) x c < 2^31)
+#ifdef JO_PC
+    __jo_vdp1_projection_distance = jo_fixed_div(jo_pc_projection_width_2() * c, s);
+#else
     __jo_vdp1_projection_distance = jo_fixed_div(__jo_screen.width_2 * c, s);
+#endif
+    __jo_pc_projection(__jo_vdp1_projection_distance);
     __jo_vdp1_update_near_clip();
 }
 
@@ -2669,6 +2692,7 @@ void                                        __jo_3d_light(const jo_pos3D_fixed *
     // Light direction in view space. The vector is not normalized (it should be a unit vector)
     jo_3d_get_columns(JO_3D_CURRENT_MATRIX, columns);
     jo_3d_transform_vector(columns, (const jo_fixed *)light, (jo_fixed *)&__jo_3d_light_direction);
+    __jo_pc_game_light(__jo_3d_light_direction.x, __jo_3d_light_direction.y, __jo_3d_light_direction.z);
 }
 
 void                                        jo_3d_get_light_and_eye_in_object(jo_vector_fixed * const light, jo_vector_fixed * const eye)
@@ -2732,6 +2756,14 @@ static  __jo_force_inline void              jo_3d_mac_dot(const jo_fixed * const
 
     p = a;
     q = b;
+#ifdef JO_PC
+    {
+        const unsigned long long            sum = (unsigned long long)__jo_pc_mac(p, q, 3, 1);
+
+        *high = (unsigned int)(sum >> 32);
+        *low = (unsigned int)sum;
+    }
+#else
     __asm__ ("clrmac\n\t"
              "mac.l @%2+, @%3+\n\t"
              "mac.l @%2+, @%3+\n\t"
@@ -2741,6 +2773,7 @@ static  __jo_force_inline void              jo_3d_mac_dot(const jo_fixed * const
              : "=r" (*high), "=r" (*low), "+r" (p), "+r" (q)
              :
              : "mach", "macl", "memory");
+#endif
 }
 
 /** @brief A dot product of rows in Q32 fits in a jo_fixed when its high word + 2^15 is under 2^16 (see jo_3d_row_product()) */
@@ -3324,6 +3357,11 @@ void __attribute__((noinline, used, externally_visible)) __jo_3d_project_slow(co
 extern void                                 __jo_3d_transform_loop(const jo_fixed columns[9], const jo_pos3D_fixed *in, jo_3d_vertex *out,
                                                                    const jo_3d_transform_params * const k);
 
+#ifdef JO_PC
+# define JO_PC_3D_TRANSFORM
+# include "pc/pc_3d_loops.h"
+# undef JO_PC_3D_TRANSFORM
+#else
 /* FINISH: project the pending vertex (r11, r12, r7: view space x, y and z, r13: output): the quotient of the division
    unit, the screen position, its outcode (JO_3D_CODE_LEFT 1, RIGHT 2, TOP 4, BOTTOM 8, GUARD 16, see jo_3d_screen_code()),
    then the packed vertex (very far outside of the screen: the view space position in the parallel array, VIEW 64) */
@@ -3683,6 +3721,7 @@ __asm__(
 "7:  .long 0xFFFFFF00\n"
 "10: .long ___jo_3d_project_slow\n"
 );
+#endif
 
 /** @brief Project vertices with no remaining rotation (same loop as __jo_3d_transform_loop(), without the dot products)
  *  @param unused (the columns of __jo_3d_transform_loop())
@@ -3732,8 +3771,10 @@ static __attribute__((noinline)) void      jo_3d_transform_vertices_dsp(jo_3d_cp
             jo_3d_dsp_start_batch(in + next, __jo_3d_dsp_results[buffer ^ 1], JO_MIN(count - next, JO_3D_DSP_BATCH));
         // The DMA of the DSP wrote the memory: the cache may hold old values
         r = __jo_3d_dsp_results[buffer];
+#ifndef JO_PC // (no cache to purge)
         for (JO_ZERO(i); i < n * 3 * sizeof(jo_fixed); i += JO_SH2_CACHE_LINE_SIZE)
             *(volatile unsigned int *)(JO_SH2_CACHE_PURGE_AREA | ((unsigned int)r + i)) = 0;
+#endif
         k->end = (const jo_pos3D_fixed *)(r + 3 * n);
         __jo_3d_project_loop(JO_NULL, r, ctx->vertices + first, k);
         n = JO_MIN(count - next, JO_3D_DSP_BATCH);
@@ -3780,6 +3821,7 @@ static __attribute__((noinline)) void      jo_3d_transform_vertices(jo_3d_cpu_co
     k.bottom_guard = bottom + guard;
     k.view_delta = (int)((char *)ctx->view - (char *)ctx->vertices);
     m = ctx->matrix;
+    __jo_pc_drawn_with(m[0], in, (int)count);
     k.tx = m[3][0];
     k.ty = m[3][1];
     k.tz = m[3][2];
@@ -3884,6 +3926,7 @@ static __attribute__((noinline)) void      jo_3d_transform_parts(jo_3d_cpu_conte
         k.ty = m[3][1];
         k.tz = m[3][2];
         k.end = in + part->first + part->count;
+        __jo_pc_drawn_with(m[0], in + part->first, (int)part->count);
         __jo_3d_transform_loop((const jo_fixed *)columns, in + part->first, ctx->vertices, &k);
     }
     ctx->vertices = base;
@@ -4397,6 +4440,11 @@ int __attribute__((noinline, used, externally_visible)) __jo_3d_mipmap_select(co
 {
     const jo_3d_texture_mipmaps             *mip;
 
+#ifdef JO_PC
+    // (a smaller copy is only faster for the VDP1: here it is seen, the picture has more dots)
+    if (__jo_pc_full_models())
+        return (sprite_id);
+#endif
     mip = __jo_3d_mipmaps[sprite_id];
     if (mip == JO_NULL || mip->levels == 0)
         return (sprite_id);
@@ -5245,6 +5293,9 @@ static  __jo_force_inline bool              jo_3d_emit_polygon(jo_3d_cpu_context
         order[3] = rotation ? v0 : v3;
         jo_3d_apply_fog(ctx, words, order, a);
     }
+#endif
+#ifdef JO_PC
+    cmd->reserved = (unsigned short)__jo_pc_polygon(rotation ? v1 : v0, rotation ? v2 : v1, rotation ? v3 : v2, rotation ? v0 : v3);
 #endif
     return (true);
 }
@@ -7504,6 +7555,9 @@ static __attribute__((noinline)) bool       jo_3d_emit_part(const jo_3d_subdivis
         ctx->pixels += (JO_MAX(lines, (int)(texture_words & 0xFF)) + 1) * (JO_MAX(width, (int)JO_MULT_BY_8((texture_words >> 8) & 0x3F)) + 1);
     }
 #endif
+#ifdef JO_PC
+    words[7] = (words[7] & 0xFFFF0000u) | __jo_pc_polygon(v0, v1, v2, v3);
+#endif
     return (true);
 }
 
@@ -8584,6 +8638,11 @@ typedef struct
 extern void                                 __jo_3d_grid_project_loop(const jo_fixed (* const view)[3], const int count, jo_3d_vertex * const out,
                                                                       const jo_3d_grid_projection * const k);
 
+#ifdef JO_PC
+# define JO_PC_3D_GRID
+# include "pc/pc_3d_loops.h"
+# undef JO_PC_3D_GRID
+#else
 /* r4: view space points, r5: count, r6: output, r7: parameters; r13: the quotient of the point (its division started while
    the point before was finished), then its outcode (JO_3D_CODE_LEFT 1, RIGHT 2, TOP 4, BOTTOM 8, GUARD 16, NEAR 32); r1, r2:
    its view space x and y, then its screen position; r10, r11: its depth (and clamped); r8, r9, r3, r14: x, y and depth (and
@@ -8726,6 +8785,7 @@ __asm__(
 "    .align 2\n"
 "99: .long 0xFFFFFF00\n"
 );
+#endif
 
 /** @brief Draw a cell of a grid (or a part of a cell) that is not lean (see jo_3d_grid_run() for the others): by
  *  jo_3d_emit_part() or jo_3d_emit_polygon_call()
@@ -8973,7 +9033,12 @@ static  __jo_force_inline int               jo_3d_grid_lean_loop(jo_3d_grid_lean
             cw[5] = (unsigned int)bottom[1].xy;
             cw[6] = (unsigned int)bottom[0].xy;
         }
+#ifdef JO_PC
+        cw[7] = l->grda | (mirrored ? __jo_pc_polygon(&top[1], &top[0], &bottom[0], &bottom[1]) :
+                                      __jo_pc_polygon(&top[0], &top[1], &bottom[1], &bottom[0]));
+#else
         cw[7] = l->grda;
+#endif
 #ifdef JO_COMPILE_WITH_PROFILER_SUPPORT
         if (__jo_profile_pixels)
             jo_3d_grid_count_pixels(l->ctx, (const jo_vdp1_command *)cw);
@@ -10351,6 +10416,9 @@ typedef struct                              jo_3d_polygon_loop_parameters
     const unsigned char                     *light_bands;   // 108: the level of each level (see jo_3d_set_light_bands())
 #endif
 }                                           jo_3d_polygon_loop;
+#ifdef JO_PC
+// (the offsets of these structures: only for the assembly)
+#else
 _Static_assert(__builtin_offsetof(jo_3d_polygon_loop, gouraud_offset) == 52, "__jo_3d_polygon_loop: offset of gouraud_offset");
 _Static_assert(__builtin_offsetof(jo_3d_cpu_context, previous_attribute) - __builtin_offsetof(jo_3d_cpu_context, previous_polygon_z) == 76,
                "__jo_3d_polygon_loop: offset of previous_attribute");
@@ -10372,6 +10440,7 @@ _Static_assert(__builtin_offsetof(jo_3d_polygon_loop, light_bands) == 108, "__jo
 _Static_assert(__builtin_offsetof(jo_3d_light_context, ready) == 0 && __builtin_offsetof(jo_3d_light_context, uniform_scale) == 1 &&
                sizeof(bool) == 1 && __builtin_offsetof(jo_3d_light_context, light) == 4 &&
                __builtin_offsetof(jo_3d_light_context, inverse_scale) == 16, "__jo_3d_polygon_loop: the light context");
+#endif
 _Static_assert(JO_3D_USE_LIGHT == 8 && JO_3D_USE_PALETTE == 32 && JO_3D_USE_TEXTURE == 4 && JO_3D_LIGHT_IN_DETAIL == 64,
                "__jo_3d_polygon_loop: the sort flags");
 _Static_assert(JO_VDP1_COLOR_MODE_MASK == 0x38 && JO_VDP1_COLOR_MODE_RGB == 0x28 && JO_VDP1_COLOR_MODE_16_LOOKUP == 0x08 &&
@@ -11350,7 +11419,11 @@ static unsigned int                         jo_3d_environment_live_map(jo_3d_env
     width = tw * e->tiles;
     height = th * e->tiles;
     // (the distance of the screen for the angle of the image, see __jo_3d_set_perspective())
+#ifdef JO_PC
+    focal = jo_fixed_div(jo_pc_projection_width_2() * jo_cos_angle(JO_DIV_BY_2(JO_3D_ENVIRONMENT_LIVE_ANGLE)),
+#else
     focal = jo_fixed_div(__jo_screen.width_2 * jo_cos_angle(JO_DIV_BY_2(JO_3D_ENVIRONMENT_LIVE_ANGLE)),
+#endif
                          jo_sin_angle(JO_DIV_BY_2(JO_3D_ENVIRONMENT_LIVE_ANGLE)));
     tiles = (const volatile jo_color *)(JO_VDP1_VRAM + JO_MULT_BY_8(__jo_sprite_def[e->sprite].adr));
     JO_ZERO(count);
@@ -11700,6 +11773,27 @@ static  __jo_force_inline int               jo_3d_environment_first(const int p0
     return (score > best ? 3 : first);
 }
 
+#ifdef JO_PC
+/** @brief What a polygon reflects worked out for each dot by the graphics card, smooth or not
+ *  @return false if it can't
+ */
+static bool                                 jo_3d_environment_shines(const jo_3d_polygon_loop * const k, const jo_3d_polygon * const p)
+{
+    jo_3d_environment * const               e = &__jo_3d_environments[k->state->ctx->environment];
+    const void                              *corners[4];
+    int                                     i;
+
+    if (e->tiles <= 0 || !jo_3d_environment_projected(k, p))
+        return (false);
+    if (!k->state->env_ready)
+        jo_3d_environment_axes(k->state, e);
+    for (JO_ZERO(i); i < 4; ++i)
+        corners[i] = &k->vertices[p->vertices[i]];
+    return (__jo_pc_shine(e->key, (unsigned int)(p - k->state->polygons), k->state->env_axes, corners,
+                          __jo_sprite_def[e->sprite].adr, e->tiles, e->tile_step, e->tile_size));
+}
+#endif
+
 /** @brief Draw one polygon with the tile of the environment map (see __jo_3d_environment_polygon())
  *  @param k Parameters of the loop
  *  @param p Polygon
@@ -11770,6 +11864,9 @@ static bool                                 jo_3d_draw_environment_polygon(const
     }
     // Smooth: the colors of the environment at the vertices (all projected: the gouraud colors of the parts of a polygon
     // clipped by the near plane are not known)
+#ifdef JO_PC
+    if (!jo_3d_environment_shines(k, p))
+#endif
     if (__jo_3d_environments[ctx->environment].point_normals != JO_NULL &&
         (unsigned int)(p - k->state->polygons) < __jo_3d_environments[ctx->environment].smooth_polygons && jo_3d_environment_projected(k, p))
         return (jo_3d_draw_environment_smooth(k, p, a, &__jo_3d_environments[ctx->environment]));
@@ -11806,6 +11903,7 @@ static bool                                 jo_3d_draw_environment_polygon(const
         }
     }
     ctx->texture_words = 0;
+    __jo_pc_shine_end();
     return (result);
 }
 
@@ -11980,6 +12078,11 @@ void __attribute__((noinline, used, externally_visible)) __jo_3d_light_command(c
 extern bool                                 __jo_3d_polygon_loop(const jo_3d_polygon_loop * const k, const void *indexes,
                                                                  const jo_3d_polygon_attribute *a);
 
+#ifdef JO_PC
+# define JO_PC_3D_POLYGONS
+# include "pc/pc_3d_loops.h"
+# undef JO_PC_3D_POLYGONS
+#else
 __asm__(
      /* JO3DMIPABSMAX: acc = max(acc, |r0|). JO3DMIPEDGE: the longest of |dx| and |dy| of the edge p q in acc (r0, r3 used).
         (the names of the macros of gas ignore the case: not the name of an instruction) */
@@ -13081,6 +13184,7 @@ __asm__(
 "51: .long ___jo_3d_tiles\n"
 "28: .long ___jo_3d_no_tiles\n"
 );
+#endif
 
 #ifdef JO_3D_FINISH_COMMANDS
 /** @brief Most polygons of a range finished by jo_3d_finish_commands(): their attributes in 64 KB */
@@ -14300,6 +14404,8 @@ void                                        jo_3d_slave_place_matrix(const jo_po
 void                                        jo_3d_slave_set_mirror(const bool mirror)
 {
     __jo_3d_slave.mirror = mirror;
+    if (mirror)
+        __jo_pc_mirror();
 }
 
 void                                        jo_3d_slave_set_depth_bias(const int bias)
@@ -14488,7 +14594,11 @@ bool                                        __jo_3d_slave_draw_parts(const jo_3d
 int                                         jo_3d_slave_get_current_command_count(void)
 {
     // (also read by the master CPU while the slave CPU draws: without the cache)
+#ifdef JO_PC
+    return (__jo_pc_commands((int)__jo_3d_slave_command_count));
+#else
     return ((int)*(volatile unsigned int *)JO_CACHE_THROUGH(&__jo_3d_slave_command_count));
+#endif
 }
 
 /** @brief The commands of the slave CPU to copy in the frame (see jo_3d_slave_end()) */
@@ -14576,7 +14686,7 @@ void                                        jo_3d_slave_end(void)
 
 int                                         jo_3d_slave_get_command_count(void)
 {
-    return ((int)__jo_3d_slave_last_command_count);
+    return (__jo_pc_commands((int)__jo_3d_slave_last_command_count));
 }
 
 /*
@@ -16814,6 +16924,11 @@ void                                        jo_3d_set_view_rect(const jo_3d_rect
     __jo_3d_view_rect.empty = rect->left > rect->right || rect->top > rect->bottom;
     edges[0] = rect->left - __jo_screen.width_2;
     edges[1] = rect->right + 1 - __jo_screen.width_2;
+#ifdef JO_PC
+    // (a rectangle of the screen of the game; what goes to its side goes on beside it)
+    edges[0] = rect->left - jo_pc_projection_width_2() - (rect->left == 0 ? __jo_pc_beside() : 0);
+    edges[1] = rect->right + 1 - jo_pc_projection_width_2() + (rect->right == __jo_screen.width - 2 * __jo_pc_beside() - 1 ? __jo_pc_beside() : 0);
+#endif
     edges[2] = rect->top - __jo_screen.height_2;
     edges[3] = rect->bottom + 1 - __jo_screen.height_2;
     for (k = 0; k < 4; ++k)
@@ -17251,7 +17366,13 @@ bool                                        jo_3d_draw_standing_sprite(const int
     // Far away: a smaller copy of the texture (the command of jo_sprite_draw_4p_fixed(), its colors in their bank when it fades)
     __jo_sprite_attributes_of(&attr, jo_3d_mipmap(sprite_id, w, h), &__jo_sprite_attributes);
     jo_3d_fade_attribute(&attr, &__jo_3d_fade, sprite_id, v.z);
+#ifdef JO_PC
+    __jo_pc_stands = true;
+#endif
     __jo_vdp1_draw_sprite_4p(points, v.z, &attr);
+#ifdef JO_PC
+    __jo_pc_stands = false;
+#endif
     return (true);
 }
 

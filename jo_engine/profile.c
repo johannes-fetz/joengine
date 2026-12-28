@@ -218,8 +218,14 @@ JO_PROFILE_SAMPLING_DIVIDE                  /* / JO_PROFILE_SAMPLING_BIN_SIZE */
 "4:  .long 0xFFFFFE10\n" \
 );
 
+#ifdef JO_PC
+// (no interrupt of the timer: no samples)
+void                                        __jo_profile_sampling_master_handler(void) {}
+void                                        __jo_profile_sampling_slave_handler(void) {}
+#else
 JO_PROFILE_SAMPLING_HANDLER(__jo_profile_sampling_master_handler, 0)
 JO_PROFILE_SAMPLING_HANDLER(__jo_profile_sampling_slave_handler, 1)
+#endif
 extern void                                 __jo_profile_sampling_master_handler(void);
 extern void                                 __jo_profile_sampling_slave_handler(void);
 

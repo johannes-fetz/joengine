@@ -1421,10 +1421,32 @@ static void                         jo_scene_fade(void)
     }
 }
 
+#ifdef JO_PC
+/** @brief The distances of the game, farther, and the near models up to the start of the fade (the settings of the player:
+ *  each frame, as they can change) */
+static void                         jo_scene_pc_distances(void)
+{
+    const int                       farther = __jo_pc_draw_distance();
+    const jo_fixed                  most = jo_int2fixed(32767);
+
+    __jo_scene.far_distance = __jo_scene.set_far > most / farther ? most : __jo_scene.set_far * farther;
+    __jo_scene.fade_start = __jo_scene.set_fade > most / farther ? most : __jo_scene.set_fade * farther;
+    __jo_scene.near_distance = __jo_scene.set_near;
+    if (__jo_scene.set_near > 0 && __jo_pc_full_models())
+        __jo_scene.near_distance = __jo_scene.fade_start > 0 ? __jo_scene.fade_start : __jo_scene.far_distance > 0 ? __jo_scene.far_distance : most;
+}
+#endif
+
 void                                jo_3d_scene_draw(const int time)
 {
     const int                       count = __jo_scene.reflection ? __jo_scene.draw_count : __jo_scene.plain_count;
 
+#ifdef JO_PC
+    // (this computer is fast enough: no automatic distance then)
+    if (__jo_scene.auto_least == 0 || __jo_pc_draw_distance() > 1 || __jo_pc_full_models())
+        jo_scene_pc_distances();
+    else
+#endif
     if (__jo_scene.auto_least > 0 && __jo_scene.set_far > 0)
         jo_scene_auto_distance();
     if (jo_scene_has_distances())

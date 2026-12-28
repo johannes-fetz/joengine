@@ -289,6 +289,8 @@ void                jo_font_free(jo_font * const font)
 # define JO_FONT_PRINTF_LAST        ('~')
 # define JO_FONT_PRINTF_SIZE        (8)
 
+// (without the font of jo_printf(): the linker of the Saturn drops this function when nothing calls it, Windows' refuses it)
+#if !defined(JO_PC) || defined(JO_COMPILE_WITH_PRINTF_SUPPORT)
 jo_font             *jo_font_create_printf(const jo_color color)
 {
     jo_color                pixels[JO_FONT_PRINTF_SIZE * JO_FONT_PRINTF_SIZE];
@@ -324,6 +326,7 @@ jo_font             *jo_font_create_printf(const jo_color color)
     }
     return (font);
 }
+#endif
 
 /*
 ** END OF FILE

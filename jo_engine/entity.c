@@ -723,7 +723,7 @@ int                                 jo_entity_view_distance(const jo_entity * co
         JO_OPAQUE(distance);
         distance /= __jo_entity_lod_scale;
     }
-    if (distance > entity->draw_distance)
+    if (distance > JO_FARTHER(entity->draw_distance))
         return (-1);
     // (the center follows the entity: a walking enemy was tested at its spawn point)
     center.x = entity->position.x;
@@ -731,9 +731,9 @@ int                                 jo_entity_view_distance(const jo_entity * co
     center.z = entity->position.z;
     jo_3d_transform_point(&center, &v);
     if (!jo_3d_is_sphere_visible(&v, jo_int2fixed(entity->mesh_radius),
-                                 jo_int2fixed(JO_MIN(entity->draw_distance * __jo_entity_lod_scale + entity->mesh_radius, 32767))))
+                                 jo_int2fixed(JO_MIN(JO_FARTHER(entity->draw_distance) * __jo_entity_lod_scale + entity->mesh_radius, 32767))))
         return (-1);
-    return (distance);
+    return (__jo_pc_full_models() ? 0 : distance);
 }
 
 /** @brief Depth bias of an entity in the cells (see jo_cells_depth_bias_at()): a door hidden in its cell, the cells on its
@@ -1327,7 +1327,7 @@ static unsigned int                 __jo_entity_sqrt64(unsigned long long value)
         JO_SH2_DVSR = (int)x;
         JO_SH2_DVDNTH = (int)(value >> 32);
         JO_SH2_DVDNTL = (int)(unsigned int)value;
-        x = (x + (unsigned int)JO_SH2_DVDNTL) >> 1;
+        x = (x + (unsigned int)JO_SH2_QUOTIENT) >> 1;
         while ((unsigned long long)x * x > value)
             --x;
         return (x);
@@ -1515,7 +1515,7 @@ jo_entity                           *jo_entities_ray_hit(const jo_pos3D_fixed * 
         JO_SH2_DVSR = a;
         JO_SH2_DVDNTH = (int)(disc >> 16);
         JO_SH2_DVDNTL = (int)(disc << 16);
-        hit = JO_SH2_DVDNTL;
+        hit = JO_SH2_QUOTIENT;
         // The height of the hit: between the foot and the top
         y = origin->y + jo_fixed_mult(dir->y, hit);
         if (y > e->position.y || y < e->position.y - jo_int2fixed(e->height))

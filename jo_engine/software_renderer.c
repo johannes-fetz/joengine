@@ -296,6 +296,9 @@ static __jo_force_inline void               __jo_software_renderer_fill_colors(r
     end32 = ptr32 + JO_DIV_BY_2(end - ptr);
     ptr = (jo_color *)end32;
     groups = (unsigned int)(end32 - ptr32) >> 2;
+#ifdef JO_PC
+    (void)groups;
+#else
     // Fill four words backwards per iteration. Each store also advances the pointer.
     if (groups != 0)
         __asm__ volatile ("1:\n\t"
@@ -306,6 +309,7 @@ static __jo_force_inline void               __jo_software_renderer_fill_colors(r
                           "bf/s 1b\n\t"
                           "mov.l %2, @-%0"
                           : "+&r" (end32), "+&r" (groups) : "r" (color32) : "t", "memory");
+#endif
     while (ptr32 < end32)
         *ptr32++ = color32;
     if (ptr < end)
@@ -608,7 +612,7 @@ static __jo_force_inline int                jo_sr_div64(const int high, const un
     JO_SH2_DVSR = divisor;
     JO_SH2_DVDNTH = high;
     JO_SH2_DVDNTL = (int)low;
-    return (JO_SH2_DVDNTL);
+    return (JO_SH2_QUOTIENT);
 }
 
 /** @brief Start the division of jo_sr_w() (the CPU works during the division, read by jo_sr_w_result()). Not positive:
@@ -632,7 +636,7 @@ static __jo_force_inline void               jo_sr_w_start(const int inverse_w)
 /** @brief The result of jo_sr_w_start() (waits for the end of the division) */
 static __jo_force_inline jo_fixed           jo_sr_w_result(void)
 {
-    return (JO_SH2_DVDNTL);
+    return (JO_SH2_QUOTIENT);
 }
 
 /** @brief Bits of a quotient of the division unit (signed 32 bits) */
@@ -697,10 +701,14 @@ static __jo_force_inline jo_color           jo_sr_texel(const jo_sr_texture * co
  *  __jo_profile_current_cpu()) */
 static __jo_force_inline bool               jo_sr_on_slave_cpu(void)
 {
+#ifdef JO_PC
+    return (false);
+#else
     unsigned int                            sp;
 
     __asm__ volatile ("mov r15, %0" : "=r" (sp));
     return ((sp & 0x000FFFFF) < 0x4000);
+#endif
 }
 #endif
 

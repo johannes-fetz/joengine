@@ -128,6 +128,10 @@ bool                            jo_3d_smooth_camera_enable(const int margin)
 {
     const int                   rounded = (margin + MARGIN_STEP - 1) & ~(MARGIN_STEP - 1);
 
+#ifdef JO_PC
+    if (__jo_3d_screen.width != __jo_screen.width)      // (nothing more beside a wide screen)
+        return (false);
+#endif
     if (__jo_screen.hires || __jo_screen.interlace || rounded < 0 || jo_core_get_screen_width() + 2 * rounded > JO_VDP1_FB_WIDTH ||
         jo_3d_transparency_is_running() || jo_3d_render_to_image_get() != JO_NULL)
     {

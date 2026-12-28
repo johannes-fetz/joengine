@@ -80,6 +80,8 @@ extern "C" {
 -------------------------------------------------|-----------------------------|------------------------------
 */
 
+#include "pc.h"
+
 /*
 ██╗   ██╗██████╗ ██████╗  ██╗
 ██║   ██║██╔══██╗██╔══██╗███║
@@ -579,8 +581,13 @@ bit->  /----15----|----14----|----13----|----12----|----11----|----10----|----09
 
 /** @brief High work RAM (1 MB): the fastest memory of the CPUs */
 # define JO_WORK_RAM_HIGH                       (0x06000000)
+#ifdef JO_PC
+// (Windows puts its own memory around 0x00200000)
+# define JO_WORK_RAM_LOW                        (0x08200000)
+#else
 /** @brief Low work RAM (1 MB): read much slower by the CPUs, no SCU DMA */
 # define JO_WORK_RAM_LOW                        (0x00200000)
+#endif
 /** @brief Size of the high or low work RAM */
 # define JO_WORK_RAM_SIZE                       (0x100000)
 /** @brief ROM BIOS functions */
@@ -642,14 +649,26 @@ extern unsigned int                             _jo_work_start;
 #endif
 /** @brief Symbol of the linker at the end of the functions JO_LOW_WORK_RAM_CODE in the low work RAM (see JO_LOW_WORK_RAM_FREE) */
 extern unsigned char                            __jo_low_work_ram_end[];
+#ifdef JO_PC
+# define JO_LOW_WORK_RAM_FREE                   ((unsigned char *)JO_WORK_RAM_LOW)
+#else
 /** @brief The low work RAM free: after the functions JO_LOW_WORK_RAM_CODE (see jo.linker), JO_WORK_RAM_LOW without
  *  JO_COMPILE_WITH_LOW_WORK_RAM_CODE */
 # define JO_LOW_WORK_RAM_FREE                   ((unsigned char *)__jo_low_work_ram_end)
+#endif
 
+# ifdef JO_PC // (one memory: no choice of where; and a section has another form of name on a Mac)
+#  define JO_WORK_RAM_ENGINE_WORK_SECTION
+# else
 /** @brief Put a variable in the engine work area (not cleared by the program loader, cleared at startup) */
-# define JO_WORK_RAM_ENGINE_WORK_SECTION        __attribute__((section("JO_WORK")))
+#  define JO_WORK_RAM_ENGINE_WORK_SECTION        __attribute__((section("JO_WORK")))
+# endif
+# ifdef JO_PC
+#  define JO_WORK_RAM_ENGINE_WORK_ALIGNED_SECTION
+# else
 /** @brief Engine work area, for a buffer aligned on a big boundary (placed first: no hole in the work area) */
-# define JO_WORK_RAM_ENGINE_WORK_ALIGNED_SECTION __attribute__((section("JO_WORK_ALIGNED")))
+#  define JO_WORK_RAM_ENGINE_WORK_ALIGNED_SECTION __attribute__((section("JO_WORK_ALIGNED")))
+# endif
 
 /*
 ███████╗ ██████╗██╗   ██╗
@@ -665,9 +684,13 @@ extern unsigned char                            __jo_low_work_ram_end[];
 /** @brief Copy of the SCU interrupt mask kept by the BIOS (SYS_GETSCUIM): the interrupt handlers of the BIOS write it to
  *  JO_SCU_IMS when they return, it must always be equal to the mask written to JO_SCU_IMS */
 # define JO_BIOS_SCU_IMS            (*(volatile unsigned int *)0x06000348)
+#ifdef JO_PC // (what the routine leaves: the clock, that jo/time.h reads)
+# define JO_BIOS_CHANGE_SYSTEM_CLOCK(CLOCK) ((void)(*(volatile unsigned int *)0x06000324 = (CLOCK)))
+#else
 /** @brief Boot ROM routine that changes the system clock (SYS_CHGSYSCK): 0 = 26.8 MHz (320 and 640 pixels width), 1 = 28.6 MHz
  *  (352 and 704 pixels width). The VDPs, the SCU and the slave CPU are reset */
 # define JO_BIOS_CHANGE_SYSTEM_CLOCK(CLOCK) ((**(void (**)(unsigned int))0x06000320)(CLOCK))
+#endif
 /** @brief System clock of the 320 and 640 pixels width modes (see JO_BIOS_CHANGE_SYSTEM_CLOCK()) */
 # define JO_BIOS_SYSTEM_CLOCK_320   (0)
 /** @brief System clock of the 352 and 704 pixels width modes (see JO_BIOS_CHANGE_SYSTEM_CLOCK()) */
@@ -720,8 +743,12 @@ extern unsigned char                            __jo_low_work_ram_end[];
 # define JO_SCU_DMA_ENABLE_ONLY     (0x100)
 /** @brief SCU DMA mode: indirect mode, started when the VDP1 ends its drawing (start factor "sprite draw end") */
 # define JO_SCU_DMA_MODE_INDIRECT_SPRITE_END    (0x01000006)
+#ifdef JO_PC
+# define JO_SCU_ADDRESS(ADDR)       ((unsigned int)(ADDR))
+#else
 /** @brief Address of a memory for the SCU DMA: its physical address (without the cache bits) */
 # define JO_SCU_ADDRESS(ADDR)       ((unsigned int)(ADDR) & 0x07FFFFFF)
+#endif
 
 /** @brief SCU interrupt mask bit: start of the vertical blanking */
 # define JO_SCU_INT_VBLANK_IN       (1 << 0)
@@ -776,18 +803,34 @@ extern unsigned char                            __jo_low_work_ram_end[];
 ╚══════╝╚═╝  ╚═╝    ╚══════╝
 */
 
+#ifdef JO_PC
+// (no mirror: one CPU, its cache is never seen)
+# define JO_CACHE_THROUGH(ADDR)     ((unsigned int)(ADDR))
+#else
 /** @brief Cache-through mirror of an address (to share data between the two CPU) */
 # define JO_CACHE_THROUGH(ADDR)     ((unsigned int)(ADDR) | 0x20000000)
+#endif
+#ifdef JO_PC
+// (their own addresses can be taken by something else of the computer: put with the other registers of the Saturn)
+# define JO_SH2_REGISTER(ADDR)      (0x20200000 + (ADDR))
+#else
+/** @brief A register of the SH-2, from the last 16 bits of its address */
+# define JO_SH2_REGISTER(ADDR)      (0xFFFF0000 + (ADDR))
+#endif
 /** @brief Cache control register */
-# define JO_SH2_CCR                 (*(volatile unsigned char *)0xFFFFFE92)
+# define JO_SH2_CCR                 (*(volatile unsigned char *)JO_SH2_REGISTER(0xFE92))
 /** @brief CCR: cache enabled */
 # define JO_SH2_CCR_CACHE_ENABLE    (1 << 0)
 /** @brief CCR: cache purge (all entries invalidated) */
 # define JO_SH2_CCR_CACHE_PURGE     (1 << 4)
 /** @brief CCR: two-way mode: the ways 0 and 1 of the cache become a RAM (see jo_cpu_set_cache_ram()) */
 # define JO_SH2_CCR_TWO_WAY_MODE    (1 << 3)
+#ifdef JO_PC
+# define JO_SH2_CACHE_RAM           (0x20300000)
+#else
 /** @brief The RAM of the cache of the CPU in two-way mode (see jo_cpu_set_cache_ram()) */
 # define JO_SH2_CACHE_RAM           (0xC0000000)
+#endif
 /** @brief Bytes of the RAM of the cache in two-way mode */
 # define JO_SH2_CACHE_RAM_SIZE      (2048)
 
@@ -835,9 +878,9 @@ static  __jo_force_inline void      jo_cpu_set_cache_ram(const bool enabled)
 /** @brief Status register: all interrupts enabled */
 # define JO_SH2_SR_INTERRUPTS_ON    (0x00)
 /** @brief Free running timer: interrupt enable register */
-# define JO_SH2_FRT_TIER            (*(volatile unsigned char *)0xFFFFFE10)
+# define JO_SH2_FRT_TIER            (*(volatile unsigned char *)JO_SH2_REGISTER(0xFE10))
 /** @brief Free running timer: control/status register */
-# define JO_SH2_FRT_FTCSR           (*(volatile unsigned char *)0xFFFFFE11)
+# define JO_SH2_FRT_FTCSR           (*(volatile unsigned char *)JO_SH2_REGISTER(0xFE11))
 /** @brief TIER: all FRT interrupts disabled (bit 0 is always 1) */
 # define JO_SH2_FRT_TIER_NO_INTERRUPT   (1 << 0)
 /** @brief FTCSR: input capture flag */
@@ -849,25 +892,37 @@ static  __jo_force_inline void      jo_cpu_set_cache_ram(const bool enabled)
 /** @brief TIER: output compare interrupt A enabled */
 # define JO_SH2_FRT_TIER_OCIAE      (1 << 3)
 /** @brief Free running timer: output compare register A (high byte, see JO_SH2_FRT_TOCR)  */
-# define JO_SH2_FRT_OCRAH           (*(volatile unsigned char *)0xFFFFFE14)
+# define JO_SH2_FRT_OCRAH           (*(volatile unsigned char *)JO_SH2_REGISTER(0xFE14))
 /** @brief Free running timer: output compare register A (low byte, written last) */
-# define JO_SH2_FRT_OCRAL           (*(volatile unsigned char *)0xFFFFFE15)
+# define JO_SH2_FRT_OCRAL           (*(volatile unsigned char *)JO_SH2_REGISTER(0xFE15))
 /** @brief Free running timer: timer output compare control register */
-# define JO_SH2_FRT_TOCR            (*(volatile unsigned char *)0xFFFFFE17)
+# define JO_SH2_FRT_TOCR            (*(volatile unsigned char *)JO_SH2_REGISTER(0xFE17))
 /** @brief TOCR: output compare register A selected (bits 7 to 5 are always 1) */
 # define JO_SH2_FRT_TOCR_OCRA       (0xE0)
 /** @brief Interrupt controller: interrupt priority level setting register B (bits 11 to 8: free running timer) */
-# define JO_SH2_IPRB                (*(volatile unsigned short *)0xFFFFFE60)
+# define JO_SH2_IPRB                (*(volatile unsigned short *)JO_SH2_REGISTER(0xFE60))
 /** @brief Interrupt controller: vector number setting register C (bits 6 to 0: free running timer output compare) */
-# define JO_SH2_VCRC                (*(volatile unsigned short *)0xFFFFFE66)
+# define JO_SH2_VCRC                (*(volatile unsigned short *)JO_SH2_REGISTER(0xFE66))
+/* The division unit. JO_SH2_QUOTIENT: the result, read after a write to JO_SH2_DVDNTL started the division (the same
+   register on the Saturn; a PC computes it when it is read) */
+#ifdef JO_PC
+# define JO_SH2_DVSR                (__jo_pc_divider.divisor)
+# define JO_SH2_DVDNTH              (__jo_pc_divider.high)
+# define JO_SH2_DVDNTL              (__jo_pc_divider.low)
+# define JO_SH2_QUOTIENT            (__jo_pc_div64(__jo_pc_divider.high, __jo_pc_divider.low, __jo_pc_divider.divisor))
+# define JO_SH2_START_DIV32(X)      (__jo_pc_divider.low = (X), __jo_pc_divider.high = __jo_pc_divider.low >> 31)
+#else
 /** @brief Division unit: divisor register */
-# define JO_SH2_DVSR                (*(volatile int *)0xFFFFFF00)
+# define JO_SH2_DVSR                (*(volatile int *)JO_SH2_REGISTER(0xFF00))
 /** @brief Division unit: dividend register (32 bits division) */
-# define JO_SH2_DVDNT               (*(volatile int *)0xFFFFFF04)
+# define JO_SH2_DVDNT               (*(volatile int *)JO_SH2_REGISTER(0xFF04))
 /** @brief Division unit: dividend register high (64 bits division) */
-# define JO_SH2_DVDNTH              (*(volatile int *)0xFFFFFF10)
+# define JO_SH2_DVDNTH              (*(volatile int *)JO_SH2_REGISTER(0xFF10))
 /** @brief Division unit: dividend register low (64 bits division, writing starts the division, the quotient is read here) */
-# define JO_SH2_DVDNTL              (*(volatile int *)0xFFFFFF14)
+# define JO_SH2_DVDNTL              (*(volatile int *)JO_SH2_REGISTER(0xFF14))
+# define JO_SH2_QUOTIENT            (JO_SH2_DVDNTL)
+# define JO_SH2_START_DIV32(X)      (JO_SH2_DVDNT = (X))
+#endif
 
 /** @brief A pause of about 40 cycles in a busy wait loop of a CPU that has nothing to do: the CPU waits for a division
  *  of its division unit, without any access to the bus (the other CPU, the DMA and the VDP use it meanwhile)
@@ -879,21 +934,25 @@ static  __jo_force_inline void      jo_cpu_set_cache_ram(const bool enabled)
  *  interrupts of the engine save and restore it) */
 static  __jo_force_inline void      jo_cpu_pause(void)
 {
+#ifdef JO_PC
+    __jo_pc_pause();
+#else
     JO_SH2_DVSR = 1;
     // (writing the dividend starts the division, reading the quotient waits for its end)
     JO_SH2_DVDNT = 0;
     (void)JO_SH2_DVDNT;
+#endif
 }
 /** @brief DMA controller channel 0: source address */
-# define JO_SH2_SAR0                (*(volatile unsigned int *)0xFFFFFF80)
+# define JO_SH2_SAR0                (*(volatile unsigned int *)JO_SH2_REGISTER(0xFF80))
 /** @brief DMA controller channel 0: destination address */
-# define JO_SH2_DAR0                (*(volatile unsigned int *)0xFFFFFF84)
+# define JO_SH2_DAR0                (*(volatile unsigned int *)JO_SH2_REGISTER(0xFF84))
 /** @brief DMA controller channel 0: transfer count (in transfer units) */
-# define JO_SH2_TCR0                (*(volatile unsigned int *)0xFFFFFF88)
+# define JO_SH2_TCR0                (*(volatile unsigned int *)JO_SH2_REGISTER(0xFF88))
 /** @brief DMA controller channel 0: channel control register */
-# define JO_SH2_CHCR0               (*(volatile unsigned int *)0xFFFFFF8C)
+# define JO_SH2_CHCR0               (*(volatile unsigned int *)JO_SH2_REGISTER(0xFF8C))
 /** @brief DMA controller: operation register */
-# define JO_SH2_DMAOR               (*(volatile unsigned int *)0xFFFFFFB0)
+# define JO_SH2_DMAOR               (*(volatile unsigned int *)JO_SH2_REGISTER(0xFFB0))
 /** @brief CHCR: destination address incremented */
 # define JO_SH2_CHCR_DEST_INCREMENT (1 << 14)
 /** @brief CHCR: source address incremented */
@@ -912,8 +971,13 @@ static  __jo_force_inline void      jo_cpu_pause(void)
 # define JO_SH2_CHCR_ENABLE         (1 << 0)
 /** @brief DMAOR: DMA enabled for all the channels */
 # define JO_SH2_DMAOR_ENABLE        (1 << 0)
+# ifndef JO_PC
 /** @brief Cache: associative purge of the line of an address (write 0 at JO_SH2_CACHE_PURGE_AREA | address) */
-# define JO_SH2_CACHE_PURGE_AREA    (0x40000000)
+#  define JO_SH2_CACHE_PURGE_AREA   (0x40000000)
+# else
+/* (no cache to purge: AREA | address is a place of its own, whatever the address) */
+#  define JO_SH2_CACHE_PURGE_AREA   1 ? (unsigned int)(__SIZE_TYPE__)&__jo_pc_purged : 0
+# endif
 /** @brief Cache: line size */
 # define JO_SH2_CACHE_LINE_SIZE     (16)
 /** @brief Cache: size (bytes) */
@@ -1128,11 +1192,16 @@ static  __jo_force_inline void      jo_cpu_pause(void)
  */
 # define JO_IS_PTR_IN_B_BUS(PTR)                    ((((unsigned int)(PTR)) & 0x07FFFFFFu) - JO_B_BUS < JO_B_BUS_END - JO_B_BUS)
 
+#ifdef JO_PC
+// (the program is out of the Work RAM, always)
+# define JO_IS_PTR_INSIDE_USER_RAM_AREA(PTR)        ((void)(PTR), 1)
+#else
 /** @brief Check if the pointer is inside user area WORK RAM
  *  @param PTR Pointer
  */
 # define JO_IS_PTR_INSIDE_USER_RAM_AREA(PTR)        (((unsigned int)(PTR)) >= JO_WORK_RAM_USER_PROGRAM_AND_DATA && \
                                                     ((unsigned int)(PTR)) < JO_WORK_RAM_USER_PROGRAM_AND_DATA_END)
+#endif
 
 /** @brief Check if the array is inside user area WORK RAM
  *  @param ARRAY An array like char[256]

@@ -1783,6 +1783,9 @@ static __jo_force_inline int                jo_3d_morph_lerp(const short **first
     const short                             *coefficients = weights;
     int                                     value;
 
+#ifdef JO_PC
+    value = *p++ * coefficients[0] + *q++ * coefficients[1];
+#else
     __asm__ ("clrmac\n\t"
              "mac.w @%1+, @%3+\n\t"
              "mac.w @%2+, @%3+\n\t"
@@ -1790,6 +1793,7 @@ static __jo_force_inline int                jo_3d_morph_lerp(const short **first
              : "=r" (value), "+&r" (p), "+&r" (q), "+&r" (coefficients)
              : "m" (*(const short (*)[2])weights)
              : "mach", "macl", "memory");
+#endif
     *first = p;
     *second = q;
     return (value);

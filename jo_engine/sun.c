@@ -27,6 +27,9 @@
 */
 
 #include "jo/jo.h"
+#ifdef JO_PC
+# include "jo/pc.h"
+#endif
 
 #ifdef JO_COMPILE_WITH_3D_SUPPORT
 
@@ -116,6 +119,10 @@ void                        jo_sun_update(jo_sun * const sun, const jo_angle hea
     int                     half_width;
 
     place_sun(sun, heading, look_down);
+#ifdef JO_PC
+    if (sun->seen)
+        __jo_pc_sun_seen(sun->x, sun->y);
+#endif
     JO_ZERO(want);
     half_width = jo_core_get_screen_width() / 2;
     if (sun->seen && JO_ABS(sun->x - half_width) < half_width - 10 && sun->y > 10 && (hidden == JO_NULL || !hidden()))

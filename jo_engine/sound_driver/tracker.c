@@ -307,6 +307,7 @@ static unsigned short               song_break_row;
 static unsigned char                song_row_delay;
 static unsigned char                song_row_repeats;
 
+#ifndef JO_PC
 /** @brief u32 / u16 with divu (the quotient must fit in 16 bits) */
 static inline unsigned short        div_u32_u16(unsigned long n, unsigned short d)
 {
@@ -340,6 +341,13 @@ static inline unsigned long         mul_u16(unsigned short a, unsigned short b)
     __asm__("mulu.w %1, %0" : "+d"(r) : "dm"(b));
     return (r);
 }
+
+#else
+static inline unsigned short        div_u32_u16(unsigned long n, unsigned short d) { return ((unsigned short)(n / d)); }
+static inline short                 div_s32_s16(long n, short d) { return ((short)(n / d)); }
+static inline long                  mul_s16(short a, short b) { return ((long)a * b); }
+static inline unsigned long         mul_u16(unsigned short a, unsigned short b) { return ((unsigned long)a * b); }
+#endif
 
 /** @brief The global volume or the volume of the song changed: the total levels computed again */
 static void                         song_mix_changed(void)
@@ -1381,7 +1389,7 @@ static void                         song_start(const unsigned long address, cons
 
     if (song_state == SONG_PLAYING || song_state == SONG_PAUSED)
         song_silence();
-    song = (const volatile unsigned char *)address;
+    song = (const volatile unsigned char *)RAM_AT(address);
     song_channels = song[4] > TRACKER_CHANNELS ? TRACKER_CHANNELS : song[4];
     song_orders = song[5];
     song_flags = song[7];

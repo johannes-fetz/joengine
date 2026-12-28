@@ -553,6 +553,13 @@ int                             __jo_floats_to_fixed_scaled(const float * const 
     return (shift);
 }
 
+#ifdef JO_PC
+float                           jo_atan2f_rad(const float y, const float x)
+{
+    return ((float)__builtin_atan2(y, x));
+}
+#endif
+
 jo_angle                        __jo_atan2_floats(const float y, const float x)
 {
     float                       in[2];
@@ -565,10 +572,12 @@ jo_angle                        __jo_atan2_floats(const float y, const float x)
     return (jo_atan2_fixed(out[0], out[1]));
 }
 
+#ifndef JO_PC
 float                           jo_atan2f_rad(const float y, const float x)
 {
     return (jo_fixed2float(__jo_angle_to_fixed_rad(__jo_atan2_floats(y, x))));
 }
+#endif
 
 void                        jo_planar_rotate(const jo_pos2D * const point, const jo_pos2D * const origin, const int angle, jo_pos2D * const result)
 {
@@ -670,6 +679,16 @@ void            jo_vector_fixed_compute_bezier_point(const jo_fixed t, jo_vector
     jo_vector_fixed_add(result, &p3, result);
 }
 
+#ifdef JO_PC
+jo_fixed        jo_vector_fixed_length(const jo_vector_fixed * const a)
+{
+    const double    x = a->x;
+    const double    y = a->y;
+    const double    z = a->z;
+
+    return ((jo_fixed)__builtin_sqrt(x * x + y * y + z * z));
+}
+#else
 jo_fixed        jo_vector_fixed_length(const jo_vector_fixed * const a)
 {
     unsigned long long  square;
@@ -714,6 +733,7 @@ jo_fixed        jo_vector_fixed_length(const jo_vector_fixed * const a)
     // (the root shifted back by a product: a variable shift is a loop of libgcc, ___ashlsi3_r0)
     return ((jo_fixed)(jo_sqrt((unsigned int)square) * __jo_bits[k]));
 }
+#endif
 
 void            jo_vector_fixed_normalize(const jo_vector_fixed * const a, jo_vector_fixed * const result)
 {
@@ -746,8 +766,12 @@ jo_fixed        jo_vector_fixed_direction(const jo_pos3D_fixed * const from, con
     const jo_fixed  dz = to->z - from->z;
     jo_fixed        length;
 
+#ifdef JO_PC
+    length = jo_vector_fixed_length(&(const jo_vector_fixed){.x = dx, .y = dy, .z = dz});
+#else
     length = jo_int2fixed((int)jo_sqrt((unsigned int)(jo_fixed2int(dx) * jo_fixed2int(dx) + jo_fixed2int(dy) * jo_fixed2int(dy) +
                                                       jo_fixed2int(dz) * jo_fixed2int(dz))));
+#endif
     if (length < JO_FIXED_1)
         return (0);
     dir->x = jo_fixed_div(dx, length);
@@ -884,7 +908,7 @@ jo_fixed                jo_fixed_sqrt(jo_fixed value)
     JO_SH2_DVSR = (int)y;
     JO_SH2_DVDNTH = (int)(v >> 16);
     JO_SH2_DVDNTL = (int)(v << 16);
-    y = (y + (unsigned int)JO_SH2_DVDNTL) >> 1;
+    y = (y + (unsigned int)JO_SH2_QUOTIENT) >> 1;
     // (y >= the integer part of the root, 1 more at most)
     square = (unsigned long long)y * y;
     if ((unsigned int)(square >> 32) > (v >> 16) ||
@@ -938,7 +962,7 @@ unsigned int        jo_sqrt(unsigned int value)
     JO_SH2_DVSR = (int)y;
     JO_SH2_DVDNTH = 0;
     JO_SH2_DVDNTL = (int)v;
-    y = (y + (unsigned int)JO_SH2_DVDNTL) >> 1;
+    y = (y + (unsigned int)JO_SH2_QUOTIENT) >> 1;
     // (y >= the integer part of the root, 1 more at most: y * y overflows only when y = 65536)
     if (y > 0xFFFF || y * y > v)
         --y;
@@ -970,12 +994,18 @@ jo_fixed        jo_fixed_rsqrt(jo_fixed value)
     JO_SH2_DVSR = (int)root;
     JO_SH2_DVDNTH = 1;
     JO_SH2_DVDNTL = (int)(root >> 1);
-    return ((jo_fixed)JO_SH2_DVDNTL);
+    return ((jo_fixed)JO_SH2_QUOTIENT);
 }
 
 /*
 ** Wikipedia implementation : https://en.wikipedia.org/wiki/Fast_inverse_square_root
 */
+#ifdef JO_PC
+float               jo_rsqrt(float value)
+{
+    return (value < __FLT_MIN__ ? __FLT_MAX__ : (float)(1.0 / __builtin_sqrt(value)));
+}
+#else
 float               jo_rsqrt(float value)
 {
     unsigned int    bits;
@@ -997,6 +1027,7 @@ float               jo_rsqrt(float value)
     }
     return (__jo_float_scale2(jo_fixed2float(jo_fixed_div(JO_FIXED_1, jo_fixed_sqrt(m))), -exponent / 2));
 }
+#endif
 
 /*
 ** The vectors and the matrices of floats: converted to fixed numbers, computed with them (see math.h)
@@ -1070,6 +1101,25 @@ void jo_vectorf_divs(const jo_vectorf * const a, const float s, jo_vectorf * con
     result->z = jo_fixed2float(__jo_fixed_div_or_max(jo_float2fixed(a->z), fs));
 }
 
+#ifdef JO_PC
+float  jo_vectorf_length(const jo_vectorf * const a)
+{
+    return ((float)__builtin_sqrt((double)a->x * a->x + (double)a->y * a->y + (double)a->z * a->z));
+}
+
+float  jo_vectorf_dot(const jo_vectorf * const a, const jo_vectorf * const b)
+{
+    return ((float)((double)a->x * b->x + (double)a->y * b->y + (double)a->z * b->z));
+}
+
+void jo_vectorf_normalize(const jo_vectorf * const a, jo_vectorf * const result)
+{
+    const double    length = __builtin_sqrt((double)a->x * a->x + (double)a->y * a->y + (double)a->z * a->z);
+    const double    by = length > 0 ? 1 / length : 0;
+
+    *result = (jo_vectorf){.x = (float)(a->x * by), .y = (float)(a->y * by), .z = (float)(a->z * by)};
+}
+#else
 float  jo_vectorf_length(const jo_vectorf * const a)
 {
     jo_vector_fixed     f;
@@ -1101,6 +1151,7 @@ void jo_vectorf_normalize(const jo_vectorf * const a, jo_vectorf * const result)
     jo_vector_fixed_normalize(&f, &f);
     __jo_vector_fixed_to_float(&f, 0, result);
 }
+#endif
 
 void jo_vectorf_proj(const jo_vectorf * const v, const jo_vectorf * const onto, jo_vectorf * const result)
 {
@@ -1244,7 +1295,7 @@ void jo_matrixf_perspective(const float vertical_field_of_view_in_deg, const flo
         JO_SH2_DVSR = n - f;
         JO_SH2_DVDNTH = (int)(numerator >> 32);
         JO_SH2_DVDNTL = (int)numerator;
-        m.m32 = (jo_fixed)JO_SH2_DVDNTL;
+        m.m32 = (jo_fixed)JO_SH2_QUOTIENT;
     }
     m.m23 = -JO_FIXED_1;
     m.m33 = 0;

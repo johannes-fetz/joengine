@@ -135,6 +135,7 @@ namespace std
 #endif
 }
 
+#ifndef JO_PC // (a PC has its own)
 extern "C"
 {
     /** @brief The C++ compiler gives its address to __cxa_atexit() */
@@ -166,6 +167,7 @@ extern "C"
             ;
     }
 }
+#endif
 
 /*
 ** END OF FILE

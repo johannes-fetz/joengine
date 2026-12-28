@@ -287,6 +287,10 @@ bool                        __jo_vdp1_draw_sprite_hv(const jo_vdp1_sprite_positi
  *  @param attr Sprite attribute
  *  @return false if the sprite is not visible or if the command table is full
  */
+#ifdef JO_PC
+/* (the sprite drawn stands in the 3D: its depth is the real one) */
+extern bool                 __jo_pc_stands;
+#endif
 bool                        __jo_vdp1_draw_sprite_4p(const jo_pos2D_fixed * const points, const jo_fixed z, const jo_vdp1_sprite_attribute * const attr);
 void                        __jo_vdp1_draw_color_rectangle(int left, int top, int right, int bottom, const jo_fixed z,
                                                            const jo_vdp1_sprite_attribute * const attr);

@@ -51,7 +51,7 @@ extern bool    __jo_core_started;
 /** @brief The error screen (or the handler of jo_core_set_error_handler()) (Internal usage): out of the hot code, one copy */
 void    __jo_core_error(char *message, const char *function) __attribute__((cold, noinline));
 
-#ifdef JO_COMPILE_WITH_PRINTF_SUPPORT
+#if defined(JO_COMPILE_WITH_PRINTF_SUPPORT) && !defined(JO_PC)
 /** @brief The error screen of the CPU exceptions (Internal usage): JO_DEBUG and the printf module (it shows the registers) */
 # define JO_CORE_EXCEPTION_SCREEN
 #endif
@@ -125,7 +125,11 @@ const void  *__jo_memory_check(unsigned int * const previous);
  */
 static  __jo_force_inline void      __jo_core_pause(void)
 {
+#ifdef JO_PC
+    __jo_pc_wait_vblank();
+#else
     jo_cpu_pause();
+#endif
 }
 
 #ifdef JO_COMPILE_WITH_DUAL_CPU_SUPPORT
@@ -193,7 +197,12 @@ static  __jo_force_inline unsigned int  __jo_core_get_sr(void)
 {
     unsigned int                    sr;
 
+#ifdef JO_PC
+    // (the interrupts only happen in the waits: nothing to mask)
+    sr = 0;
+#else
     __asm__ volatile ("stc sr, %0" : "=r" (sr));
+#endif
     return (sr);
 }
 
@@ -204,9 +213,14 @@ static  __jo_force_inline bool      __jo_core_on_slave_cpu(void)
 {
     unsigned int                    sp;
 
+#ifdef JO_PC
+    (void)sp;
+    return (false);
+#else
     __asm__ volatile ("mov r15, %0" : "=r" (sp));
     sp &= ~JO_CACHE_THROUGH(0);
     return (sp >= JO_WORK_RAM_HIGH && sp <= JO_WORK_RAM_SLAVE_STACK_TOP);
+#endif
 }
 
 /** @brief Set CPU status register (Internal usage)
@@ -214,7 +228,11 @@ static  __jo_force_inline bool      __jo_core_on_slave_cpu(void)
  */
 static  __jo_force_inline void      __jo_core_set_sr(const unsigned int sr)
 {
+#ifdef JO_PC
+    (void)sr;
+#else
     __asm__ volatile ("ldc %0, sr" : : "r" (sr) : "memory");
+#endif
 }
 
 /** @brief true while jo_core_run() runs the callbacks of a frame (Internal usage, see __jo_vdp2_end_frame()) */

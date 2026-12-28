@@ -53,6 +53,12 @@
 #include "internal/vdp2.h"
 #include "internal/sprites.h"
 #include "internal/profile.h"
+#ifdef JO_PC
+static int                              jo_pc_game_width_2(void) { return (__jo_tate_width_2()); }
+# undef __jo_tate_width_2
+# define __jo_tate_width_2()            jo_pc_game_width_2()
+# define __jo_screen                    __jo_3d_screen
+#endif
 
 /*
 ** Commands are collected in work RAM during the frame with a depth value.
@@ -70,12 +76,20 @@
 /*
 ** INTERNAL MACROS
 */
+#ifndef JO_VDP1_TABLE_A_OFFSET
 /** @brief VRAM offset of the command table A */
 # define JO_VDP1_TABLE_A_OFFSET             (0x00020)
 /** @brief VRAM offset of the command table B */
 # define JO_VDP1_TABLE_B_OFFSET             (0x08000)
+/** @brief End of the command table B */
+# define JO_VDP1_TABLE_B_END_OFFSET         (JO_VDP1_TEXTURE_DEF_BASE_ADDRESS)
+/** @brief The most commands a table can hold, with a margin */
+# define JO_VDP1_MOST_COMMANDS              (1000)
+/** @brief Command link: the VRAM address divided by 8 */
+# define JO_VDP1_LINK_SHIFT                 (3)
+#endif
 /* (JO_VDP1_MAX_COMMANDS: see jo/vdp1_command_pipeline.h. The command tables A and B of the VRAM hold 1023 commands) */
-_Static_assert(JO_VDP1_MAX_COMMANDS >= 64 && JO_VDP1_MAX_COMMANDS <= 1000, "JO_VDP1_MAX_COMMANDS: 64 to 1000");
+_Static_assert(JO_VDP1_MAX_COMMANDS >= 64 && JO_VDP1_MAX_COMMANDS <= JO_VDP1_MOST_COMMANDS, "JO_VDP1_MAX_COMMANDS: 64 to JO_VDP1_MOST_COMMANDS");
 /* (bigger tables (table B from 0x0A800 or 0x0C000, the textures after them, JO_VDP1_TEXTURE_DEF_BASE_ADDRESS): the
 ** a big level fills the VDP1 VRAM, the textures moved by 32 KB don't fit any more ("Out of sprite memory"). The tables
 ** stay in the first 64 KB) */
@@ -154,8 +168,8 @@ static short                            __jo_vdp1_extra_width = 0;
 # define JO_VDP1_ERASE_AREA(X_UNIT, BOTTOM)       ((((__jo_screen.width + __jo_vdp1_extra_width) / (X_UNIT)) << 9) | ((BOTTOM) - 1))
 /** @brief Default Z limit of a window (no limit) */
 # define JO_VDP1_NO_Z_LIMIT                 (0x7fff0000)
-/** @brief Command link: the VRAM address divided by 8 */
-# define JO_VDP1_LINK(OFFSET)               ((OFFSET) >> 3)
+/** @brief Command link to a VRAM offset */
+# define JO_VDP1_LINK(OFFSET)               ((OFFSET) >> JO_VDP1_LINK_SHIFT)
 /** @brief Radix sort: 256 buckets per byte */
 # define JO_VDP1_RADIX                      (256)
 # define JO_VDP1_INSERTION_SORT_LIMIT       (12)
@@ -352,14 +366,21 @@ static unsigned short                   __jo_vdp1_sort_b[JO_VDP1_MAX_COMMANDS] J
 static jo_vdp1_command                  __jo_vdp1_dma_commands[JO_VDP1_DMA_END_COMMAND + 1] __attribute__((aligned(16))) JO_WORK_RAM_ENGINE_WORK_SECTION;
 /** @brief Indirect table of the SCU DMA: byte count, VRAM address, source address (one entry per command at most, see
  *  jo_vdp1_dma_add()). The table is aligned on a boundary of its size (rounded up to a power of 2) */
-# define JO_VDP1_DMA_ENTRIES                ((JO_VDP1_TEXTURE_DEF_BASE_ADDRESS - JO_VDP1_TABLE_B_OFFSET) / 32 + 2)
+# define JO_VDP1_DMA_ENTRIES                ((JO_VDP1_TABLE_B_END_OFFSET - JO_VDP1_TABLE_B_OFFSET) / 32 + 2)
 # define JO_VDP1_DMA_TABLE_SIZE             (JO_VDP1_DMA_ENTRIES * 3 * sizeof(unsigned int))
 /** @brief Alignment of the indirect table (bigger command tables: a bigger alignment, the SCU DMA reads wrong entries else) */
 # define JO_VDP1_DMA_TABLE_ALIGNMENT        (JO_VDP1_DMA_TABLE_SIZE <= 8192 ? 8192 : (JO_VDP1_DMA_TABLE_SIZE <= 16384 ? 16384 : 32768))
+#ifndef JO_PC
 _Static_assert(JO_VDP1_DMA_TABLE_SIZE <= 32768, "Indirect table of the SCU DMA too big");
+#endif
 /** @brief The indirect table, in the memory of jo_malloc() (see __jo_vdp1_init()): in the program, its alignment moved the
  *  end of the engine work area by up to 16 KB at once (a program a few bytes bigger did not fit any more) */
+#ifdef JO_PC
+static unsigned int                     __jo_vdp1_dma_memory[JO_VDP1_DMA_ENTRIES * 3];
+static unsigned int                     *__jo_vdp1_dma_table = __jo_vdp1_dma_memory;
+#else
 static unsigned int                     *__jo_vdp1_dma_table = JO_NULL;
+#endif
 /* Radix sort counters (not on the stack: the stack of the slave CPU is small) */
 /* (16 bits: after the prefix sum a counter holds a byte offset, up to JO_VDP1_MAX_COMMANDS x 2, read by mov.w with its
    sign: under 32768) */
@@ -468,8 +489,14 @@ static  __jo_force_inline int           jo_bus_cpu(void)
 {
     unsigned int                        sp;
 
+#ifdef JO_PC
+    // (one CPU: the jobs of the slave CPU run on it)
+    (void)sp;
+    return (0);
+#else
     __asm__ volatile ("mov r15, %0" : "=r" (sp));
     return ((sp & 0x000FFFFF) < 0x4000 ? 1 : 0);
+#endif
 }
 
 void                                    __jo_bus_begin(void)
@@ -701,7 +728,7 @@ void                                    __jo_vdp1_clear_frame_buffers(void)
         JO_VDP1_FBCR = JO_VDP1_FBCR_MANUAL_CHANGE;
         vblanks = jo_core_get_vblank_count();
         while (jo_core_get_vblank_count() == vblanks)
-            ;
+            JO_HARDWARE_WAIT();
     }
     JO_VDP1_FBCR = JO_VDP1_INTERLACE ? JO_VDP1_FBCR_DOUBLE_INTERLACE : (JO_VDP1_MANUAL_CHANGE ? JO_VDP1_FBCR_MANUAL : 0);
 }
@@ -726,7 +753,7 @@ void                                    __jo_vdp1_init(void)
     // (the high work RAM: the SCU DMA can't read the low work RAM; the bytes skipped for the alignment stay free)
     if (__jo_vdp1_dma_table == JO_NULL)
         __jo_vdp1_dma_table = (unsigned int *)jo_malloc_aligned(JO_VDP1_DMA_TABLE_SIZE, JO_VDP1_DMA_TABLE_ALIGNMENT);
-#ifdef JO_DEBUG
+#if defined(JO_DEBUG) && !defined(JO_PC)
     if (__jo_vdp1_dma_table == JO_NULL || !JO_IS_PTR_IN_HIGH_WORK_RAM(__jo_vdp1_dma_table))
         jo_core_error("No high work RAM for the DMA table of the VDP1");
 #endif
@@ -766,6 +793,10 @@ void                                    __jo_vdp1_init(void)
     JO_ZERO(__jo_vdp1_frames_sent);
     JO_ZERO(JO_SHARED(__jo_vdp1_frames_done));
 #endif
+#ifdef JO_PC
+    __jo_pc_widen();
+    __jo_vdp1_system_clip_right = __jo_screen.width - 1;
+#endif
     // Default window: whole screen
     for (JO_ZERO(i); i < JO_VDP1_WINDOW_COUNT; ++i)
     {
@@ -793,6 +824,7 @@ void                                    __jo_vdp1_set_screen_mode(void)
 {
     int                                 i;
 
+    __jo_pc_widen();
     for (JO_ZERO(i); i < JO_VDP1_WINDOW_COUNT; ++i)
     {
         __jo_vdp1_windows[i].left = 0;
@@ -838,7 +870,7 @@ static int                              __jo_vdp1_last_count = 0;
 
 int                                     jo_vdp1_command_count(void)
 {
-    return (__jo_vdp1_last_count);
+    return (__jo_pc_commands(__jo_vdp1_last_count));
 }
 
 int                                     __jo_vdp1_frame_command_count(void)
@@ -852,7 +884,7 @@ int                                     __jo_vdp1_frame_command_count(void)
 
 int                                     jo_vdp1_frame_command_count(void)
 {
-    return (__jo_vdp1_frame_command_count());
+    return (__jo_pc_commands(__jo_vdp1_frame_command_count()));
 }
 
 int                                     jo_vdp1_command_max(void)
@@ -1034,6 +1066,7 @@ extern void                             __jo_vdp1_radix_scatter_byte(const unsig
  */
 extern void                             __jo_vdp1_radix_scatter_high(const unsigned short *keys, const unsigned short *in, const unsigned short *end,
                                                                      unsigned short *high, unsigned short *out);
+#ifndef JO_PC
 __asm__(
 "    .text\n"
 "    .align 2\n"
@@ -1095,6 +1128,7 @@ __asm__(
 "    rts\n"
 "    nop\n"
 );
+#endif
 
 /** @brief Check an aligned, nonempty array for equal entries, two at a time. */
 static bool                             jo_vdp1_all_equal(const unsigned short * const values, const unsigned int count)
@@ -1388,6 +1422,9 @@ static void                             jo_vdp1_add_off_screen_box(const jo_vdp1
         y0 = w->top;
         y1 = w->bottom;
     }
+#ifdef JO_PC
+    x1 = JO_MIN(x1, JO_VDP1_FB_WIDTH - 1);     // (what a wide screen has more isn't copied)
+#endif
     x0 = JO_MAX(x0 - left, 0);
     x1 -= left;
     y1 = JO_MIN(y1, JO_VDP1_OFF_SCREEN_ROWS - 1);
@@ -1491,6 +1528,7 @@ typedef struct
 extern void                             __jo_vdp1_build_dma(const unsigned short *order, const unsigned short *end, jo_vdp1_dma_build * const b);
 
 /* DMA_ENTRY: transfer r2 bytes from r1 to r13, merging consecutive sources. */
+#ifndef JO_PC
 __asm__(
 "    .macro DMA_ENTRY\n"
 "    cmp/eq r1, r11\n"
@@ -1605,6 +1643,7 @@ __asm__(
 "    rts\n"
 "    mov.l @r15+, r8\n"
 );
+#endif
 
 /** @brief Check if the SCU DMA copies a command table into the VRAM
  *  @return true until the end of the copy
@@ -1719,7 +1758,7 @@ static void                             jo_vdp1_send_frame(void *argument)
     // The previous table must be given to the VDP1 (at a VBLANK) before this one (and the SCU DMA must have copied it:
     // the indirect table and the headers are used again)
     while (JO_SHARED(__jo_vdp1_pending_table) || jo_vdp1_dma_busy())
-        ;
+        JO_HARDWARE_WAIT();
 
     // 1-cycle mode: the table we are about to fill may still be read by the VDP1 if the jump to the
     // other table was changed after the VDP1 started this field: wait for the end of
@@ -1730,7 +1769,7 @@ static void                             jo_vdp1_send_frame(void *argument)
     {
         field = JO_SHARED(__jo_vdp1_flip_field);
         while ((JO_VDP1_EDSR & JO_VDP1_EDSR_CURRENT_END) == 0 && JO_SHARED(__jo_vdp1_vblank_fields) == field)
-            ;
+            JO_HARDWARE_WAIT();
     }
     jo_profile_end(JO_PROFILE_VDP1_WAIT);
     jo_profile_begin(JO_PROFILE_VDP1_COPY);
@@ -1739,7 +1778,7 @@ static void                             jo_vdp1_send_frame(void *argument)
     dma = __jo_vdp1_dma_table;
     JO_ZERO(entries);
     // Keep room for the end command
-    limit = ((table == JO_VDP1_TABLE_A_OFFSET) ? JO_VDP1_TABLE_B_OFFSET : JO_VDP1_TEXTURE_DEF_BASE_ADDRESS) - sizeof(jo_vdp1_command);
+    limit = ((table == JO_VDP1_TABLE_A_OFFSET) ? JO_VDP1_TABLE_B_OFFSET : JO_VDP1_TABLE_B_END_OFFSET) - sizeof(jo_vdp1_command);
     // Update the coordinates in the window headers.
     for (window = 0; window < JO_VDP1_WINDOW_COUNT + (int)frame->window_change_count; ++window)
         jo_vdp1_make_header(&__jo_vdp1_dma_commands[window * JO_VDP1_HEADER_COMMANDS], frame, window);
@@ -1879,11 +1918,15 @@ static void                             jo_vdp1_send_frame(void *argument)
     // the slave CPU copied by the DMA controller of this CPU during the sort, see jo_3d_slave_copy_job(): finished)
     jo_dma_wait();
     jo_bus_begin_copy();
+#ifdef JO_PC
+    __jo_pc_scu_dma(dma);
+#else
     JO_SCU_DMA_ENABLE(JO_VDP1_SCU_DMA_LEVEL) = 0;
     JO_SCU_DMA_WRITE(JO_VDP1_SCU_DMA_LEVEL) = (unsigned int)dma;
     JO_SCU_DMA_ADD(JO_VDP1_SCU_DMA_LEVEL) = JO_SCU_DMA_ADD_READ4_WRITE2;
     JO_SCU_DMA_MODE(JO_VDP1_SCU_DMA_LEVEL) = JO_SCU_DMA_MODE_INDIRECT;
     JO_SCU_DMA_ENABLE(JO_VDP1_SCU_DMA_LEVEL) = JO_SCU_DMA_ENABLE_START;
+#endif
     jo_bus_end_copy();
     JO_SHARED(__jo_vdp1_next_table) = (table == JO_VDP1_TABLE_A_OFFSET) ? JO_VDP1_TABLE_B_OFFSET : JO_VDP1_TABLE_A_OFFSET;
     jo_profile_end(JO_PROFILE_VDP1_COPY);
@@ -1961,7 +2004,7 @@ static  __jo_force_inline void          jo_vdp1_wait_frames_sent(void)
 {
 #ifdef JO_COMPILE_WITH_DUAL_CPU_SUPPORT
     while (__jo_vdp1_frames_sent != JO_SHARED(__jo_vdp1_frames_done))
-        ;
+        JO_HARDWARE_WAIT();
 #endif
 }
 
@@ -2009,6 +2052,9 @@ static void                             jo_vdp1_check_copy_lists(const __jo_vram
 
 void                                    __jo_scu_dma_copy_to_vram(const void * const src, void * const dest, const unsigned int size)
 {
+#ifdef JO_PC
+    jo_memcpy(dest, src, size);
+#else
     unsigned int                        done;
     unsigned int                        piece;
     bool                                in_vblank;
@@ -2049,6 +2095,7 @@ void                                    __jo_scu_dma_copy_to_vram(const void * c
     if (!in_vblank || jo_vdp1_is_vblank_left(JO_VDP2_COPY_CHECK_LINES))
         __jo_check_vram_copy(src, dest, size);
 #endif
+#endif
 }
 
 __jo_vram_copy_list                     *__jo_vram_copy_add(__jo_vram_copy_list *list, const void * const src, void * const dest, unsigned int size)
@@ -2080,6 +2127,10 @@ void                                    __jo_scu_dma_copy_lists_to_vram(const __
 {
     int                                 i;
 
+#ifdef JO_PC
+    for (JO_ZERO(i); i < count; ++i)
+        __jo_pc_scu_dma((const unsigned int *)lists[i].parts);
+#else
 #ifdef JO_DEBUG
     // (without an end, the SCU goes on with what is after the list, anywhere in the memory)
     for (JO_ZERO(i); i < count; ++i)
@@ -2113,6 +2164,7 @@ void                                    __jo_scu_dma_copy_lists_to_vram(const __
     if (jo_vdp1_is_vblank_left(JO_VDP2_COPY_CHECK_LINES))
         jo_vdp1_check_copy_lists(lists, count);
 #endif
+#endif
 }
 
 bool                                    __jo_vdp1_copy_texture(const void * const src, void * const dest, const unsigned int size)
@@ -2141,7 +2193,7 @@ void                                    __jo_vdp1_end_frame(void)
     {
         jo_vdp1_wait_frames_sent();
         while (JO_SHARED(__jo_vdp1_pending_table) || jo_vdp1_dma_busy())
-            ;
+            JO_HARDWARE_WAIT();
         jo_vdp1_measure_vblank_erase();
     }
     frame = __jo_vdp1_frame;
@@ -2172,7 +2224,7 @@ void                                    __jo_vdp1_end_frame(void)
     // (at 60 frames per second there is no field to wait for)
     if (JO_VDP1_PACED && JO_VDP1_MANUAL_CHANGE)
         while (JO_SHARED(__jo_vdp1_vblank_fields) - JO_SHARED(__jo_vdp1_frame_field) < __jo_core_framerate - 1)
-            ;
+            JO_HARDWARE_WAIT();
 #ifdef JO_COMPILE_WITH_DUAL_CPU_SUPPORT
     if (__jo_core_is_slave_running())
     {
@@ -2190,15 +2242,15 @@ void                                    __jo_vdp1_end_frame(void)
             const unsigned int          tag = frame->tag;
 
             while (JO_SHARED(__jo_vdp1_pending_table) && JO_SHARED(__jo_vdp1_pending_tag) != tag)
-                ;
+                JO_HARDWARE_WAIT();
         }
         frame = (frame == &__jo_vdp1_frames[0]) ? &__jo_vdp1_frames[1] : &__jo_vdp1_frames[0];
         // The previous frame of this buffer must be in the VRAM (the slave CPU is usually done since a long time)
         while (__jo_vdp1_frames_sent - JO_SHARED(__jo_vdp1_frames_done) > 1)
-            ;
+            JO_HARDWARE_WAIT();
         // The SCU DMA may still read the buffer (or already copy the frame just sent: the wait is short)
         while (jo_vdp1_dma_busy())
-            ;
+            JO_HARDWARE_WAIT();
         JO_ZERO(frame->count);
         JO_ZERO(frame->window_change_count);
         __jo_vdp1_frame = frame;
@@ -2211,7 +2263,7 @@ void                                    __jo_vdp1_end_frame(void)
     jo_vdp1_send_frame(frame);
     // The SCU DMA reads the buffer of the frame
     while (jo_vdp1_dma_busy())
-        ;
+        JO_HARDWARE_WAIT();
     JO_ZERO(frame->count);
     JO_ZERO(frame->window_change_count);
 }
@@ -2224,10 +2276,10 @@ void                                    __jo_vdp1_set_framerate_mode(void)
     // The frames sent are in the VRAM (the slave CPU copies them), given to the VDP1 (at a VBLANK) and drawn
     jo_vdp1_wait_frames_sent();
     while (JO_SHARED(__jo_vdp1_pending_table) || jo_vdp1_dma_busy())
-        ;
+        JO_HARDWARE_WAIT();
     field = JO_SHARED(__jo_vdp1_vblank_fields);
     while ((JO_VDP1_EDSR & JO_VDP1_EDSR_CURRENT_END) == 0 && JO_SHARED(__jo_vdp1_vblank_fields) - field < 4)
-        ;
+        JO_HARDWARE_WAIT();
     sr = __jo_core_disable_interrupts();
     // 1 cycle: the VDP1 draws the last table again at each field; manual change: the image shown stays until the next
     // table is drawn (the next change of the frame buffers starts its drawing)
@@ -2394,6 +2446,7 @@ void                                    __jo_vdp1_wait_previous_table(const unsi
             JO_SHARED(__jo_vdp1_vblank_fields) != JO_SHARED(__jo_vdp1_flip_field) &&
             (JO_VDP1_EDSR & JO_VDP1_EDSR_CURRENT_END) != 0)
             return;
+        JO_HARDWARE_WAIT();
     }
 }
 
@@ -2414,6 +2467,20 @@ bool                                    __jo_vdp1_displayed_frame_changed(unsign
     *tag = JO_SHARED(__jo_vdp1_shown_tag);
     return (true);
 }
+
+#ifdef JO_PC
+int                                     __jo_pc_window_middle(const int axis)
+{
+    const jo_vdp1_window * const        w = &__jo_vdp1_windows[__jo_vdp1_current_window];
+
+    return (axis == 0 ? w->center_x : w->center_y);
+}
+
+unsigned int                            __jo_pc_shown_frame(void)
+{
+    return (__jo_vdp1_shown_tag);
+}
+#endif
 
 /** @brief A command as 8 words of 32 bits (ctrl | link, pmod | colr, srca | size, xa | ya, xb | yb, xc | yc, xd | yd,
  *  grda | reserved): the command table is in work RAM, the cache writes through, a 32 bits write costs a 16 bits write */
@@ -2602,6 +2669,11 @@ static  __jo_force_inline jo_fixed      jo_vdp1_perspective_scale(const jo_fixed
  *  @remarks A sprite without scale and rotation is drawn with a normal sprite command (faster and pixel perfect)
  *  @remarks Not inlined: one copy for all the sprites (about 0.7 KB of code)
  */
+#ifdef JO_PC
+/** @brief The command of the last sprite drawn by jo_vdp1_draw_sprite() */
+static jo_vdp1_command                  *__jo_pc_last_sprite;
+
+#endif
 static __attribute__((noinline)) bool   jo_vdp1_draw_sprite(const jo_fixed cx, const jo_fixed cy, const jo_fixed z, jo_fixed sx, jo_fixed sy,
                                                             const jo_angle angle, const jo_vdp1_sprite_attribute *attr)
 {
@@ -2647,6 +2719,9 @@ static __attribute__((noinline)) bool   jo_vdp1_draw_sprite(const jo_fixed cx, c
     }
     if ((cmd = jo_vdp1_new_command(z)) == JO_NULL)
         return (false);
+#ifdef JO_PC
+    __jo_pc_last_sprite = cmd;
+#endif
     words = JO_VDP1_COMMAND_WORDS(cmd);
     x0 = JO_FIXED_TO_INT(cx) - JO_DIV_BY_2(w);
     y0 = JO_FIXED_TO_INT(cy) - JO_DIV_BY_2(h);
@@ -2860,6 +2935,10 @@ void                                    __jo_vdp1_draw_color_points(const int * 
                            JO_VDP1_PACK((unsigned int)xy[6] + cx, (unsigned int)xy[7] + cy));
 }
 
+#ifdef JO_PC
+bool                                    __jo_pc_stands = false;
+
+#endif
 bool                                    __jo_vdp1_draw_sprite_4p(const jo_pos2D_fixed * const points, const jo_fixed z, const jo_vdp1_sprite_attribute * const attr)
 {
     jo_vdp1_command                     *cmd;
@@ -2881,6 +2960,9 @@ bool                                    __jo_vdp1_draw_sprite_4p(const jo_pos2D_
     p2 = JO_VDP1_PACK(JO_FIXED_TO_INT(cx + points[2].x), JO_FIXED_TO_INT(cy + points[2].y));
     p3 = JO_VDP1_PACK(JO_FIXED_TO_INT(cx + points[3].x), JO_FIXED_TO_INT(cy + points[3].y));
     jo_vdp1_write_packed_4p(cmd, attr, p0, p1, p2, p3);
+#ifdef JO_PC
+    cmd->reserved = __jo_pc_stands ? (unsigned short)__jo_pc_sprite(points, JO_FIXED_TO_INT(cx), JO_FIXED_TO_INT(cy), z) : 0;
+#endif
     return (true);
 }
 
@@ -2918,6 +3000,9 @@ bool                                    __jo_vdp1_write_sprite_4p(jo_vdp1_comman
     words[4] = p1;
     words[5] = p2;
     words[6] = p3;
+#ifdef JO_PC
+    cmd->reserved = (unsigned short)__jo_pc_sprite(points, JO_FIXED_TO_INT(cx), JO_FIXED_TO_INT(cy), z);
+#endif
     return (true);
 }
 
@@ -2941,9 +3026,20 @@ bool                                    __jo_vdp1_draw_sprite_3d(const jo_vdp1_s
     if (scale < 0)
         scale = -scale;
     scale = jo_fixed_mult(scale, ps);
+#ifdef JO_PC
+    __jo_pc_last_sprite = JO_NULL;
+    if (!jo_vdp1_draw_sprite(jo_vdp1_window_center_x() + jo_fixed_mult(view.x, ps),
+                             jo_vdp1_window_center_y() + jo_fixed_mult(view.y, ps),
+                             view.z, scale, scale, __jo_tate_angle(angle), attr))
+        return (false);
+    if (__jo_pc_last_sprite != JO_NULL)
+        __jo_pc_last_sprite->reserved = (unsigned short)__jo_pc_sprite_far(view.z);
+    return (true);
+#else
     return (jo_vdp1_draw_sprite(jo_vdp1_window_center_x() + jo_fixed_mult(view.x, ps),
                                 jo_vdp1_window_center_y() + jo_fixed_mult(view.y, ps),
                                 view.z, scale, scale, __jo_tate_angle(angle), attr));
+#endif
 }
 
 void                                    jo_sprite_set_system_clipping_area(const unsigned int width, const unsigned int height)
@@ -3007,6 +3103,41 @@ static  __jo_force_inline bool          jo_vdp1_is_window_a_screen(void)
     return (__jo_vdp1_windows_apart || __jo_vdp1_current_window == JO_VDP1_OFF_SCREEN_WINDOW);
 }
 
+#ifdef JO_PC
+void                                    __jo_3d_screen_width_changed(void);
+
+void                                    __jo_pc_widen_again(void)
+{
+    const short                         was_width = __jo_screen.width;
+    const short                         was = __jo_screen.width_2;
+    short                               more;
+    int                                 i;
+
+    __jo_pc_widen();
+    more = (short)(__jo_screen.width_2 - was);
+    if (more == 0)
+        return;
+    for (JO_ZERO(i); i < JO_VDP1_WINDOW_COUNT; ++i)
+    {
+        jo_vdp1_window * const          w = &__jo_vdp1_windows[i];
+
+        if (i == JO_VDP1_OFF_SCREEN_WINDOW)
+            continue;
+        w->right = (short)(w->right + (w->right >= was_width - 1 ? 2 * more : more));
+        if (w->left > 0)
+            w->left = (short)(w->left + more);
+        w->center_x = (short)(w->center_x + more);
+        w->origin_x = w->screen ? w->left : 0;
+    }
+    __jo_vdp1_system_clip_right = __jo_screen.width - 1;
+# ifdef JO_COMPILE_WITH_3D_SUPPORT
+    __jo_3d_screen_width_changed();
+# endif
+    jo_vdp1_update_pre_clip_areas();
+    __jo_vdp1_set_registers();
+}
+#endif
+
 void                                    __jo_vdp1_set_window(const short left, const short top, const short right, const short bottom,
                                                              const short zlimit, const short center_x, const short center_y)
 {
@@ -3023,10 +3154,23 @@ void                                    __jo_vdp1_set_window(const short left, c
     __jo_vdp1_set_zlimits[__jo_vdp1_current_window] = JO_INT_TO_FIXED((jo_fixed)zlimit);
     w->zlimit = jo_vdp1_window_zlimit(__jo_vdp1_current_window, __jo_vdp1_set_zlimits[__jo_vdp1_current_window]);
     w->center_x = center_x;
+#ifdef JO_PC
+    // (its place on the screen of the game; what goes to a side of it goes on to the side of the wide screen)
+    if (__jo_vdp1_current_window != JO_VDP1_OFF_SCREEN_WINDOW)
+    {
+        w->left = (short)(left == 0 ? 0 : JO_MAX(left + __jo_pc_beside(), 0));
+        w->right = (short)(right == __jo_screen.width - 2 * __jo_pc_beside() - 1 ? __jo_screen.width - 1 : JO_MIN(right + __jo_pc_beside(), __jo_screen.width - 1));
+        w->center_x = (short)(center_x + __jo_pc_beside());
+    }
+#endif
     w->center_y = center_y;
     // (a clipped window of windows apart: its own screen, see jo_3d_window_clip())
     w->screen = w->clip_mode != 0 && jo_vdp1_is_window_a_screen();
+#ifdef JO_PC
+    w->origin_x = w->screen ? w->left : 0;
+#else
     w->origin_x = w->screen ? left : 0;
+#endif
     w->origin_y = w->screen ? top : 0;
     jo_vdp1_update_pre_clip_areas();
 }

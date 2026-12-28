@@ -142,6 +142,18 @@ void                    jo_add_memory_zone(unsigned char *ptr, unsigned int size
         return ;
     }
 #endif
+#ifdef JO_PC
+    // (a game that gives the low work RAM by its address on the Saturn: it is somewhere else here)
+    if (((unsigned int)ptr & 0x0FFFFFFF) - JO_PC_SATURN_LOW_RAM < JO_PC_LOW_RAM_SIZE)
+        ptr += JO_WORK_RAM_LOW - JO_PC_SATURN_LOW_RAM - ((unsigned int)ptr & 0x20000000);
+    // (its size worked out from that address too, "0x00200000 + SIZE - JO_LOW_WORK_RAM_FREE": as wrong as the address)
+    if ((unsigned int)ptr - JO_WORK_RAM_LOW < JO_PC_LOW_RAM_SIZE)
+    {
+        if (size_in_bytes > JO_PC_LOW_RAM_SIZE)
+            size_in_bytes += JO_WORK_RAM_LOW - JO_PC_SATURN_LOW_RAM;
+        size_in_bytes = JO_MIN(size_in_bytes, JO_WORK_RAM_LOW + JO_PC_LOW_RAM_SIZE - (unsigned int)ptr);
+    }
+#endif
     // (the functions of the low work RAM (JO_LOW_WORK_RAM_CODE, see jo.linker): a zone that starts on them starts after
     // them, a game that gives the low work RAM from 0x00200000 keeps working)
     if (((unsigned int)ptr & 0x0FFFFFFF) < ((unsigned int)JO_LOW_WORK_RAM_FREE & 0x0FFFFFFF) &&

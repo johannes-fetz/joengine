@@ -382,7 +382,13 @@ void                                jo_core_slave_init(void)
     JO_ZERO(__jo_slave_idle_time);
     JO_SLAVE_GIVE_UP = 0;
     __jo_slave_started = false;
-    for (attempt = 0; attempt < JO_SLAVE_START_ATTEMPTS && !JO_SLAVE_RUNNING; ++attempt)
+#ifdef JO_PC
+    // (one CPU: the jobs of the slave CPU are done by __jo_pc_slave_job(), for the rest as when the slave CPU doesn't start)
+    attempt = JO_SLAVE_START_ATTEMPTS;
+#else
+    attempt = 0;
+#endif
+    for (; attempt < JO_SLAVE_START_ATTEMPTS && !JO_SLAVE_RUNNING; ++attempt)
     {
         __jo_smpc_command(DisableSlaveCPU);
         // Boot ROM: slave entry point and stack
@@ -410,6 +416,10 @@ void                                __jo_core_add_slave_job(const jo_slave_job_f
 {
     unsigned int                    head;
 
+#ifdef JO_PC
+    __jo_pc_slave_job(function, argument);
+    return;
+#endif
     // The slave CPU didn't start: the job is done now by the master CPU
     if (!__jo_slave_started)
     {
@@ -488,6 +498,9 @@ void                               jo_core_wait_for_slave(void)
     start = jo_time_get_frc();
     JO_SLAVE_MASTER_WAITING = 1;
     JO_SLAVE_WAKE_UP = JO_SLAVE_WAKE_UP_VALUE;
+#ifdef JO_PC
+    __jo_pc_slave_finish();
+#endif
     done = JO_SLAVE_USER_DONE;
     added = JO_SLAVE_USER_ADDED;
     if (done != added)

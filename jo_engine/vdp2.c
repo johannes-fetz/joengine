@@ -630,6 +630,12 @@ static void                         jo_vdp2_commit(void)
         src = __jo_vdp2_shadow + index;
         dst = (volatile unsigned short *)JO_VDP2_REG + index;
         // SHLR puts the current dirty bit in T and advances the mask in one instruction.
+#ifdef JO_PC
+        (void)value;
+        for (; bits; bits >>= 1, ++src, ++dst)
+            if (bits & 1)
+                *dst = *src;
+#else
         __asm__ volatile ("1: shlr %[bits]\n"
                           "bf 2f\n"
                           "mov.w @%[src], %[value]\n"
@@ -641,6 +647,7 @@ static void                         jo_vdp2_commit(void)
                           : [bits] "+&r" (bits), [src] "+&r" (src), [dst] "+&r" (dst), [value] "=&r" (value)
                           :
                           : "t", "memory");
+#endif
     }
 }
 
@@ -1089,6 +1096,10 @@ int                                 __jo_vdp2_frame_lines(void)
 
 int                                 __jo_vdp2_vblank_line(void)
 {
+#ifdef JO_PC
+    // (the picture is made at the VBLANK, at once: the memory is free the rest of the time, and there is time for all)
+    return (JO_TV_HEIGHT);
+#else
     int                             line;
 
     if (!(JO_VDP2_TVSTAT & JO_VDP2_TVSTAT_VBLANK))
@@ -1097,6 +1108,7 @@ int                                 __jo_vdp2_vblank_line(void)
         return (JO_TV_HEIGHT);
     line = JO_VDP2_VCNT & JO_VDP2_VCNT_MASK;
     return (line > JO_VDP2_LINES_PAL ? line + __jo_vdp2_frame_lines() - JO_VDP2_VCNT_END : line);
+#endif
 }
 
 bool                                __jo_vdp2_is_vblank_needed(const void * const address)
@@ -1925,6 +1937,27 @@ static void                         jo_vdp2_frame_vblank(void)
         jo_dma_copy(pair_columns, __jo_vdp2_pair_depths->columns, sizeof(__jo_vdp2_pair_depths->columns));
 }
 
+#ifdef JO_PC
+_Bool                               __jo_pc_next_screens(unsigned short *registers, void *turned)
+{
+    const jo_vdp2_frame_state       *state;
+    unsigned int                    bits;
+    int                             n;
+    int                             i;
+
+    state = &__jo_vdp2_frame_states[__jo_vdp2_frame_first];
+    if (__jo_vdp2_frame_count == 0 || state->tag != __jo_pc_shown_frame() + 1 || state->pair_columns != JO_NULL)
+        return (false);
+    for (JO_ZERO(n), bits = state->dirty; bits; ++n, bits >>= 1)
+        if (bits & 1)
+            for (JO_ZERO(i); i < jo_vdp2_frame_register_count(n); ++i)
+                registers[jo_vdp2_frame_register_index(n) + i] = state->registers[jo_vdp2_frame_register_slot(n) + i];
+    if (state->rparams)
+        jo_memcpy(turned, state->rparam, 2 * JO_VDP2_RPARAM_SIZE);
+    return (true);
+}
+#endif
+
 void                                __jo_vdp2_set_colors(const unsigned int index, const jo_color * const colors, const int count)
 {
 #ifdef JO_DEBUG
@@ -2070,8 +2103,8 @@ static void                         jo_vdp2_make_coefficient_entries(void *addr,
         {
             // 32 bits / 32 bits with the division unit (the values are positive)
             JO_SH2_DVSR = d;
-            JO_SH2_DVDNT = JO_INT_TO_FIXED(JO_VDP2_KTABLE_SCALE);
-            q = (unsigned int)JO_SH2_DVDNTL;
+            JO_SH2_START_DIV32(JO_INT_TO_FIXED(JO_VDP2_KTABLE_SCALE));
+            q = (unsigned int)JO_SH2_QUOTIENT;
             r = (int)(JO_INT_TO_FIXED(JO_VDP2_KTABLE_SCALE) - q * d);
         }
         else
@@ -2126,7 +2159,7 @@ static long long                    jo_vdp2_div64(const long long n, const long 
         JO_SH2_DVSR = (int)d;
         JO_SH2_DVDNTH = (int)(n >> 32);
         JO_SH2_DVDNTL = (int)n;
-        return ((long long)(int)JO_SH2_DVDNTL);
+        return ((long long)(int)JO_SH2_QUOTIENT);
     }
     return (n / d);
 }
@@ -4191,7 +4224,7 @@ bool                            __jo_vdp2_wait_nbg1_swap(void)
         return (false);
     }
     while (__jo_vdp2_nbg1_swapping)
-        ;
+        JO_HARDWARE_WAIT();
     return (true);
 }
 
@@ -5405,7 +5438,7 @@ void                            jo_fade_screens(const jo_scroll_screen screens, 
         __jo_vdp2_at_next_vblank = false;
         vblank = jo_core_get_vblank_count();
         while (jo_core_get_vblank_count() == vblank)
-            ;
+            JO_HARDWARE_WAIT();
     }
 }
 
@@ -6557,12 +6590,20 @@ void                                    jo_vdp2_change_rotation_b(const jo_fixed
 {
     volatile unsigned int               *table;
 
+#ifdef JO_PC
+    // (the picture is made at once, at the VBLANK: the program never runs between 2 lines of it. The first values for all of them)
+    (void)table;
+    (void)xst;
+    (void)yst;
+    (void)kast;
+#else
     table = (volatile unsigned int *)(JO_VDP2_VRAM + __jo_vdp2_rparams_offset + JO_VDP2_RPARAM_SIZE);
     table[0] = (unsigned int)xst;
     table[1] = (unsigned int)yst;
     table[JO_VDP2_RPARAM_KAST] = kast;
     // (at once: the register reads the table on the next line, then goes back to 0)
     JO_VDP2_RPRCTL = JO_VDP2_RPRCTL_B;
+#endif
 }
 
 void                                    jo_vdp2_rotation_init(jo_vdp2_rotation_parameter * const p, const int center_x, const int center_y, const int focal)

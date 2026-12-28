@@ -151,6 +151,18 @@ __jo_screen_mode                            __jo_screen =
     JO_TV_WIDTH > 352 ? JO_TV_WIDTH_2 : JO_TV_WIDTH, JO_TV_HEIGHT > 256 ? JO_TV_HEIGHT_2 : JO_TV_HEIGHT,
     JO_TV_WIDTH > 352, JO_TV_HEIGHT > 256, JO_TV_WIDTH == 352 || JO_TV_WIDTH == 704, false
 };
+#ifdef JO_PC
+__jo_screen_mode                            __jo_3d_screen;
+
+void                                        __jo_pc_widen(void)
+{
+    const int                               side = __jo_pc_side(__jo_screen.width, __jo_screen.height);
+
+    __jo_3d_screen = __jo_screen;
+    __jo_3d_screen.width = (short)(__jo_screen.width + 2 * side);
+    __jo_3d_screen.width_2 = (short)(__jo_screen.width_2 + side);
+}
+#endif
 void                                        __jo_vdp1_set_screen_mode(void);
 /** @brief Empty both frame buffers of the VDP1 (transparent): after the Boot ROM they hold an old image that the screen
  *  showed until the first frame of the game (a white rectangle in the black). The display on (2 VBLANK) */
@@ -197,13 +209,13 @@ const char                                  __jo_engine_version_mark[] __attribu
 ** NULL pointer trap: the user break controller (UBC) of the master SH-2 stops each data access to the first 4 KB of the
 ** memory (a NULL pointer, or a small offset from it: a field of a NULL structure)
 */
-# define JO_SH2_UBC_BARAH                   (*(volatile unsigned short *)0xFFFFFF40)
-# define JO_SH2_UBC_BARAL                   (*(volatile unsigned short *)0xFFFFFF42)
-# define JO_SH2_UBC_BAMRAH                  (*(volatile unsigned short *)0xFFFFFF44)
-# define JO_SH2_UBC_BAMRAL                  (*(volatile unsigned short *)0xFFFFFF46)
-# define JO_SH2_UBC_BBRA                    (*(volatile unsigned short *)0xFFFFFF48)
-# define JO_SH2_UBC_BBRB                    (*(volatile unsigned short *)0xFFFFFF68)
-# define JO_SH2_UBC_BRCR                    (*(volatile unsigned short *)0xFFFFFF78)
+# define JO_SH2_UBC_BARAH                   (*(volatile unsigned short *)JO_SH2_REGISTER(0xFF40))
+# define JO_SH2_UBC_BARAL                   (*(volatile unsigned short *)JO_SH2_REGISTER(0xFF42))
+# define JO_SH2_UBC_BAMRAH                  (*(volatile unsigned short *)JO_SH2_REGISTER(0xFF44))
+# define JO_SH2_UBC_BAMRAL                  (*(volatile unsigned short *)JO_SH2_REGISTER(0xFF46))
+# define JO_SH2_UBC_BBRA                    (*(volatile unsigned short *)JO_SH2_REGISTER(0xFF48))
+# define JO_SH2_UBC_BBRB                    (*(volatile unsigned short *)JO_SH2_REGISTER(0xFF68))
+# define JO_SH2_UBC_BRCR                    (*(volatile unsigned short *)JO_SH2_REGISTER(0xFF78))
 /** @brief Break on CPU cycles (01), data accesses (10), reads and writes (11), any size (00) */
 # define JO_SH2_UBC_BBR_CPU_DATA_READ_WRITE (0x006C)
 /** @brief Address mask: the 12 low bits are ignored (0x00000000 to 0x00000FFF) */
@@ -218,6 +230,7 @@ volatile unsigned int                       __jo_core_null_access[3] __attribute
 /** @brief User break interrupt: counts the access, keeps the PC and the PR of the first one, then the program goes on (the
  *  error is shown at the next frame, see jo_core_check_null_access()) */
 void                                        __jo_core_user_break_handler(void);
+#ifndef JO_PC
 __asm__(
 "    .text\n"
 "    .align 2\n"
@@ -253,6 +266,12 @@ __asm__(
 "5:  .word 0x3FFF\n"
 "    .align 2\n"
 );
+#else
+// (never called: the first 4 KB of a PC program aren't readable, Windows stops it there)
+void                                        __jo_core_user_break_handler(void)
+{
+}
+#endif
 
 #ifdef JO_CORE_EXCEPTION_SCREEN
 /** @brief The handlers of the CPU exceptions of the master CPU (see __jo_core_exception_screen()) */
@@ -358,12 +377,20 @@ static void                 jo_add_free_high_work_ram_zone(unsigned int begin, c
 JO_LOW_WORK_RAM_CODE
 static bool                 jo_init_memory_zones(void)
 {
+#ifndef JO_PC
     static unsigned char    global_memory[JO_GLOBAL_MEMORY_SIZE_FOR_MALLOC];
 
     jo_add_memory_zone(global_memory, sizeof(global_memory));
+#endif
     // The high work RAM not used by the program (after .bss) and by the engine (after the engine work area, before the stack):
     // jo_malloc() uses the high work RAM before the slower memories (low work RAM, RAM cartridge)
+#ifdef JO_PC
+    // (the program is not in the Work RAM: all of it for jo_malloc(), after the vectors. Its own variables: out of the reach
+    // of the DMA, so no global_memory)
+    jo_add_free_high_work_ram_zone(JO_WORK_RAM_USER_PROGRAM_AND_DATA, JO_WORK_RAM_STACK_BOTTOM);
+#else
     jo_add_free_high_work_ram_zone((unsigned int)&_bend, JO_WORK_RAM_USER_PROGRAM_AND_DATA_END);
+#endif
 #ifdef JO_STACK_GUARD_SIZE
     // (tests: a painted area under the stack of the master CPU, not given to jo_malloc(), checked by the game)
     jo_add_free_high_work_ram_zone((unsigned int)&_jo_work_end, JO_WORK_RAM_STACK_BOTTOM - JO_STACK_GUARD_SIZE);
@@ -373,7 +400,7 @@ static bool                 jo_init_memory_zones(void)
         for (w = (volatile unsigned int *)(JO_WORK_RAM_STACK_BOTTOM - JO_STACK_GUARD_SIZE); (unsigned int)w < JO_WORK_RAM_STACK_BOTTOM; ++w)
             *w = 0xDEADBEEF;
     }
-#else
+#elif !defined(JO_PC)
     jo_add_free_high_work_ram_zone((unsigned int)&_jo_work_end, JO_WORK_RAM_STACK_BOTTOM);
 #endif
 #ifdef JO_LOW_WORK_RAM_FOR_MALLOC
@@ -395,7 +422,7 @@ static bool                 jo_init_memory_zones(void)
         jo_add_memory_zone((unsigned char *)JO_RAM_CARTRIDGE_ADDRESS, JO_RAM_CARTRIDGE_32MBITS_SIZE);
     }
 #endif
-#ifdef JO_DEBUG
+#if defined(JO_DEBUG) && !defined(JO_PC)
     // We check if the Work RAM for malloc is on the user RAM area
     // It's not perfect but better than nothing
     if (!JO_IS_ARRAY_INSIDE_USER_RAM_AREA(global_memory))
@@ -428,7 +455,12 @@ static  __jo_force_inline unsigned int      jo_core_get_vbr(void)
 {
     unsigned int                            vbr;
 
+#ifdef JO_PC
+    // (a vector table in the memory: pc/pc_machine.c calls the handlers)
+    vbr = JO_WORK_RAM_HIGH;
+#else
     __asm__ volatile ("stc vbr, %0" : "=r" (vbr));
+#endif
     return (vbr);
 }
 
@@ -615,6 +647,7 @@ void                                        __jo_core_synch(void)
 #endif
     }
     jo_profile_end(JO_PROFILE_VSYNC);
+    __jo_pc_widen_again();
     frame_fields = vblank - __jo_core_last_synch_vblank;
     // A counter that moved backward produces a large unsigned delta. Rebase instead of waiting for the old target.
     // The usual 32-bit wrap still produces the small forward delta.
@@ -983,6 +1016,16 @@ void            __jo_core_errorf(const char *function, const char *format, ...)
     va_list     args;
     volatile int *count;
 
+#ifdef JO_PC
+    {
+        static char                 text[256];
+
+        va_start(args, format);
+        jo_vsnprintf(text, sizeof(text), format, args);
+        va_end(args);
+        __jo_pc_log(text, function);
+    }
+#endif
     va_start(args, format);
     if (jo_core_error_must_wait())
     {
@@ -1159,6 +1202,7 @@ __jo_core_exception_registers               __jo_core_slave_exception __attribut
  *  structure (pre-decrement, the vector last), at its cache-through address (offsets: see __jo_core_exception_registers,
  *  96 bytes)
  */
+#ifndef JO_PC
 __asm__(
 "    .text\n"
 "    .align 2\n"
@@ -1287,6 +1331,7 @@ __asm__(
 "8:  .long " JO_CORE_ASM_STR(JO_WORK_RAM_STACK_TOP) "\n"
 "9:  .long ___jo_core_exception_screen\n"
 );
+#endif
 
 /** @brief The handlers of the CPU exceptions (assembly above) */
 void                                        __jo_core_master_exception_4(void);
@@ -1665,12 +1710,16 @@ void    jo_core_set_cd_tray_open_callback(const jo_event_callback callback)
 /** @brief Frames A+B+C+Start are held before the restart (see jo_core_check_system_keys()) */
 # define JO_CORE_RESET_KEYS_FRAMES          (4)
 static int                                  __jo_core_reset_keys_frames = 0;
+#ifndef JO_PC
 /** @brief A disc was in the drive, the opening of the tray was reported (see jo_core_check_system_keys()) */
 static bool                                 __jo_core_cd_disc_seen = false;
 static bool                                 __jo_core_cd_tray_reported = false;
+#endif
 
 static void                                 jo_core_check_system_keys(void)
 {
+#ifndef JO_PC
+    // (not on a PC: no tray, and what was last written in these registers would be read as a report)
     unsigned short                          status;
 
     // (the drive status of the last report of the CD block, periodic or the answer to a command: CR1 high byte, 0xff for a
@@ -1696,6 +1745,7 @@ static void                                 jo_core_check_system_keys(void)
         __jo_core_cd_disc_seen = true;
         __jo_core_cd_tray_reported = false;
     }
+#endif
     // (held during JO_CORE_RESET_KEYS_FRAMES frames: the first reports of the pad after the boot can read all the keys
     // pressed for 1 or 2 frames)
     if (jo_is_pad1_available() && jo_is_pad1_key_pressed(JO_KEY_A) && jo_is_pad1_key_pressed(JO_KEY_B) &&

@@ -31,6 +31,9 @@
 #include "internal/vdp2.h"
 #include "internal/3d.h"
 #include "internal/sprites.h"
+#ifdef JO_PC
+# include "jo/pc.h"
+#endif
 
 #ifdef JO_COMPILE_WITH_3D_SUPPORT
 
@@ -352,6 +355,9 @@ void                            jo_3d_render_to_image_stop(void)
 # define FIXED_SHIFT            (16)
 /** @brief The left of the layer in the frame buffer: up to its right edge */
 # define LAYER_LEFT             (FB_WIDTH - layer_width)
+# ifdef JO_PC
+#  define LAYER_BESIDE          ((__jo_pc_beside() * layer_scale) >> SCALE_SHIFT)
+# endif
 
 static bool                     running = false;
 static bool                     in_layer = false;
@@ -437,6 +443,7 @@ static bool                     start_write_row(void)
     if (scu_dma_busy(READ_LEVEL))
         return (false);
     JO_SCU_DMA_ENABLE(WRITE_LEVEL) = JO_SCU_DMA_ENABLE_START;
+    JO_SCU_DMA_STARTED(WRITE_LEVEL);
     ++write_next;
     --write_rows_left;
     return (true);
@@ -474,7 +481,11 @@ static void                     start_write(const layer_table * const table)
     write_next = table->rows;
     write_rows_left = table->count;
     while (!start_write_row())
-        ;
+        JO_HARDWARE_WAIT();
+#ifdef JO_PC
+    // (no interrupt at the end of a DMA, done as soon as it is started: the next rows now)
+    finish_write();
+#endif
 }
 
 static void                     scu_dma_stop(void)
@@ -829,6 +840,7 @@ bool                            jo_3d_transparency_init(const int width, const j
     arm_read();
     __jo_vdp2_set_sprite_followers(layer_screen);
     running = true;
+    __jo_pc_layer(layer_screen == JO_NBG0_SCREEN ? 0 : 1, LAYER_LEFT, LAYER_BESIDE, layer_scale, layer_scroll_x, layer_scroll_y);
     return (true);
 }
 
@@ -850,6 +862,7 @@ void                            jo_3d_transparency_stop(void)
         return;
     scu_dma_stop();
     running = false;
+    __jo_pc_layer(-1, 0, 0, 0, 0, 0);
     in_layer = false;
     __jo_vdp1_set_off_screen_drawn(JO_NULL, 0);
     __jo_vdp1_set_off_screen_window(false);
@@ -889,6 +902,7 @@ void                            jo_3d_transparency_begin(void)
     if ((jo_core_get_screen_width() != screen_width || jo_core_get_screen_height() != screen_height) &&
         !jo_3d_transparency_init(requested_width, layer_screen))
         return;
+    __jo_pc_layer(layer_screen == JO_NBG0_SCREEN ? 0 : 1, LAYER_LEFT, LAYER_BESIDE, layer_scale, layer_scroll_x, layer_scroll_y);
     in_layer = true;
     saved_window = __jo_vdp1_current_window;
     jo_3d_select_window(JO_3D_LAYER_WINDOW);
@@ -960,6 +974,12 @@ void                            jo_3d_transparency_set_clip(const jo_3d_rect * c
         right = left = JO_MIN(left, layer_width - 1);
         bottom = top = JO_MIN(top, layer_height - 1);
     }
+#ifdef JO_PC
+    if (left == 0 && (rect == JO_NULL || rect->left <= 0))
+        left = -LAYER_BESIDE;
+    if (right == layer_width - 1)
+        right += LAYER_BESIDE;
+#endif
     jo_3d_window(LAYER_LEFT + left, top, LAYER_LEFT + right, bottom, CLEAR_DEPTH, LAYER_LEFT + layer_center_x, layer_center_y);
 }
 

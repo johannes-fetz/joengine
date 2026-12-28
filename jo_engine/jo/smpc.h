@@ -149,7 +149,9 @@ static  __jo_force_inline unsigned char jo_smpc_read_byte(jo_smpc_memory_address
 }
 static  __jo_force_inline void jo_smpc_wait(void)
 {
+#ifndef JO_PC
     while ((jo_smpc_read_byte(StatusFlag) & 0x1) == 0x1);
+#endif
 }
 static  __jo_force_inline void jo_smpc_begin_command(void)
 {

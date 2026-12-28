@@ -3215,7 +3215,9 @@ static void                 level_draw(const level_data * const g)
     jo_3d_push_matrix();
     {
         jo_3d_translate_matrix(g->origin_x, 0, g->origin_z);
+        __jo_pc_water(g, g->origin_x, g->origin_z);
         jo_3d_mesh_draw_points_ranges(g->mesh, view.points, view.point_ranges, view.quads, view.quad_ranges);
+        __jo_pc_water(JO_NULL, 0, 0);
     }
     jo_3d_pop_matrix();
 }
@@ -3292,7 +3294,9 @@ static void                 slave_draw(void)
         level_ranges(current, g, &view);
         jo_3d_slave_push_matrix();
         jo_3d_slave_translate_matrix_fixed(jo_int2fixed(g->origin_x), 0, jo_int2fixed(g->origin_z));
+        __jo_pc_water(g, g->origin_x, g->origin_z);
         jo_3d_slave_mesh_draw_points_ranges(g->mesh, view.points, view.point_ranges, view.quads, view.quad_ranges);
+        __jo_pc_water(JO_NULL, 0, 0);
         jo_3d_slave_pop_matrix();
     }
     // (the objects under the water: after the water, see water_objects.c)
@@ -3337,7 +3341,9 @@ void                        jo_water_draw_with(jo_water * const w, void (*object
     jo_3d_push_matrix();
     {
         jo_3d_translate_matrix(w->levels[w->level_count - 1].origin_x, 0, w->levels[w->level_count - 1].origin_z);
+        __jo_pc_water(&w->levels[w->level_count - 1], w->levels[w->level_count - 1].origin_x, w->levels[w->level_count - 1].origin_z);
         jo_3d_mesh_draw(w->skirt);
+        __jo_pc_water(JO_NULL, 0, 0);
     }
     jo_3d_pop_matrix();
     for (k = w->level_count - 1; k >= w->slave_draw_levels; --k)

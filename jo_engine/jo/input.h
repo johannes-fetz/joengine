@@ -250,6 +250,76 @@ static  __jo_force_inline unsigned short	jo_get_raw_input_key_pressed(const int 
     return ((unsigned short)jo_inputs[port].data);
 }
 
+/** @brief How many players the game has now (a menu for one, then a race for two). Nothing on the Saturn: the pad of each
+ *  player is in its own port. A PC (JO_PC) has no ports: with one player, all the gamepads and the keyboard play the port
+ *  1; with two, the first player keeps the one they used, and the first other one to be pressed is the pad of the port 2.
+ *  With more, the same in a multitap (jo_get_player_input_port())
+ *  @param count 1 (the default) to 12
+ *  @remarks Until the second player presses something, the port 2 is empty (jo_is_input_available()): "press a button"
+ */
+static  __jo_force_inline void	jo_input_set_player_count(const int count)
+{
+#ifdef JO_PC
+    __jo_pc_set_player_count(count);
+#else
+    (void)count;
+#endif
+}
+
+/** @brief Shake the gamepad (a hit, an engine). The gamepads of the Saturn have no motor: nothing happens there, and it costs
+ *  nothing (the calls can stay in the game). On a PC (JO_PC), the gamepad that the player of this port plays with
+ *  @param port Gamepad port
+ *  @param strong The heavy motor, a deep shake: 0 to 255
+ *  @param weak The light motor, a fine buzz: 0 to 255
+ *  @param vblanks How long, in VBLANKs (60 a second). 0: stop
+ *  @return true if a gamepad shakes
+ *  @remarks Each motor plays the strongest one asked: a small one doesn't cut a big one short
+ */
+static  __jo_force_inline bool	jo_input_rumble(const int port, const int strong, const int weak, const int vblanks)
+{
+#ifdef JO_PC
+    return (__jo_pc_rumble(port, strong, weak, vblanks));
+#else
+    (void)port;
+    (void)strong;
+    (void)weak;
+    (void)vblanks;
+    return (false);
+#endif
+}
+
+/** @brief Check if a gamepad can shake (to show the option in a menu or not)
+ *  @param port Gamepad port
+ *  @return true if jo_input_rumble() does something now
+ */
+static  __jo_force_inline bool	jo_input_has_rumble(const int port)
+{
+#ifdef JO_PC
+    return (__jo_pc_has_rumble(port));
+#else
+    (void)port;
+    return (false);
+#endif
+}
+
+/** @brief What to call a button on the screen ("press ..."): its name on what the player holds
+ *  @param port Gamepad port
+ *  @param key JO_KEY_A, B, C, X, Y, Z, L, R or START
+ *  @return On the Saturn, its letter. On a PC (JO_PC), what is printed on the gamepad played with ("RB" for C), or on the
+ *  keyboard's key: at most 5 characters. It can change at any time (the player picks up another one): ask when drawing
+ */
+static  __jo_force_inline const char	*jo_input_key_name(const int port, const jo_gamepad_keys key)
+{
+#ifdef JO_PC
+    return (__jo_pc_key_name(port, (unsigned short)key));
+#else
+    (void)port;
+    return (key == JO_KEY_A ? "A" : key == JO_KEY_B ? "B" : key == JO_KEY_C ? "C" :
+            key == JO_KEY_X ? "X" : key == JO_KEY_Y ? "Y" : key == JO_KEY_Z ? "Z" :
+            key == JO_KEY_L ? "L" : key == JO_KEY_R ? "R" : "START");
+#endif
+}
+
 /** @brief The whole of the input of 2 opposite keys (see jo_input_keys_axis()) */
 # define JO_INPUT_KEYS_AXIS_FULL    (256)
 

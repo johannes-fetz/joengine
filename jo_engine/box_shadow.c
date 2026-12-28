@@ -123,6 +123,24 @@ void                                jo_3d_free_box_shadow(jo_3d_box_shadow * con
     jo_free(shadow);
 }
 
+#ifdef JO_PC
+static jo_vector_fixed              __jo_box_shadow_way;
+static bool                         __jo_box_shadow_way_known = false;
+
+/** @brief The sun of the game, from the way of its shadows */
+static void                         jo_3d_box_shadow_give_sun(void)
+{
+    jo_fixed                        m[4][3];
+
+    if (!__jo_box_shadow_way_known)
+        return;
+    jo_3d_get_matrix((jo_fixed *)m);
+    __jo_pc_sun(-jo_fixed_mult(__jo_box_shadow_way.x, m[0][0]) - m[1][0] - jo_fixed_mult(__jo_box_shadow_way.z, m[2][0]),
+                -jo_fixed_mult(__jo_box_shadow_way.x, m[0][1]) - m[1][1] - jo_fixed_mult(__jo_box_shadow_way.z, m[2][1]),
+                -jo_fixed_mult(__jo_box_shadow_way.x, m[0][2]) - m[1][2] - jo_fixed_mult(__jo_box_shadow_way.z, m[2][2]));
+}
+#endif
+
 void                                jo_3d_box_shadow_direction(const jo_angle azimuth, const jo_angle elevation,
                                                                jo_vector_fixed * const direction)
 {
@@ -137,6 +155,10 @@ void                                jo_3d_box_shadow_direction(const jo_angle az
     direction->x = -jo_fixed_mult(s, ce);
     direction->y = JO_FIXED_0;
     direction->z = -jo_fixed_mult(c, ce);
+#ifdef JO_PC
+    __jo_box_shadow_way = *direction;
+    __jo_box_shadow_way_known = true;
+#endif
 }
 
 /** @brief A soft shadow: the corners of the footprint, each moved along the way of the shadow by its part of the
@@ -323,6 +345,9 @@ void                                jo_3d_box_shadow_draw(const jo_3d_box_shadow
     jo_fixed                        k;
     int                             i;
 
+#ifdef JO_PC
+    jo_3d_box_shadow_give_sun();
+#endif
     if (shadow->sprite < 0)
     {
         jo_3d_mesh_draw(shadow->mesh);

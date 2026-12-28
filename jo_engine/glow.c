@@ -1920,6 +1920,7 @@ void                                jo_3d_glows_draw(const jo_pos3D_fixed * cons
         v.z = jo_fixed_dot((const jo_fixed *)&glow->position, columns[2]) + m[3][2];
         if (v.z <= JO_FIXED_16)
             continue;
+        __jo_pc_lamp((const int *)&v, glow->radius, glow->r, glow->g, glow->b, glow->intensity);
         depth[i] = v.z;
         k = jo_fixed_div(jo_3d_get_projection_distance(), v.z);
         sx[i] = (short)jo_fixed2int(jo_fixed_mult(v.x, k));
@@ -1941,6 +1942,15 @@ void                                jo_3d_glows_draw(const jo_pos3D_fixed * cons
         rect[i].top = 0;
         rect[i].right = __jo_screen.width - 1;
         rect[i].bottom = __jo_screen.height - 1;
+#ifdef JO_PC
+        if (__jo_glow_mode == JO_3D_GLOW_LAYER)     // (beside the screen of the game too, on a wide one)
+        {
+            on_screen[i] = sx[i] + reach > -__jo_3d_screen.width_2 && sx[i] - reach < __jo_3d_screen.width_2 &&
+                           sy[i] + reach > -__jo_screen.height_2 && sy[i] - reach < __jo_screen.height_2;
+            rect[i].left = (short)(rect[i].left - __jo_pc_beside());
+            rect[i].right = (short)(rect[i].right + __jo_pc_beside());
+        }
+#endif
         if (on_screen[i] && __jo_glow_clip != JO_NULL)
         {
             on_screen[i] = __jo_glow_clip(&glow->position, &rect[i]);

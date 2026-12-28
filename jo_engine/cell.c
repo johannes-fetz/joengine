@@ -56,6 +56,11 @@
 #include "jo/cell.h"
 #include "jo/audio.h"
 #include "internal/model.h"
+#ifdef JO_PC
+// (on the screen of the game; beside it too on a wide one)
+# define JO_CELL_SCREEN_LEFT                (-__jo_pc_beside())
+# define JO_CELL_SCREEN_RIGHT               (__jo_screen.width - 1 + __jo_pc_beside())
+#endif
 
 /** @brief The reflected room in a mirror is not drawn farther (world units) */
 #define JO_CELL_MIRROR_FAR                  (4000)
@@ -274,7 +279,11 @@ static int                          __jo_cells_occluder_depth(const int cell, co
     unsigned short                  candidate[JO_CELL_OCCLUDER_CANDIDATES];
     short                           candidate_depth[JO_CELL_OCCLUDER_CANDIDATES];
     int                             count;
+#ifdef JO_PC
+    const int                       screen_x[4] = {JO_CELL_SCREEN_LEFT, JO_CELL_SCREEN_RIGHT, JO_CELL_SCREEN_RIGHT, JO_CELL_SCREEN_LEFT};
+#else
     const int                       screen_x[4] = {0, __jo_screen.width - 1, __jo_screen.width - 1, 0};
+#endif
     const int                       screen_y[4] = {0, 0, __jo_screen.height - 1, __jo_screen.height - 1};
 
     c = &__jo_cells[cell];
@@ -1594,6 +1603,9 @@ static void                         __jo_cells_tell_lights(void)
 
 int                                 jo_cells_prepare(const jo_pos3D_fixed * const camera)
 {
+#ifdef JO_PC
+    jo_fixed                        seen_with[4][3];
+#endif
     __jo_cell_view                  stack[JO_CELL_PREPARE_STACK];
     short                           order[JO_CELL_MAX_DRAWN];
     __jo_cell_view                  view;
@@ -1606,6 +1618,10 @@ int                                 jo_cells_prepare(const jo_pos3D_fixed * cons
     int                             k;
     bool                            seen;
 
+#ifdef JO_PC
+    jo_3d_get_matrix(&seen_with[0][0]);
+    __jo_pc_looks_from(seen_with[0]);
+#endif
     jo_memset(__jo_cell_drawn, 0, sizeof(__jo_cell_drawn));
     __jo_cell_mesh_count = 0;
     __jo_cell_depth_bias = jo_3d_get_depth_bias();
@@ -1629,6 +1645,10 @@ int                                 jo_cells_prepare(const jo_pos3D_fixed * cons
             view.top = 0;
             view.right = __jo_screen.width - 1;
             view.bottom = __jo_screen.height - 1;
+#ifdef JO_PC
+            view.left = (short)JO_CELL_SCREEN_LEFT;
+            view.right = (short)JO_CELL_SCREEN_RIGHT;
+#endif
             __jo_cell_from_outside[k] = view;
             __jo_cell_through_window[k] = false;
             seen = false;
@@ -1687,6 +1707,10 @@ int                                 jo_cells_prepare(const jo_pos3D_fixed * cons
     stack[0].top = 0;
     stack[0].right = __jo_screen.width - 1;
     stack[0].bottom = __jo_screen.height - 1;
+#ifdef JO_PC
+    stack[0].left = (short)JO_CELL_SCREEN_LEFT;
+    stack[0].right = (short)JO_CELL_SCREEN_RIGHT;
+#endif
     count = 1;
     drawn = 0;
     while (count > 0)
@@ -1777,6 +1801,10 @@ int                                 jo_cells_prepare(const jo_pos3D_fixed * cons
         view.top = __jo_screen.height;
         view.right = -1;
         view.bottom = -1;
+#ifdef JO_PC
+        view.left = (short)(JO_CELL_SCREEN_RIGHT + 1);
+        view.right = (short)(JO_CELL_SCREEN_LEFT - 1);
+#endif
         for (k = 1; k < drawn; ++k)
         {
             view.left = JO_MIN(view.left, __jo_cell_from_outside[order[k]].left);
@@ -2272,6 +2300,10 @@ bool                                jo_cells_view_rect_at(const jo_pos3D_fixed *
     rect->top = 0;
     rect->right = __jo_screen.width - 1;
     rect->bottom = __jo_screen.height - 1;
+#ifdef JO_PC
+    rect->left = (short)JO_CELL_SCREEN_LEFT;
+    rect->right = (short)JO_CELL_SCREEN_RIGHT;
+#endif
     if (__jo_cell_count == 0)
         return (true);
     cell = __jo_cells_find_object(position->x, position->y, position->z);

@@ -98,6 +98,9 @@ const char      *jo_core_get_engine_version(void);
 /** @brief Function prototype for jo_core_add_callback() */
 typedef void	(*jo_event_callback)(void);
 
+#ifdef JO_PC
+# define interrupt_handler      used
+#endif
 /** @brief Function prototype for interrupt handlers (Internal usage) */
 typedef void	(*jo_interrupt_handler)(void);
 
@@ -359,6 +362,14 @@ typedef struct
 
 /** @brief The screen now (Internal usage) */
 extern __jo_screen_mode     __jo_screen;
+#ifdef JO_PC
+/** @brief The screen of the 3D (Internal usage): on a wide one, it goes on at both sides of the screen of the game */
+extern __jo_screen_mode     __jo_3d_screen;
+void                        __jo_pc_widen(void);
+static  __jo_force_inline int       __jo_pc_beside(void) { return (__jo_3d_screen.width_2 - __jo_screen.width_2); }
+/** @brief The player has changed it: from this frame */
+void                        __jo_pc_widen_again(void);
+#endif
 
 /** @brief Change the resolution of the screen while the game runs
  *  @param width 320, 352, 640 or 704 pixels
@@ -423,15 +434,76 @@ static  __jo_force_inline int      jo_core_get_refresh_rate(void)
     return (__jo_core_refresh_rate);
 }
 
+/** @brief Check if the game can be in full screen or in a window (to show the option in a menu or not)
+ *  @return true on a PC (JO_PC). false on the Saturn: a TV is always full
+ */
+static  __jo_force_inline bool     jo_core_has_full_screen(void)
+{
+#ifdef JO_PC
+    return (__jo_pc_has_full_screen());
+#else
+    return (false);
+#endif
+}
+
+/** @brief Check if the game is in full screen now
+ *  @return true in full screen
+ *  @remarks The player can change it without the game (Alt + Enter): a menu asks here for what to show
+ */
+static  __jo_force_inline bool     jo_core_is_full_screen(void)
+{
+#ifdef JO_PC
+    return (__jo_pc_is_full_screen());
+#else
+    return (true);
+#endif
+}
+
+/** @brief Full screen, or a window (PC only: nothing happens on the Saturn)
+ *  @param enabled true: full screen, false: a window
+ */
+static  __jo_force_inline void     jo_core_set_full_screen(const bool enabled)
+{
+#ifdef JO_PC
+    __jo_pc_set_full_screen(enabled);
+#else
+    (void)enabled;
+#endif
+}
+
 /** @brief Exit program and return to the Saturn multiplayer (CD player) screen
  *  @remarks Routine of the Boot ROM (SYS_EXECDMP). Called when the tray of the CD is opened and on A+B+C+Start by default
  *  (see jo_core_set_cd_tray_open_callback() and jo_core_set_restart_game_callback())
  */
 static  __jo_force_inline void jo_core_exit_to_multiplayer(void)
 {
+#ifdef JO_PC
+    // (no Boot ROM: the end of the program)
+    __jo_pc_quit();
+#else
     // (the NULL pointer trap of JO_DEBUG off: the Boot ROM reads its own data, see jo_core_init())
-    *(volatile unsigned short *)0xFFFFFF48 = 0;
+    *(volatile unsigned short *)JO_SH2_REGISTER(0xFF48) = 0;
     (**(void(**)(void))0x600026C)();
+#endif
+}
+
+/** @brief Check if a menu should offer to quit the game
+ *  @return true on a PC (JO_PC), in a window. false on the Saturn: it is switched off
+ */
+static  __jo_force_inline bool     jo_core_can_quit(void)
+{
+#ifdef JO_PC
+    return (__jo_pc_can_quit());
+#else
+    return (false);
+#endif
+}
+
+/** @brief Quit the game: the end of the program on a PC, the CD player screen on the Saturn
+ */
+static  __jo_force_inline void     jo_core_quit(void)
+{
+    jo_core_exit_to_multiplayer();
 }
 
 /** @brief Restart the Saturn

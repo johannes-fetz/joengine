@@ -48,6 +48,9 @@
 #include "jo/list.h"
 #include "jo/3d.h"
 #include "jo/stereo.h"
+#ifdef JO_PC
+# include "jo/pc.h"
+#endif
 #include "internal/vdp1_command_pipeline.h"
 #include "internal/sprites.h"
 
@@ -126,8 +129,16 @@ static unsigned short                       __jo_stereo_frame;
 static jo_vdp1_window                       __jo_stereo_saved_windows[JO_3D_STEREO_SCREEN_WINDOW];
 static bool                                 __jo_stereo_saved_apart;
 
+#ifdef JO_PC
+static bool                                 __jo_stereo_whole_eyes = false;
+#endif
+
 static  __jo_force_inline unsigned int      jo_stereo_gain(const unsigned int component)
 {
+#ifdef JO_PC
+    if (__jo_stereo_whole_eyes)
+        return (component);
+#endif
     return (component + ((component * (JO_STEREO_COMPONENT_MASK - component)) >> JO_STEREO_GAIN_SHIFT));
 }
 
@@ -325,6 +336,11 @@ static void                                 jo_stereo_pass(jo_vdp1_command * con
         function = cmd->ctrl & JO_STEREO_FUNCTION_MASK;
         if (window > JO_3D_STEREO_LEFT_WINDOW || function > JO_VDP1_CMD_LINE)
             continue;
+#ifdef JO_PC
+        if (__jo_stereo_whole_eyes)
+            cmd->pmod |= window == JO_3D_STEREO_LEFT_WINDOW ? JO_PC_SECOND_EYE : JO_PC_FIRST_EYE;
+        else
+#endif
         if (window == JO_3D_STEREO_LEFT_WINDOW)
             cmd->pmod |= JO_VDP1_MESH;
         mode = cmd->pmod & JO_VDP1_COLOR_MODE_MASK;
@@ -363,6 +379,9 @@ bool                                        jo_3d_stereo_enable(const jo_3d_ster
         jo_stereo_tint_textures();
         return (true);
     }
+#ifdef JO_PC
+    __jo_stereo_whole_eyes = __jo_pc_whole_eyes();
+#endif
     // (the next texture: after the last one, the start of the copies)
     next = JO_VDP1_USER_AREA_END_ADDR - JO_VDP1_VRAM - jo_sprite_free_memory();
     __jo_stereo_first = (unsigned short)JO_DIV_BY_8(JO_VDP1_TEXTURE_DEF_BASE_ADDRESS);
@@ -398,6 +417,7 @@ bool                                        jo_3d_stereo_enable(const jo_3d_ster
     __jo_stereo_saved_apart = __jo_vdp1_windows_apart;
     jo_3d_set_windows_apart(true);
     __jo_stereo_on = true;
+    __jo_pc_glasses(__jo_stereo_seen[JO_3D_STEREO_RIGHT_WINDOW], __jo_stereo_seen[JO_3D_STEREO_LEFT_WINDOW]);
     __jo_vdp1_frame_pass = jo_stereo_pass;
     return (true);
 }
@@ -409,6 +429,7 @@ void                                        jo_3d_stereo_disable(void)
     if (!__jo_stereo_on)
         return;
     __jo_stereo_on = false;
+    __jo_pc_glasses(0, 0);
     __jo_vdp1_frame_pass = JO_NULL;
     for (JO_ZERO(i); i < JO_VDP1_WINDOW_COUNT; ++i)
         JO_ZERO(__jo_vdp1_window_shift_x[i]);
@@ -441,6 +462,10 @@ void                                        jo_3d_stereo_set_glasses(const jo_3d
     __jo_stereo_seen[JO_3D_STEREO_RIGHT_WINDOW] = __jo_stereo_filters[g][JO_STEREO_RIGHT_FILTER];
     if (__jo_stereo_on)
         jo_stereo_tint_textures();
+#ifdef JO_PC
+    if (__jo_stereo_on)
+        __jo_pc_glasses(__jo_stereo_seen[JO_3D_STEREO_RIGHT_WINDOW], __jo_stereo_seen[JO_3D_STEREO_LEFT_WINDOW]);
+#endif
 }
 
 void                                        jo_3d_stereo_set_depth(const int eye_distance, const int screen_distance)
@@ -489,6 +514,13 @@ void                                        jo_3d_stereo_draw(void (*draw)(void)
         draw();
         return;
     }
+#ifdef JO_PC
+    if (__jo_stereo_whole_eyes != __jo_pc_whole_eyes())
+    {
+        __jo_stereo_whole_eyes = !__jo_stereo_whole_eyes;
+        jo_stereo_tint_textures();
+    }
+#endif
     half = JO_DIV_BY_2(JO_INT_TO_FIXED(__jo_stereo_eye_distance));
     // (a point at the screen distance, straight ahead: drawn at +shift by the left eye, -shift by the right eye)
     shift = (short)JO_FIXED_TO_INT(jo_fixed_div(jo_fixed_mult(half, jo_3d_get_projection_distance()),
@@ -503,6 +535,9 @@ void                                        jo_3d_stereo_draw(void (*draw)(void)
     }
     jo_3d_pop_matrix();
     jo_3d_select_window(JO_3D_STEREO_LEFT_WINDOW);
+#ifdef JO_PC
+    if (!__jo_stereo_whole_eyes)
+#endif
     jo_stereo_clear_left_pixels((short)-shift);
     jo_3d_push_matrix();
     {

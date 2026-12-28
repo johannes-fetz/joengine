@@ -45,11 +45,11 @@ extern "C" {
 typedef enum
 {
     /** @brief High Free Running Counter Register (FCR), counts up to 255, then iterates FCR Low */
-    RegisterHighFRC = 0xfffffe12,
+    RegisterHighFRC = JO_SH2_REGISTER(0xFE12),
     /** @brief Low Free Running Counter Register (FCR), increases every time FCR high reaches 256 */
-    RegisterLowFRC = 0xfffffe13,
+    RegisterLowFRC = JO_SH2_REGISTER(0xFE13),
     /** @brief Time Control Register (TCR) */
-    RegisterTCR = 0xfffffe16,
+    RegisterTCR = JO_SH2_REGISTER(0xFE16),
     /** @brief System clock register */
     RegisterSysClock = 0x6000324
 }               jo_time_memory_address;
@@ -77,16 +77,23 @@ static  __jo_force_inline unsigned int jo_time_peek_int(jo_time_memory_address a
 /** @brief Read the Free Running Counter with interrupts already masked (internal usage). */
 static  __jo_force_inline unsigned int __jo_time_get_frc_masked(void)
 {
+#ifdef JO_PC
+    return (__jo_pc_frc());
+#else
     // Reading the high byte latches the low byte.
     const unsigned int high = jo_time_peek_byte(RegisterHighFRC);
     const unsigned int low = jo_time_peek_byte(RegisterLowFRC);
 
     return (high << 8 | low);
+#endif
 }
 
 /** @brief Get Free Running Counter value */
 static  __jo_force_inline int jo_time_get_frc(void)
 {
+#ifdef JO_PC
+    return (__jo_pc_frc());
+#else
     unsigned int sr;
     unsigned int counter;
 
@@ -96,6 +103,7 @@ static  __jo_force_inline int jo_time_get_frc(void)
     counter = __jo_time_get_frc_masked();
     __asm__ volatile ("ldc %0, sr" : : "r" (sr) : "memory");
     return ((int)counter);
+#endif
 }
 
 static  __jo_force_inline void jo_time_set_frc(unsigned short reg)
