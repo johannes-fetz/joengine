@@ -1085,6 +1085,8 @@ static volatile unsigned int        __jo_vdp2_closed_until_vblank = 0;
 # define JO_VDP2_TVSTAT_VBLANK              (1 << 3)
 # define JO_VDP2_VCNT_MASK                  (0x3FF)
 # define JO_VDP2_VCNT_END                   (512)
+/** @brief After all the lines: a light gun uses the counters */
+# define JO_VDP2_NO_LINE                    (JO_VDP2_VCNT_MASK + 1)
 /** @brief The lines of a frame */
 # define JO_VDP2_LINES_PAL                  (313)
 # define JO_VDP2_LINES_NTSC                 (263)
@@ -1094,19 +1096,23 @@ int                                 __jo_vdp2_frame_lines(void)
     return (jo_core_get_refresh_rate() == 50 ? JO_VDP2_LINES_PAL : JO_VDP2_LINES_NTSC);
 }
 
+/** @brief The registers of the VDP2 are on the B-bus: never read during a copy of the SCU DMA to it, even by the CPU
+ *  that only waits (a console can freeze, no emulator shows it)
+ */
 int                                 __jo_vdp2_vblank_line(void)
 {
 #ifdef JO_PC
     // (the picture is made at the VBLANK, at once: the memory is free the rest of the time, and there is time for all)
     return (JO_TV_HEIGHT);
 #else
-    int                             line;
+    int                             line = 0;
 
-    if (!(JO_VDP2_TVSTAT & JO_VDP2_TVSTAT_VBLANK))
-        return (0);
-    if (JO_VDP2_EXTEN & JO_VDP2_EXTEN_EXLTEN)
+    __jo_bus_begin();
+    if (JO_VDP2_TVSTAT & JO_VDP2_TVSTAT_VBLANK)
+        line = JO_VDP2_EXTEN & JO_VDP2_EXTEN_EXLTEN ? JO_VDP2_NO_LINE : JO_VDP2_VCNT & JO_VDP2_VCNT_MASK;
+    __jo_bus_end();
+    if (line == JO_VDP2_NO_LINE)
         return (JO_TV_HEIGHT);
-    line = JO_VDP2_VCNT & JO_VDP2_VCNT_MASK;
     return (line > JO_VDP2_LINES_PAL ? line + __jo_vdp2_frame_lines() - JO_VDP2_VCNT_END : line);
 #endif
 }

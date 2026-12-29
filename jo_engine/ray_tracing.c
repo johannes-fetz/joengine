@@ -143,8 +143,6 @@
 # define JO_RAY_LAST_START              (JO_TV_HEIGHT + 7)
 /** @brief The lines kept free at the end of the VBLANK */
 # define JO_RAY_LINES_KEPT              (4)
-/** @brief TVSTAT: in the VBLANK */
-# define JO_RAY_TVSTAT_VBLANK           (1 << 3)
 
 /** @brief The picture leaves the floor and comes back from it: lines per tick. Between 2 files, the floor goes in a mist: levels per tick */
 # define JO_RAY_OPEN_LINES              (9)
@@ -657,9 +655,9 @@ static void                             jo_ray_wait_vblank(void)
 {
     if (jo_ray_is_vblank_start())
         return;
-    while (JO_VDP2_TVSTAT & JO_RAY_TVSTAT_VBLANK)
+    while (__jo_vdp2_vblank_line())
         jo_cpu_pause();
-    while (!(JO_VDP2_TVSTAT & JO_RAY_TVSTAT_VBLANK))
+    while (!__jo_vdp2_vblank_line())
         jo_cpu_pause();
 }
 

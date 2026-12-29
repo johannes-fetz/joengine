@@ -601,6 +601,17 @@ void                                    __jo_check_vram_copy(const void * const 
 }
 #endif
 
+/** @brief Is the drawing of the VDP1 finished? Out of the interrupts: its registers are on the B-bus, never read during a copy of the SCU DMA */
+static bool                             jo_vdp1_is_drawing_finished(void)
+{
+    bool                                finished;
+
+    __jo_bus_begin();
+    finished = (JO_VDP1_EDSR & JO_VDP1_EDSR_CURRENT_END) != 0;
+    __jo_bus_end();
+    return (finished);
+}
+
 /** @brief TVMR of the screen mode (without the VBLANK erase) */
 # define JO_VDP1_TVMR_MODE                  (JO_VDP1_HIRES ? JO_VDP1_TVMR_HIRES : __jo_vdp1_rotation ? JO_VDP1_TVMR_ROTATION : 0)
 
@@ -1786,7 +1797,7 @@ static void                             jo_vdp1_send_frame(void *argument)
     if (!JO_VDP1_MANUAL_CHANGE)
     {
         field = JO_SHARED(__jo_vdp1_flip_field);
-        while ((JO_VDP1_EDSR & JO_VDP1_EDSR_CURRENT_END) == 0 && JO_SHARED(__jo_vdp1_vblank_fields) == field)
+        while (!jo_vdp1_is_drawing_finished() && JO_SHARED(__jo_vdp1_vblank_fields) == field)
             JO_HARDWARE_WAIT();
     }
     jo_profile_end(JO_PROFILE_VDP1_WAIT);
@@ -2301,7 +2312,7 @@ void                                    __jo_vdp1_set_framerate_mode(void)
     while (JO_SHARED(__jo_vdp1_pending_table) || jo_vdp1_dma_busy())
         JO_HARDWARE_WAIT();
     field = JO_SHARED(__jo_vdp1_vblank_fields);
-    while ((JO_VDP1_EDSR & JO_VDP1_EDSR_CURRENT_END) == 0 && JO_SHARED(__jo_vdp1_vblank_fields) - field < 4)
+    while (!jo_vdp1_is_drawing_finished() && JO_SHARED(__jo_vdp1_vblank_fields) - field < 4)
         JO_HARDWARE_WAIT();
     sr = __jo_core_disable_interrupts();
     // 1 cycle: the VDP1 draws the last table again at each field; manual change: the image shown stays until the next
@@ -2320,6 +2331,7 @@ void                                    jo_vdp1_redraw_last_frame(void)
 {
     volatile jo_vdp1_command            *clear;
 
+    __jo_bus_begin();
     // (manual change: the VDP1 draws only when the frame buffers change; 1 cycle mode: at each field already)
     if (JO_VDP1_MANUAL_CHANGE && (JO_VDP1_EDSR & JO_VDP1_EDSR_CURRENT_END) != 0)
     {
@@ -2334,6 +2346,7 @@ void                                    jo_vdp1_redraw_last_frame(void)
         }
         JO_VDP1_FBCR = JO_VDP1_FBCR_MANUAL_CHANGE;
     }
+    __jo_bus_end();
 }
 
 /** @brief The VBLANK erase (manual change mode, called by __jo_vdp1_vblank() when it changes the frame buffers): the
@@ -2466,8 +2479,7 @@ void                                    __jo_vdp1_wait_previous_table(const unsi
         // as soon as that draw ends, even if pacing delays the next change.
         // During the change VBLANK the end bit can still belong to the older draw.
         if (JO_VDP1_MANUAL_CHANGE && JO_SHARED(__jo_vdp1_taken_tag) == frame - 2u &&
-            JO_SHARED(__jo_vdp1_vblank_fields) != JO_SHARED(__jo_vdp1_flip_field) &&
-            (JO_VDP1_EDSR & JO_VDP1_EDSR_CURRENT_END) != 0)
+            JO_SHARED(__jo_vdp1_vblank_fields) != JO_SHARED(__jo_vdp1_flip_field) && jo_vdp1_is_drawing_finished())
             return;
         JO_HARDWARE_WAIT();
     }

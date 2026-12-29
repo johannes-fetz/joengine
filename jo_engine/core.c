@@ -531,11 +531,11 @@ static void __attribute__((interrupt_handler)) jo_core_vblank_in_handler(void)
     divisor = JO_SH2_DVSR;
     high = JO_SH2_DVDNTH;
     ++__jo_core_vblank_count;
+    // (not during a copy of the slave CPU by the SCU DMA, the callbacks too)
+    __jo_bus_begin();
     // (first: the light guns read TVSTAT, other reads would clear the flag of the latch)
     __jo_smpc_gun_vblank();
     // (then the VDP1: the VBLANK erase of the manual change mode is requested in the first line of the VBLANK)
-    // (not during a copy of the slave CPU by the SCU DMA, the callbacks too)
-    __jo_bus_begin();
     __jo_vdp1_vblank();
     __jo_time_vblank();
     __jo_vdp2_vblank();
