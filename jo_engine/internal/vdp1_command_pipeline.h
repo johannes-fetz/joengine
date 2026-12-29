@@ -81,14 +81,17 @@ void                        __jo_scu_dma_copy_to_vram(const void * const src, vo
 /** @brief Bytes of a list at most: the VBLANK interrupt is taken between 2 lists. Each start costs a part of a line: with 8 KB, 4 to 5 lines of the 39 of
  *  the VBLANK in NTSC */
 # define JO_VRAM_COPY_LIST_BYTES    (32768u)
+/** @brief The size of the parts of a list rounded up to a power of 2: a list anywhere else freezes a console, no emulator shows it */
+# define JO_VRAM_COPY_ALIGNMENT     (1024)
+_Static_assert(JO_VRAM_COPY_PARTS * JO_SCU_DMA_INDIRECT_WORDS * sizeof(unsigned int) <= JO_VRAM_COPY_ALIGNMENT, "The parts of a list after its alignment");
 typedef struct
 {
     /** @brief For each part: bytes, address in the VRAM, address in the high work RAM (with JO_SCU_DMA_INDIRECT_END for the last one). The SCU reads
      *  it: in the high work RAM, on a multiple of its size */
-    unsigned int            parts[JO_VRAM_COPY_PARTS][3];
+    unsigned int            parts[JO_VRAM_COPY_PARTS][JO_SCU_DMA_INDIRECT_WORDS];
     unsigned int            count;
     unsigned int            bytes;
-}                           __attribute__((aligned(1024))) __jo_vram_copy_list;
+}                           __attribute__((aligned(JO_VRAM_COPY_ALIGNMENT))) __jo_vram_copy_list;
 
 /** @brief Copy lists of parts in the VRAM of the VDP2, like __jo_scu_dma_copy_to_vram() (Internal usage)
  *  @param lists Lists (see __jo_vram_copy_add())

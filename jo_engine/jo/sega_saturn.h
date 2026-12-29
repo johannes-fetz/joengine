@@ -719,8 +719,9 @@ extern unsigned char                            __jo_low_work_ram_end[];
 # define JO_SCU_DMA_MODE(N)         (*(volatile unsigned int *)(0x25FE0014 + (N) * 0x20))
 /** @brief SCU DMA status register */
 # define JO_SCU_DMA_STATUS          (*(volatile unsigned int *)0x25FE007C)
-/** @brief SCU DMA status: level N in operation */
-# define JO_SCU_DMA_STATUS_BUSY(N)  (1 << (4 + (N) * 4))
+/** @brief SCU DMA status: level N in operation or waiting. Both bits: between 2 transfers of a list, a console shows it waiting, long before the end of the
+ *  list (measured). A level enabled that has not started (JO_SCU_DMA_ENABLE_ONLY) shows none of them */
+# define JO_SCU_DMA_STATUS_BUSY(N)  (3 << (4 + (N) * 4))
 /** @brief SCU DMA add: read address + 4, write address + 2 (B-bus: VDP1, VDP2, sound) */
 # define JO_SCU_DMA_ADD_READ4_WRITE2    (0x101)
 /** @brief SCU DMA enable: enabled and started */
@@ -728,9 +729,10 @@ extern unsigned char                            __jo_low_work_ram_end[];
 /** @brief SCU DMA mode: direct mode, started by JO_SCU_DMA_ENABLE_START */
 # define JO_SCU_DMA_MODE_DIRECT     (0x00000007)
 /** @brief SCU DMA mode: indirect mode (table of transfers: byte count, write address, read address | 0x80000000 for the last one)
- *  @warning Never to the VDP2 with the level 2: the console freezes (the reset button too), the emulators don't show it. To
- *           the VDP2: the direct mode, one transfer at a time (see JO_SCU_INT_DMA2_END). The engine copies the commands of
- *           the VDP1 into its VRAM with the level 0 in this mode: no problem on the console
+ *  @warning No emulator shows these 2 cases, a console freezes, its reset button too:
+ *           - the list or the registers of the level written before the end: wait for it with JO_SCU_DMA_STATUS_BUSY(), or clear JO_SCU_INT_DMA0_END (or the
+ *             one of the level) in JO_SCU_IST before the start, then wait for it
+ *           - a table that is not on a multiple of its size rounded up to a power of 2
  */
 # define JO_SCU_DMA_MODE_INDIRECT   (0x01000007)
 /** @brief SCU DMA indirect table: end of the table (read address of the last transfer) */
@@ -768,6 +770,8 @@ extern unsigned char                            __jo_low_work_ram_end[];
 # define JO_SCU_INT_DMA2_END        (1 << 9)
 /** @brief SCU interrupt mask bit: end of the level 1 of the SCU DMA */
 # define JO_SCU_INT_DMA1_END        (1 << 10)
+/** @brief SCU interrupt mask bit: end of the level 0 of the SCU DMA */
+# define JO_SCU_INT_DMA0_END        (1 << 11)
 /** @brief SCU interrupt mask bit: VDP1 end of drawing */
 # define JO_SCU_INT_SPRITE_END      (1 << 13)
 /** @brief SCU interrupt mask: all the interrupts */

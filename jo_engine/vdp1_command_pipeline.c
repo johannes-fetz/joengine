@@ -484,6 +484,30 @@ static volatile unsigned int            __jo_vram_copy_errors = 0;
 # define JO_VRAM_CHECK_PLACES               (127u)
 #endif
 
+/** @brief A copy of the SCU DMA was started: its end is known from the interrupt status (JO_SHARED) */
+static volatile bool                    __jo_vdp1_dma_started = false;
+
+/** @brief Is the SCU DMA still copying? The interrupt status shows the end of the last part. The "in operation" bit of the status register alone is
+ *  wrong on a console: 30 KB "finished" after 40 us instead of 800 (see JO_SCU_DMA_STATUS_BUSY()), and what the engine did next froze it, its reset
+ *  button too. No emulator shows it
+ */
+static  __jo_force_inline bool          jo_vdp1_dma_busy(void)
+{
+#ifdef JO_PC
+    return (false);
+#else
+    return (JO_SHARED(__jo_vdp1_dma_started) && !(JO_SCU_IST & JO_SCU_INT_DMA0_END));
+#endif
+}
+
+/** @brief Start the SCU DMA, its registers written (between jo_bus_begin_copy() and jo_bus_end_copy()) */
+static  __jo_force_inline void          jo_vdp1_dma_start(void)
+{
+    JO_SCU_IST = ~(unsigned int)JO_SCU_INT_DMA0_END;
+    JO_SHARED(__jo_vdp1_dma_started) = true;
+    JO_SCU_DMA_ENABLE(JO_VDP1_SCU_DMA_LEVEL) = JO_SCU_DMA_ENABLE_START;
+}
+
 /** @brief The number of this CPU: 1 for the slave CPU (its stack is in the first 16 KB of the high work RAM) */
 static  __jo_force_inline int           jo_bus_cpu(void)
 {
@@ -505,7 +529,7 @@ void                                    __jo_bus_begin(void)
 
     JO_SHARED(__jo_bus_users[cpu]) = JO_SHARED(__jo_bus_users[cpu]) + 1;
     // (the other CPU sees it before its next piece. The commands of a frame are copied without waiting for the end)
-    while (JO_SHARED(__jo_bus_copies[cpu ^ 1]) || (JO_SCU_DMA_STATUS & JO_SCU_DMA_STATUS_BUSY(JO_VDP1_SCU_DMA_LEVEL)) != 0)
+    while (JO_SHARED(__jo_bus_copies[cpu ^ 1]) || jo_vdp1_dma_busy())
         jo_cpu_pause();
 }
 
@@ -535,7 +559,7 @@ static void                             jo_bus_begin_copy(void)
             jo_cpu_pause();
     }
     // (the commands of a frame are copied without waiting for the end)
-    while ((JO_SCU_DMA_STATUS & JO_SCU_DMA_STATUS_BUSY(JO_VDP1_SCU_DMA_LEVEL)) != 0)
+    while (jo_vdp1_dma_busy())
         ;
 }
 
@@ -756,6 +780,8 @@ void                                    __jo_vdp1_init(void)
 #if defined(JO_DEBUG) && !defined(JO_PC)
     if (__jo_vdp1_dma_table == JO_NULL || !JO_IS_PTR_IN_HIGH_WORK_RAM(__jo_vdp1_dma_table))
         jo_core_error("No high work RAM for the DMA table of the VDP1");
+    else if ((unsigned int)__jo_vdp1_dma_table & (JO_VDP1_DMA_TABLE_ALIGNMENT - 1))
+        jo_core_error("DMA table of the VDP1 at %x, not a multiple of %d (a console freezes)", (unsigned int)__jo_vdp1_dma_table, JO_VDP1_DMA_TABLE_ALIGNMENT);
 #endif
     // Empty tables
     jo_vdp1_write_end(JO_VDP1_TABLE_A_OFFSET);
@@ -1645,14 +1671,6 @@ __asm__(
 );
 #endif
 
-/** @brief Check if the SCU DMA copies a command table into the VRAM
- *  @return true until the end of the copy
- */
-static  __jo_force_inline bool          jo_vdp1_dma_busy(void)
-{
-    return ((JO_SCU_DMA_STATUS & JO_SCU_DMA_STATUS_BUSY(JO_VDP1_SCU_DMA_LEVEL)) != 0);
-}
-
 /** @brief The first command that fits in the table with the headers of its window changes (the commands sorted far to
  *  near: the farthest ones are dropped first)
  *  @param frame Frame (the windows of its commands)
@@ -1925,7 +1943,7 @@ static void                             jo_vdp1_send_frame(void *argument)
     JO_SCU_DMA_WRITE(JO_VDP1_SCU_DMA_LEVEL) = (unsigned int)dma;
     JO_SCU_DMA_ADD(JO_VDP1_SCU_DMA_LEVEL) = JO_SCU_DMA_ADD_READ4_WRITE2;
     JO_SCU_DMA_MODE(JO_VDP1_SCU_DMA_LEVEL) = JO_SCU_DMA_MODE_INDIRECT;
-    JO_SCU_DMA_ENABLE(JO_VDP1_SCU_DMA_LEVEL) = JO_SCU_DMA_ENABLE_START;
+    jo_vdp1_dma_start();
 #endif
     jo_bus_end_copy();
     JO_SHARED(__jo_vdp1_next_table) = (table == JO_VDP1_TABLE_A_OFFSET) ? JO_VDP1_TABLE_B_OFFSET : JO_VDP1_TABLE_A_OFFSET;
@@ -2084,7 +2102,7 @@ void                                    __jo_scu_dma_copy_to_vram(const void * c
         JO_SCU_DMA_COUNT(JO_VDP1_SCU_DMA_LEVEL) = piece;
         JO_SCU_DMA_ADD(JO_VDP1_SCU_DMA_LEVEL) = JO_SCU_DMA_ADD_READ4_WRITE2;
         JO_SCU_DMA_MODE(JO_VDP1_SCU_DMA_LEVEL) = JO_SCU_DMA_MODE_DIRECT;
-        JO_SCU_DMA_ENABLE(JO_VDP1_SCU_DMA_LEVEL) = JO_SCU_DMA_ENABLE_START;
+        jo_vdp1_dma_start();
         (void)JO_SCU_DMA_STATUS;
         while (jo_vdp1_dma_busy())
             ;
@@ -2139,6 +2157,11 @@ void                                    __jo_scu_dma_copy_lists_to_vram(const __
             jo_core_error("SCU DMA: no end in the list %d of %d (%u parts)", i, count, lists[i].count);
             return;
         }
+        else if ((unsigned int)lists[i].parts & (JO_VRAM_COPY_ALIGNMENT - 1))
+        {
+            jo_core_error("SCU DMA: list at %x, not a multiple of %d (a console freezes)", (unsigned int)lists[i].parts, JO_VRAM_COPY_ALIGNMENT);
+            return;
+        }
 #endif
     while (jo_vdp1_dma_busy())
         ;
@@ -2153,7 +2176,7 @@ void                                    __jo_scu_dma_copy_lists_to_vram(const __
         JO_SCU_DMA_WRITE(JO_VDP1_SCU_DMA_LEVEL) = JO_SCU_ADDRESS(lists[i].parts);
         JO_SCU_DMA_ADD(JO_VDP1_SCU_DMA_LEVEL) = JO_SCU_DMA_ADD_READ4_WRITE2;
         JO_SCU_DMA_MODE(JO_VDP1_SCU_DMA_LEVEL) = JO_SCU_DMA_MODE_INDIRECT;
-        JO_SCU_DMA_ENABLE(JO_VDP1_SCU_DMA_LEVEL) = JO_SCU_DMA_ENABLE_START;
+        jo_vdp1_dma_start();
         (void)JO_SCU_DMA_STATUS;
         while (jo_vdp1_dma_busy())
             ;

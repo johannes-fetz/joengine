@@ -319,9 +319,8 @@ void                            jo_3d_render_to_image_stop(void)
 ** the display: row 0 first, faster than the beam (a row of the layer: 2 lines of the screen at the scale 1/2). A frame
 ** that did not use the layer: the level 2 copies a row of zeros (transparent) into each row of the bitmap, once.
 **
-** The level 2 copies one row at a time in direct mode, the next row started by the interrupt of its end: an indirect
-** table of the SCU DMA that writes to the B-bus (the VRAM of the VDP2) freezes the console, the reset button too
-** (the emulators don't show it). The level 1 writes to the work RAM: its indirect table is safe.
+** The level 2 copies one row at a time in direct mode, the next row started by the interrupt of its end: the VDP1 can
+** start the level 1 between 2 rows.
 **
 ** Only the parts of the rows drawn are copied (the spans of a frame): the halos cover a small part of the layer, the DMA
 ** holds the bus and the CPUs wait. They come from the VDP1 commands of the frame, when they are sent (see
