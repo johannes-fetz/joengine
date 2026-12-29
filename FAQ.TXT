@@ -100,6 +100,10 @@ A:	In your makefile:
 	or 448, 480 or 512 (double density interlace).
 	jo_core_set_screen_resolution() changes it while the game runs. See the sample "demo - display modes".
 
+Q:	The TV cuts the borders of the screen (the score, the first line of text)?
+A:	Most TVs do (overscan), and the console cannot know how much. Let the player set the safe area once, and place the
+	text and the HUD in it: see jo_core_set_safe_borders() and the sample "demo - safe area".
+
 Q:	How do I choose the frame rate?
 A:	JO_FRAMERATE = 1 (default) runs the game at 60 FPS, JO_FRAMERATE = 2 at 30 FPS, etc.
 	JO_FRAMERATE_DYNAMIC = 1 runs the game as soon as a frame is drawn (up to 60 FPS): use it when your frames take

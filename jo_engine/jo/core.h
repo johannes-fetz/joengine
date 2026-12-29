@@ -413,6 +413,71 @@ static  __jo_force_inline int      jo_core_get_screen_height(void)
     return (__jo_screen.height);
 }
 
+/** @brief The borders of the screen hidden by the TV (Internal usage, see jo_core_set_safe_borders()) */
+extern short                __jo_safe_border_x;
+extern short                __jo_safe_border_y;
+
+/** @brief Set the safe area: the part of the screen left once the TV of the player has hidden its borders (overscan)
+ *  @param border_x Pixels hidden at the left, and as many at the right, for a screen of 320 or 352 pixels
+ *  @param border_y Lines hidden at the top, and as many at the bottom, for a screen of 224 to 256 lines
+ *  @remarks No TV shows the whole screen: a CRT hides its borders behind the frame, and many flat TVs cut them too (the
+ *  composite and S-Video inputs above all). The console cannot know how much: the player says it once, and
+ *  the game keeps it with jo_backup_save(). See the sample "demo - safe area"
+ *  @remarks Nothing is moved or made smaller by the engine: draw the world on the whole screen as before, and place what
+ *  the player has to read with jo_core_get_safe_left() and the functions after it
+ *  @remarks 0 and 0 at the start: the safe area is the whole screen
+ */
+void    jo_core_set_safe_borders(const int border_x, const int border_y);
+
+/** @brief Get the first column of pixels of the safe area (see jo_core_set_safe_borders())
+ *  @return Pixels from the left of the screen (2 times the border in the 640 and 704 pixels modes)
+ */
+static  __jo_force_inline int      jo_core_get_safe_left(void)
+{
+    return (__jo_screen.hires ? __jo_safe_border_x * 2 : __jo_safe_border_x);
+}
+
+/** @brief Get the last column of pixels of the safe area
+ *  @return Pixels from the left of the screen
+ */
+static  __jo_force_inline int      jo_core_get_safe_right(void)
+{
+    return (__jo_screen.width - 1 - jo_core_get_safe_left());
+}
+
+/** @brief Get the first line of the safe area
+ *  @return Lines from the top of the screen (2 times the border in the 448 to 512 lines modes)
+ */
+static  __jo_force_inline int      jo_core_get_safe_top(void)
+{
+    return (__jo_screen.interlace ? __jo_safe_border_y * 2 : __jo_safe_border_y);
+}
+
+/** @brief Get the last line of the safe area
+ *  @return Lines from the top of the screen
+ */
+static  __jo_force_inline int      jo_core_get_safe_bottom(void)
+{
+    return (__jo_screen.height - 1 - jo_core_get_safe_top());
+}
+
+/** @brief Get the first column of text (jo_printf()) that is not cut
+ *  @return Column (8 pixels, 16 in the 640 and 704 pixels modes: the text is zoomed with the screen)
+ */
+static  __jo_force_inline int      jo_core_get_safe_column(void)
+{
+    return ((int)((unsigned int)(__jo_safe_border_x + 7) >> 3));
+}
+
+/** @brief Get the first row of text (jo_printf()) that is not cut
+ *  @return Row
+ *  @remarks jo_printf(jo_core_get_safe_column(), jo_core_get_safe_row(), "%d FPS  ", jo_core_get_fps());
+ */
+static  __jo_force_inline int      jo_core_get_safe_row(void)
+{
+    return ((int)((unsigned int)(__jo_safe_border_y + 7) >> 3));
+}
+
 /** @brief Choose the palette of the sprites in the 640 and 704 pixels modes (the frame buffer of the VDP1 has 8 bits per
  *  pixel: one palette of 256 colors for all the sprites)
  *  @param palette_id Palette (jo_create_palette())

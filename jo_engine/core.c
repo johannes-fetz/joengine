@@ -151,6 +151,8 @@ __jo_screen_mode                            __jo_screen =
     JO_TV_WIDTH > 352 ? JO_TV_WIDTH_2 : JO_TV_WIDTH, JO_TV_HEIGHT > 256 ? JO_TV_HEIGHT_2 : JO_TV_HEIGHT,
     JO_TV_WIDTH > 352, JO_TV_HEIGHT > 256, JO_TV_WIDTH == 352 || JO_TV_WIDTH == 704, false
 };
+short                                       __jo_safe_border_x = 0;
+short                                       __jo_safe_border_y = 0;
 #ifdef JO_PC
 __jo_screen_mode                            __jo_3d_screen;
 
@@ -787,6 +789,20 @@ void                    jo_core_set_screen_single_interlace(const bool enabled)
 {
     __jo_screen.single_interlace = enabled;
     __jo_vdp2_update_tv_mode();
+}
+
+void                    jo_core_set_safe_borders(const int border_x, const int border_y)
+{
+#ifdef JO_DEBUG
+    if (border_x < 0 || border_y < 0 || border_x >= JO_DIV_BY_2(__jo_screen.background_width) ||
+        border_y >= JO_DIV_BY_2(__jo_screen.background_height))
+    {
+        jo_core_error("Nothing left of the screen: borders %d, %d", border_x, border_y);
+        return;
+    }
+#endif
+    __jo_safe_border_x = (short)border_x;
+    __jo_safe_border_y = (short)border_y;
 }
 
 void                    __jo_core_set_screens_order(jo_scroll_screen screen1, ...)

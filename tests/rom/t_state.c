@@ -84,6 +84,14 @@ static void                     t_screen_modes(void)
     JT_TRUE(!jo_core_set_screen_resolution(400, 224));
     JT_TRUE(!jo_core_set_screen_resolution(320, 300));
     JT_EQ(jo_core_get_screen_width(), base_width);
+    // Safe area: the whole screen at the start, then the borders follow the mode (2 times in high resolution and interlace)
+    JT_EQ(jo_core_get_safe_left(), 0);
+    JT_EQ(jo_core_get_safe_top(), 0);
+    JT_EQ(jo_core_get_safe_right(), base_width - 1);
+    JT_EQ(jo_core_get_safe_bottom(), base_height - 1);
+    jo_core_set_safe_borders(17, 12);
+    JT_EQ(jo_core_get_safe_column(), 3);
+    JT_EQ(jo_core_get_safe_row(), 2);
     for (i = 0; i < JT_COUNT(modes); ++i)
     {
         w = modes[i][0];
@@ -101,6 +109,10 @@ static void                     t_screen_modes(void)
         JT_EQ(__jo_screen.interlace, h > 256);
         JT_EQ(__jo_screen.background_width, w > 352 ? w / 2 : w);
         JT_EQ(__jo_screen.background_height, h > 256 ? h / 2 : h);
+        JT_EQ(jo_core_get_safe_left(), w > 352 ? 34 : 17);
+        JT_EQ(jo_core_get_safe_right(), w - 1 - jo_core_get_safe_left());
+        JT_EQ(jo_core_get_safe_top(), h > 256 ? 24 : 12);
+        JT_EQ(jo_core_get_safe_bottom(), h - 1 - jo_core_get_safe_top());
         // TVMD: HRESO bit 1 = 640/704, bit 0 = 352/704, LSMD (bits 7-6) = 3 in double interlace
         JT_EQ((T_REG(T_TVMD) >> 1) & 1, w > 352);
         JT_EQ(T_REG(T_TVMD) & 1, w == 352 || w == 704);
@@ -112,6 +124,7 @@ static void                     t_screen_modes(void)
         jo_sprintf(name, "screen.%dx%d.regs", w, h);
         jt_value(name, jt_hash(JT_HASH_INIT, jo_vdp2_get_registers(), 2 * T_VDP2_REGS));
     }
+    jo_core_set_safe_borders(0, 0);
     // Single interlace (LSMD = 2): the modes of 224 and 240 lines only, the double interlace of the 448 and 480 lines first
     JT_TRUE(jo_core_set_screen_resolution(clock_352 ? 352 : 320, 240));
     jo_core_set_screen_single_interlace(true);
