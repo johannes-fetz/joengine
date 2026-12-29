@@ -45,6 +45,26 @@ platform layer on the engine, and change its numbers and its data for the Saturn
   `jo_sprite_draw_rotated_fixed()`...) but cost VDP1 time with their size on the screen.
 - A HUD of text: `jo_printf()` (a VDP2 layer), not hundreds of sprites.
 
+## A 3D game made of triangles and UV
+
+The full list: `Documentation/porting.md`, section 6. The data is converted once by tools, never corrected while the game runs:
+
+- 2 triangles of a flat face become one quad; a piece of a texture page becomes a texture of its own for each kind of face (its width a
+  multiple of 32), in 16 colors with a color lookup table (`jo_lut 1`) when the game had color tables;
+- the colors of the vertices become gouraud tables: the light of the track stays baked;
+- the track in sections of 20 to 60 m with their bounding spheres, coordinates in meters in 16.16;
+- the road and the walls: `jo_subdivision 1` and `jo_mipmaps 1`, quads 4 to 8 m long, the markings in the texture or as quads beside those of
+  the road, never over them, the points shared between 2 sections;
+- the sky and what is far: a plane of the VDP2. Half transparent surfaces: screen doors, the transparency layer, glows;
+- a frame rate chosen first and held on a whole lap (`jo_core_get_late_frame_count()`), half of the scene or the physics on the slave CPU, a
+  draw distance with a fog, the profiler on the heaviest place.
+
+## The same port on a PC
+
+The game ported to the engine is a PC program too, from the same sources (`compile_pc_executable.bat`, `Documentation/pc.md`). It needs no line for
+it, apart from its own assembly of the CPU registers and the division unit used by its registers. A draw distance of the game written
+`JO_FARTHER(distance)` follows the setting of the player there. It is not a test of the speed of the Saturn.
+
 ## The structure
 
 - Keep the logic of the game separate from the drawing: the update at a fixed step (one call per frame), the drawing

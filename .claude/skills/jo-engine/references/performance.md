@@ -19,6 +19,20 @@ cycles of a CPU at 26.8 MHz, 894 000 at 30):
 The second CPU gives the same gain on both (1.85). So 78 % of the speed of Mednafen is the case to plan for: a work of 26 ms
 in Mednafen fills a frame of 33 ms on a console. Give the times of a game from a console.
 
+**The slave CPU waits longer for the memory** than the master one (they share one bus, the slave asks for it at each access). Cycles on a
+PAL console, the other CPU quiet, then writing without a stop:
+
+| Access | Master | Slave | Master, the slave writes | Slave, the master writes |
+|---|---|---|---|---|
+| 32 bits written to the fast work RAM | 4.0 | 6.8 | 8.4 | 9.6 |
+| A line of the cache read from the fast work RAM | 9.2 | 20.2 | 19.6 | 23.1 |
+| A line of the cache read from the slow work RAM | 60 | 69 | 69 | 76 |
+| 32 bits written to the slow work RAM | 14 | 20 | 19 | 23 |
+| 32 bits written to the VRAM of the VDP2 | 8.3 | 10.5 | 10.3 | 11.9 |
+
+What is in the cache or in registers costs the same. Mednafen shows 5.9 and 12.1 for the first 2 lines of the slave: a job of the slave CPU
+full of cache misses is much longer on a console.
+
 The cause, instruction by instruction (cycles on a PAL console and in Mednafen 1.29.0, each case alone in a loop):
 
 | Instructions | Console | Mednafen |
@@ -86,8 +100,9 @@ About 28 MHz, one instruction per cycle when the data is in the cache. No FPU, n
 | `float` / `double` operation | tens to hundreds of cycles (libgcc emulation) | `jo_fixed`, `jo_angle`; the link warns about each function that uses float |
 | `a / b`, `a % b` with `b` variable | a routine of tens of cycles | an inverse computed once; `jo_fixed_div()`; `jo_fixed_div_start()` + `jo_fixed_div_result()`: the divider unit computes while the CPU works |
 | `x << n`, `x >> n` with `n` variable | a routine call | a constant shift, a table, a multiplication, `x += x` in a loop |
-| `x >> k` on a signed value (k > 2, not 8 or 16) | often a routine call | `JO_DIV_BY_xxx()` on a value known positive, `jo_shift_right8()`, a multiplication |
-| `(long long)a * b` | one instruction (`dmuls.l`) | the way to multiply two 16.16 numbers without overflow |
+| `x >> k` on a signed value, k from 6 to 15 or 20 to 30 | a routine call (k from 1 to 5: an instruction for each bit) | an unsigned shift on a value known positive, `jo_shift_right8()`, a multiplication |
+| `(long long)a * b`, a and b of 32 bits | one instruction (`dmuls.l`) | the way to multiply two 16.16 numbers without overflow |
+| the same, a or b taken from a 64 bits value | 3 multiplications | cast it to `int` first |
 | 64 bits division | a long routine | avoid it; rescale the operands |
 | Function call with more than 4 arguments | the others go through the stack | pass a pointer to a structure, or inline the function |
 | Read from the slow work RAM | about twice a read from the fast one | the data read at each frame in the fast work RAM |
@@ -119,6 +134,9 @@ Other rules:
   counter) is read through its cache-through address (`JO_CACHE_THROUGH()`, `sega_saturn.h`). Read the comments of
   `core.h` before sharing data.
 - The slave CPU has a small stack: no big local arrays in its jobs.
+- **What to give to the slave CPU**: a computation whose code and data stay in its cache (a miss costs it twice the one of the master CPU),
+  the data read together in the same lines of 16 bytes. The long runs of writes (a picture, a table) are for the master CPU. No loop on a
+  shared value without `jo_cpu_pause()`: it takes the bus from the other CPU.
 - The 3D of the engine can draw on the slave CPU (the `jo_3d_slave_*()` functions): the commands of both CPUs are sorted
   together.
 
@@ -142,6 +160,28 @@ Other rules:
   give their fast RAM to `jo_malloc()` (see `Documentation/performance.md`).
 - **The VRAM is slow for the CPU** while the VDPs draw: don't read it back (keep a copy in RAM), group the writes, write
   the VDP2 VRAM in the VBLANK or only what changed.
+
+## The DMA
+
+`jo_dma_copy()` and `jo_dma_copy_async()` use the controller of the CPU that calls them; the engine sends the commands of the VDP1 and its big
+copies with the DMA of the SCU. From the fast work RAM to the VRAM of the VDP2, measured on a PAL console:
+
+| Copy by the SCU | Time |
+|---|---|
+| 32 KB, 4 KB, 1 KB, 64 bytes in the VBLANK | 661, 89, 27, 9 us |
+| A list of 84 parts of 364 bytes (30 KB): about 2 us more for each part | 800 us |
+| A list of 84 parts of 4 bytes | 190 us |
+| 4 KB while the image is displayed | 958 us: 10 times longer |
+| 4 to 32 bytes at each HBLANK (direct mode, levels 1 and 2 together too) | 1 % of the CPU at most |
+
+A game that writes the registers of the SCU DMA by itself (`sega_saturn.h`): **a console freezes, its reset button too, in cases that every
+emulator shows right**:
+
+- a list (indirect mode) that is not on a multiple of its size rounded up to a power of 2;
+- a list or registers written again before the end. Between 2 parts, the status shows the level waiting, no longer in operation: test it with
+  `JO_SCU_DMA_STATUS_BUSY()`, that reads both bits. A list of 30 KB otherwise looks finished after 40 us instead of 800;
+- the level 0 is used by the engine. Around the writes of a CPU in the memory of the VDP1 or of the VDP2, out of the functions of the
+  engine: `jo_vdp2_begin_access()`, `jo_vdp2_end_access()`.
 
 ## Loadings
 
@@ -204,7 +244,8 @@ Other rules:
   for 2 pixels before one for each pixel, and a color added in the depth instead of a second screen for a light.
 - **A bank of depths read for each pixel has no time left for a CPU or a DMA** while the image is displayed: 20 KB take a
   whole image on a console (nothing to see in an emulator). Copy in the VBLANK (10 KB are fine), or write in another bank.
-- **A DMA of the SCU at each HBLANK** slows the 2 CPUs: 25 % for 320 bytes per line, 63 % for 640 (measured on a console).
+- **A DMA of the SCU at each HBLANK** slows the 2 CPUs: 1 % at most for 32 bytes per line, 25 % for 320, 63 % for 640 (measured on a
+  console).
 - **In step with the sprites**: in a frame callback of `jo_core_run()`, what the VDP2 shows changes with the image of
   the VDP1 of the frame (the CPUs are up to 3 frames ahead of it): the scroll and the zoom, the screens displayed
   (`jo_set_displayed_screens()`) with their VRAM cycles, the windows (a line window table per frame), the color offsets

@@ -5,7 +5,7 @@ each, 2 MB of work RAM, a VDP1 that draws the sprites and polygons (no z-buffer)
 that is fine on a PC is often 10 to 100 times too slow there. Read this page before writing or porting a game with the
 engine. The details are plain Markdown files that any coding assistant can read (Claude Code loads them as the skill
 `jo-engine`): `.claude/skills/jo-engine/SKILL.md` and its references (`references/3d.md`: 3D without glitches,
-`references/performance.md`, `references/assets.md`, `references/porting.md`, `references/diagnose.md`).
+`references/performance.md`, `references/assets.md`, `references/porting.md`, `references/open-world.md`, `references/diagnose.md`).
 
 ## 1. Use the engine, don't write it again
 
@@ -32,7 +32,7 @@ engine. The details are plain Markdown files that any coding assistant can read 
   | A room, a hall, a street | the scene of a level (`scene.h`): `jo_3d_scene_load(jo_level_load("X.JOL"))`, `jo_3d_scene_draw()`, `jo_3d_scene_push_out()`: models, lamps, reflection and collisions from the file (`Documentation/scene.md`) |
   | Light | baked in the models first; lamps of a level: `lamp.h`; a flash, a mood: `jo_effect_flash()`, `jo_effect_tint()`; halos: `glow.h`; point lights: `light.h`, multiplied by pixel: `jo_3d_point_lights_set_per_pixel()` (`Documentation/lighting.md`) |
   | Files | `jo_fs_read_file()` (reads the files compressed by `jo_lz.py` as they are) |
-  | Sound | `jo_audio_play_sound()`, the CD tracks: `jo_audio_play_cd_track()` |
+  | Sound | `jo_audio_play_sound()`, the CD tracks: `jo_audio_play_cd_track()`, a music streamed: `jo_audio_play_music()`, a song of a tracker: `jo_audio_play_song()` |
   | The second CPU | `jo_core_exec_on_slave()`, `jo_core_wait_for_slave()` |
   | Measures | `JO_COMPILE_WITH_PROFILER_MODULE = 1`, `jo_profile_print()` (`profile.h`) |
 
@@ -64,7 +64,8 @@ engine. The details are plain Markdown files that any coding assistant can read 
   `jo_fixed_div()` / `jo_fixed_div_start()` + `jo_fixed_div_result()` (the divider unit, in parallel). A power of 2: a
   constant shift.
 - **No shift by a variable count** (`x << n`): the SH-2 shifts by 1, 2, 8 or 16 bits only, the compiler calls a routine.
-  Use a constant, a table or a multiplication.
+  Use a constant, a table or a multiplication. A signed value shifted right by 6 to 15 or 20 to 30 bits calls one too: an unsigned
+  shift, or `jo_shift_right8()`.
 - **Products of fixed point numbers**: `jo_fixed_mult()`, or `(long long)a * b` (one instruction): a 32 bits product
   overflows quickly.
 - **No allocation in the frame loop**: allocate when a level is loaded, free when it is left.
@@ -74,7 +75,9 @@ engine. The details are plain Markdown files that any coding assistant can read 
 - **Loadings**: reading the CD is most of their time: compress the data files with `jo_lz.py -f` (read decompressed by
   `jo_fs_read_file()` and `jo_fs_open()`), measure with `jo_fs_get_read_stats()`.
 - **The 2 CPUs**: give the slave CPU about half of the work of a frame (`jo_core_exec_on_slave()`). Its stack is small:
-  no big local arrays in its jobs.
+  no big local arrays in its jobs. On a console its cache misses cost twice those of the master CPU: work that stays in its cache.
+- **The copies** go through the engine (`jo_dma_copy()`...). A game that writes the registers of the SCU DMA by itself: its lists aligned on
+  their size (a power of 2), their end read with `JO_SCU_DMA_STATUS_BUSY()`, else a console freezes and no emulator shows it.
 - **One mesh per object** in 3D: `jo_3d_mesh_draw()` or a `.JOM` model, not quads drawn one by one with `jo_3d_draw()`
   or `jo_3d_draw_array()` (about 1.7 times slower: each call transforms and prepares on its own). A sprite facing the
   camera: `jo_3d_draw_billboard()` or `jo_3d_draw_standing_sprite()`, about a third of `jo_3d_draw_sprite()`.
@@ -129,7 +132,10 @@ texture on each quad (no UV coordinates). Build the models for it:
   division or a shift by a variable count). Fix those of the game called at each frame.
 - `JO_DEBUG = 1` while developing (an error screen tells what is wrong), `JO_DEBUG = 0` for the release.
 - Test in an emulator (`run_with_*.bat`): Mednafen has the timings closest to the console (CPU, VDP1), the other
-  emulators are often faster than a Saturn.
+  emulators are often faster than a Saturn. A console still needs up to 28 % more CPU time than Mednafen: leave a quarter of the frame
+  free. What only a console shows (freezes, wrong pictures): `Documentation/emulators_and_console.md`.
+- The same sources make a PC program (`compile_pc_executable.bat`, `Documentation/pc.md`). After a change of the engine:
+  `python Compiler/COMMON/jo_pc.py --test`; what is only for a PC goes under `#ifdef JO_PC`.
 - One game per folder in `Projects/` (copy a sample of `Samples/`: one sample per feature of the engine).
 
 ## 5. The version of the engine

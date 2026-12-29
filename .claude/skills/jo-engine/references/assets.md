@@ -4,6 +4,10 @@ Every file of the CD is written by a tool, from sources that are kept (OBJ, PNG,
 a generated file by hand, never write a file format of the engine by hand: the tools already know its rules
 (alignment, endianness, limits of the hardware).
 
+**The shortest way**: `python3 Compiler/COMMON/jo_tools.py FILE...` (`Jo Tools.bat`, `./jo_tools.sh`) finds what the files are and converts them;
+`new NAME` makes a project, `check FOLDER` says what is missing or will not work in one (`Documentation/tools.md`). The tools below have more
+options.
+
 ## 3D models (`.JOM`)
 
 - **From a 3D software**: export Wavefront OBJ + MTL, convert with
@@ -25,6 +29,8 @@ a generated file by hand, never write a file format of the engine by hand: the t
   of the poses against the file. Sample: `Samples/demo - 3D vertex animation`.
 - **Lit by the point lights by pixel**: `python3 Compiler/COMMON/jo_pixel_light.py -o cd/LIGHT.JPX cd/A.JOM cd/B.JOM ...` (the
   textures of 16 colors embedded in these models), loaded with `jo_3d_point_lights_load_per_pixel()`.
+- **A model that was not made for the Saturn** (too many polygons, one big picture unfolded on it):
+  `python3 Compiler/COMMON/jo_prepare.py`, or `jo_tools.py`: simplified, its triangles made into quads, a small texture for each polygon.
 - **Built by a program in Python** (generated scenery, tracks, cars): `Compiler/COMMON/jo_mesh.py` (`Mesh`, `Material`,
   `Texture`, `write()`): it orders the corners, quantizes the textures in 16 colors, limits the gouraud, writes the JOM.
 - **Built in C at run time**: the mesh functions of `3d.h` (`jo_3d_create_mesh()`...).
@@ -49,6 +55,13 @@ a generated file by hand, never write a file format of the engine by hand: the t
   `jo_sprite_draw_anchored()` (flipped around the anchor), `_scaled_fixed()`, `_turned_fixed()`. Crop each frame to its
   pixels: the anchor keeps it in place. The format: `Documentation/sprite_pack_format.md`, the sample
   `Samples/demo - sprite pack`.
+- **A map of tiles** made with Tiled: `jo_tiled.py` (`--colors16`: half the VRAM), a `.JTM` file (`Documentation/tilemap.md`).
+- **Soft sprites** (smoke, light: a transparency for each pixel, from a PNG with its alpha): `jo_soft.py out.SFT image.png`,
+  `jo_sprite_load_soft()`.
+- **An object that turns, lit by pixel**: `jo_normals.py`, `jo_lit_sprite_load()`. A texture with a relief: `jo_bump.py`, `bump.h`.
+- **Textures drawn by a program** as photos (a relief, its light, its shadows): `jo_photo.py`.
+- **Pictures of the VDP2**: a maze from a text (`jo_maze.py`, `maze.h`), ray traced mirrors from a text (`jo_ray.py`, `ray_tracing.h`,
+  `Documentation/ray_tracing.md`), a picture lit in N ways (`jo_relight.py`).
 - 16 colors for the textures of the 3D when possible (half the VRAM of 8 bits, a quarter of 16 bits): `jo_lut 1` in the
   MTL, or `jo_mesh.Texture`.
 - Big backgrounds go to the VDP2 (`vdp2.h`, `background.h`), with their palette (`palette.h`).
@@ -62,6 +75,8 @@ a generated file by hand, never write a file format of the engine by hand: the t
   written in the CUE sheet by the build), or a WAV streamed from the CD (`jo_audio_play_music()`, PCM or IMA ADPCM, its
   volume `jo_audio_set_music_volume()`). It starts about 0.3 s after the call (the drive seeks the file): a jingle with
   drums doesn't line up with sounds of the game started at the same frame.
+- Music of a tracker (MOD, XM): `python3 Compiler/COMMON/jo_tracker.py song.xm SONG.JOT`, `jo_audio_load_song()`, `jo_audio_play_song()` with
+  `JO_COMPILE_WITH_AUDIO_TRACKER_MODULE = 1`. It is in the sound RAM: the CD stays free for the game.
 - Volume: a step of the volume (0 to 127) is 0.75 dB; 8 steps less is about half the amplitude (-6 dB).
 - Variants of one sample (a pitch for each size of explosion, an engine that speeds up): another sample rate, when it is
   loaded or while it plays (`jo_audio_set_channel_sample_rate()`), instead of another file. A long sound (an alarm, an
@@ -78,3 +93,4 @@ a generated file by hand, never write a file format of the engine by hand: the t
 - The files of the CD: the folder `cd/` of the game, 8.3 names in capitals. `cd.sort` next to the makefile orders the
   files on the disc (the files read one after the other side by side: no seek).
 - Read big files once at loading; for streaming, `jo_fs_open()` and the background reads of `fs.h`.
+- A folder `cd_pc` beside `cd`: files for the PC version only (a model with more polygons, a better texture), under the same names.

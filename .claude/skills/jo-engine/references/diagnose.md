@@ -30,7 +30,8 @@ guesses about speed are wrong.
    (`jo_core_get_late_frame_count()`). Optimize the biggest one.
 6. **A loading too long**: `jo_fs_get_read_stats()` and `jo_core_get_vblank_count()` around it; reading the CD is
    usually most of it: compress the files (`performance.md`, the loadings).
-7. **Check in Mednafen, then on a console.** Mednafen is too fast: a console takes up to 28 % more CPU time (the products,
+7. **The slave CPU longer than expected on a console**: its cache misses cost twice those of the master CPU (`performance.md`).
+8. **Check in Mednafen, then on a console.** Mednafen is too fast: a console takes up to 28 % more CPU time (the products,
    the code out of the cache: `performance.md`), so 2 versions with more or fewer products compare wrongly. It also pays
    for the VDP1 pixels walked out of the screen. A frame rate that holds in Mednafen with less than a quarter of the time
    free can be lost on a console.
@@ -51,6 +52,13 @@ guesses about speed are wrong.
   arrays in a job), data written in the low work RAM used by the engine (see `JO_LOW_WORK_RAM_FREE`).
 - **A freeze**: an infinite wait (a CD read that never ends, a loop on a flag written by the other CPU read through the
   cache: read it with `JO_CACHE_THROUGH()`).
+- **A freeze on a console only, its reset button too**: the bus is blocked, look at the DMA of the SCU started by the game first (a list not
+  aligned, a list or registers written before the end: `performance.md`, the DMA). The engine 2026.15 and older
+  waited wrongly for the lists of some copies in the VDP2: look for a newer one.
+- **To find what freezes a console**: a test program that writes the number of each test in the backup memory (`backup.h`) before it
+  starts it. After the freeze, power off, power on: it knows which one froze and goes on with the next one. Repeat a test hundreds of
+  times, as the game does it: some freezes come after a while. In a game: the color offset of the VDP2 changed before each step, the color
+  of the frozen picture tells the last one.
 
 ## Glitches
 
@@ -64,6 +72,7 @@ guesses about speed are wrong.
 - **A black screen from the start, even the text**: an error of `JO_DEBUG` (`jo_core_error()`) hidden by a fade to black
   (`jo_effect_fade()`) set before it. Read `__jo_last_error` in a save state: its address in `game.map`, the work RAM of
   Mednafen stored by words of 16 bits in little endian (swap each pair of bytes).
+- **Right in Mednafen, wrong on a console**: the table of the known cases first, `Documentation/emulators_and_console.md`.
 - **Black flashes, or the bottom of the sprites missing, on a console and not in Mednafen** (`JO_FRAMERATE = 1`): a big
   copy in the VDP1 VRAM while it draws (`performance.md`, the VDP1). Mednafen counts these writes only for the games of a
   list, found by their product number (flag `VDP1RWDRAWSLOWDOWN` in its source `ss/db`): put one of these numbers in
@@ -97,5 +106,6 @@ guesses about speed are wrong.
 ## Before shipping a change
 
 - Build without warning, `JO_DEBUG = 1` without error screen, then `JO_DEBUG = 0`.
+- A change of the engine: `python Compiler/COMMON/jo_pc.py --test` (the PC version).
 - The heaviest scene at the target frame rate, without late frames.
 - Memory after several loadings back at its value after the first one.

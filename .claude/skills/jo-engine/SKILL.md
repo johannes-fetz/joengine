@@ -24,6 +24,10 @@ most of the hardware; use it, and follow its rules.
    free in Mednafen. For the tests only, `JO_GAME_PRODUCT_NUMBER = T-37401G` in the makefile: Mednafen then counts the code
    out of the cache, the biggest part of the difference in a 3D game.
 6. A feature that any game could use belongs in the engine (`jo_engine/`, documented in its header), not in the game.
+7. **Then test on a console**, or say that it was not done: the emulators show neither its freezes nor most of its wrong
+   pictures (`Documentation/emulators_and_console.md`).
+8. **After any change of the engine itself, check its PC version**: `python Compiler/COMMON/jo_pc.py --test` (see "The PC
+   version" below). The change is not finished before it passes.
 
 ## Rules that decide the frame rate
 
@@ -37,12 +41,12 @@ most of the hardware; use it, and follow its rules.
   in memory: `jo_fixed_dot()` (4 cycles for each product). A 32 bits product of two 16.16 numbers overflows from about
   180 x 180. In a hot loop in assembly, 3 instructions on registers between a product and the read of its result are free, and
   the loop with its data stays under the 4 KB of the cache: Mednafen shows neither gain.
-- **GCC 8 pitfalls of the SH-2** (each one calls a routine or triples a product, check the assembly of the hot loops):
-  - a right shift of a **signed** value (`x >> 8`) calls a routine (only `>> 1` is an instruction): `jo_shift_right8()`,
-    or an unsigned shift when the value is positive;
-  - `(long long)a * b` stays one instruction only with plain 32 bits operands: a value chosen by a test
-    (`c ? x : CONST`), taken from a 64 bits value, or `(unsigned)JO_ABS(x)` gives 3 multiplications. Keep the operands
-    simple, unsigned when they are positive (an absolute value without branch: `(x ^ s) - s` with `s = x >> 31`);
+- **Pitfalls of the compiler** (GCC 16 for the SH-2; each one calls a routine or triples a product, check the assembly of the
+  hot loops):
+  - a right shift of a **signed** value by 6 to 15 or 20 to 30 bits (`x >> 8`) calls a routine; by 1 to 5 it is one instruction
+    for each bit, 16 to 19 and 31 are fast. `jo_shift_right8()`, or an unsigned shift when the value is positive: always inline;
+  - `(long long)a * b` is one instruction with 32 bits operands. An operand taken from a 64 bits value gives 3 multiplications:
+    cast it first (`(long long)(int)(a >> 16) * b`);
   - an integer division by a variable: `jo_int_div()` (the divider unit), not `/`;
   - `python3 tools/slow_calls.py game.elf` lists the functions that call the slow routines of libgcc.
 - **No `jo_malloc()` / `jo_free()` in the frame loop**: allocate when a level loads, free when it is left. Check
@@ -60,6 +64,8 @@ most of the hardware; use it, and follow its rules.
   the other CPU: see the header (`core.h`). The slave stack is small: no big local arrays in its jobs. A work on rows
   (a picture drawn by the CPUs, a decoder, a list of items): `jo_core_split_rows()` shares it and moves the split so that
   both CPUs take the same time. A loop that waits for the other CPU: `jo_cpu_pause()` (no bus access).
+  **The slave CPU pays more for the memory** on a console: 20 cycles for a line of the cache (9 for the master), 7 for a write (4).
+  Give it computations whose code and data stay in its 4 KB of cache; the long runs of writes go to the master.
 - **One mesh per object**: `jo_3d_mesh_draw()` or a JOM model, not quads drawn one by one with `jo_3d_draw()` or
   `jo_3d_draw_array()` (about 1.7 times slower: each call transforms and prepares on its own). An object costs about
   0.15 ms by itself on a console: gather the small ones that stay together in one mesh. A sprite facing the
@@ -82,6 +88,15 @@ most of the hardware; use it, and follow its rules.
   when the table of depths never changes, else its cost is to write the table. Never write it while the VDP2 reads it: in the
   VBLANK, or in another bank. RBG1 has one depth per line only. The emulators show none of these errors: read "What a console
   does" in `Documentation/vdp2_memory.md`, and test on a console.
+- **Light is baked**: the lamps of a level are computed by its generator in the colors of the corners of the polygons (no cost in
+  the game); the ones that flicker, pulse or change color use color lookup tables (`lamp.h`: a few hundred words per frame). A flash
+  or a mood is the color offset of the VDP2 (`jo_effect_flash()`, `jo_effect_tint()`), a halo is a glow (`glow.h`). A point light
+  (`light.h`) that stays where it is costs little; one that moves is computed at each frame on every polygon in its reach: one or two
+  at most, small, never for a flash. The same hall with 7 lamps: about 13 ms of each CPU per frame baked, about 29 ms with point
+  lights. Read `Documentation/lighting.md` before adding a light.
+- **Copies go through the engine** (`jo_dma_copy()`, `jo_dma_copy_async()`, the functions of the sprites and of the VDP2). A game that
+  writes the registers of the SCU DMA by itself: its lists aligned on their size rounded up to a power of 2, and their end read with
+  `JO_SCU_DMA_STATUS_BUSY()`, else a console freezes and no emulator shows it (`references/performance.md`).
 - **A loading reads the CD**: compress the data files (`jo_lz.py -f`: `jo_fs_read_file()` and `jo_fs_open()` read them
   decompressed); measure with `jo_fs_get_read_stats()` and `jo_core_get_vblank_count()`.
 - **A directory of the CD holds at most `JO_FS_MAX_FILES` files for the engine** (256 by default, 20 bytes of the high
@@ -112,19 +127,28 @@ Details and the costs: `references/performance.md`.
 | 2D | `jo_sprite_add_tga()`, `jo_sprite_draw3D()`, `jo_sprite_draw3D_and_rotate()`, the sprite packs (`jo_sprite_add_pack()`: 16 colors sprites with their anchors, `jo_sprite_draw_anchored()`, `jo_sprite_draw_anchored_turned_fixed()`, `jo_sprite_draw_anchored_scaled_fixed()`), `jo_hitbox_detection()`, `map.h`, `sprite_animator.h`, `physics.h` (a platform game, in `jo_fixed`); `jo_sprite_draw_line()`, `jo_sprite_draw_polyline()`, `jo_sprite_draw_rectangle()` (lines and boxes of the VDP1) |
 | Colors of sprites | `jo_sprite_set_lut()` (a palette swap: the same pixels in other colors), `jo_sprite_add_4bits_image()` and `jo_sprite_set_palette_4bits()` (16 colors sprites in sub-palettes of the color RAM), `jo_sprite_set_palette_code()`, `jo_palette_free_from()` (the palettes of a level freed when it is left, like the sprites) |
 | Backgrounds | `vdp2.h`, `background.h`, `palette.h`, `tga.h`; `jo_effect_tint()` (the light of a place), `jo_vdp2_blend_sprites_of_priority()` (sprites mixed by the VDP2), `jo_vdp2_start_framebuffer()` (a bitmap drawn by the CPUs: a video, a software renderer); `tilemap.h` (maps of Tiled, `jo_tiled.py --colors16`: tiles of 16 colors, half the VRAM); `jo_vdp2_set_color_ram_mode()` (1024 colors of 24 bits: smooth gradients) |
-| 3D by the VDP2 | `jo_vdp2_enable_rotation_screen()` with `jo_vdp2_set_rotation()` (a table of depths of the game, a color added for each pixel: `JO_VDP2_LONG_DEPTH()`, `jo_vdp2_set_depth_colors()`), `jo_vdp2_enable_rotation_pair()` (walls and floor: RBG0 and RBG1), `maze.h` (a maze) (`Documentation/vdp2_memory.md`) |
+| 3D by the VDP2 | `jo_vdp2_enable_rotation_screen()` with `jo_vdp2_set_rotation()` (a table of depths of the game, a color added for each pixel: `JO_VDP2_LONG_DEPTH()`, `jo_vdp2_set_depth_colors()`), `jo_vdp2_enable_rotation_pair()` (walls and floor: RBG0 and RBG1) (`Documentation/vdp2_memory.md`) |
+| A maze, mirrors by the VDP2 | `maze.h` (`jo_maze.py`, `jo_vdp2_load_maze()`, `jo_vdp2_maze_draw()`), a walk in square cells: `grid.h`; ray traced mirrors, gold and glass: `jo_ray.py`, `jo_ray_tracing_load()` (`Documentation/ray_tracing.md`) |
 | 3D | `jo_3d_load_model()`, `jo_3d_model_draw()`, `jo_3d_camera_*()`, `jo_3d_push_matrix()`, `jo_3d_translate_matrix_fixed()`, `jo_3d_rotate_matrix()`, `jo_3d_set_depth_bias()`, `jo_3d_turn_quads_inside_out()` (`JO_3D_CUBE_VERTICES()` is a room: its faces turned inside) |
 | 3D looks | fog (`jo_3d_set_fog()`, `jo_3d_set_fog_curve()`), cel shading outline (`jo_3d_create_outline()`, `jo_3d_draw_outline()`), light at the vertices (`jo_3d_model_set_smooth_light()`), `jo_3d_set_tint()`, point lights (`light.h`; a light that multiplies the textures by pixel: `jo_pixel_light.py`, `jo_3d_point_lights_load_per_pixel()`, `jo_3d_point_lights_set_per_pixel()`), glows (`glow.h`), sprites that fade with the distance (`jo_3d_set_fade_distances()`), a mirror (`jo_3d_set_mirror()`), chrome or car paint reflections (`jo_3d_set_mesh_environment()` with the picture of a mirror ball, `jo_3d_set_mesh_polygon_environment()` or `jo_3d_set_mesh_all_polygons_environment()`; no facets: `jo_3d_set_mesh_environment_smooth()`; the scene reflected live in low resolution: `jo_3d_render_to_image_init()`, `jo_3d_set_mesh_environment_live()`, `jo_3d_draw_environment_reflection()` each frame with a cheaper copy of the scene), bump mapping (`bump.h`: a JBM texture made by `jo_bump.py`, `jo_bump_mesh_create()`, `jo_bump_mesh_light()` each frame), red and cyan glasses (`stereo.h`, `JO_COMPILE_WITH_3D_STEREO_MODULE = 1`: `jo_3d_stereo_enable()` after the textures are loaded, `jo_3d_stereo_draw()` with the function that draws the 3D, `jo_3d_stereo_set_depth()`, `jo_3d_stereo_set_glasses()`), a split screen (`jo_3d_select_window()`, `jo_3d_window()`, `jo_3d_set_windows_apart()`) |
+| Cameras | `jo_3d_free_camera` (a walk, a fly: `jo_3d_free_camera_move_with_pad()`), `jo_3d_orbit_camera` (around a target), `jo_input_keys_axis()` (2 keys as an input) |
+| A level drawn by the engine | `scene.h`: `jo_3d_scene_load(jo_level_load("X.JOL"))`, `jo_3d_scene_draw()`, `jo_3d_scene_draw_glows()`, `jo_3d_scene_draw_end()`, `jo_3d_scene_push_out()`: models, lamps, reflection and collisions from the JOL file (`Documentation/scene.md`) |
+| Light, shadows | `lamp.h` (the lamps of a level, baked or not), `glow.h` (halos), `light.h` (point lights), `jo_effect_flash()`, `jo_effect_tint()`, `jo_3d_light()`, `light_trails.h` (`Documentation/lighting.md`); a shadow on the ground: `jo_3d_create_soft_box_shadow()` (a vehicle, a box), the exact one of a model: `jo_3d_model_make_shadow()` and `jo_3d_place_shadow_matrix()` |
+| Sprites with a light or a transparency by pixel | soft sprites (smoke, light: `jo_soft.py`, `jo_sprite_enable_soft()`, `jo_sprite_load_soft()`), an object that turns lit by pixel (`jo_normals.py`, `jo_lit_sprite_load()`, `jo_lit_sprite_light()`) |
 | 3D animation | `jo_3d_model_get_pose()`, `jo_3d_pose_blend()`, `jo_3d_model_draw_pose()` (skeletons), `jo_3d_model_draw_morph()` (vertex animations) |
 | Levels, entities | `level.h`, `cell.h` (rooms and portals), `entity.h`, `water.h`, `light.h` |
 | First person in cells | walking with gravity, sliding along the walls (`jo_cells_walker_move()`, `jo_cells_walker_fall()`), lines of sight (`jo_cells_is_line_clear()`, `jo_line_clear_function`), ways of the enemies (`path.h`: `jo_path_build()`), marks on the walls (`decal.h`), echo per room (`jo_audio_set_cell_reverbs()`), positioned sounds (`jo_audio_set_listener()`, `jo_audio_set_sound_position()`), camera view and world (`jo_3d_view_to_world()`, `jo_3d_world_to_view()`), auto aim (`jo_entities_auto_aim()`), entities shared by the 2 CPUs (`jo_entities_auto_slave_share()`). See `Documentation/cells_gameplay.md` and `Documentation/path.md` |
 | Debris, particles | `particle.h`: blood, shards, caps thrown with gravity, a spin and a floor (`jo_particle_add()`, `jo_particles_update()`), drawn by the game |
 | Files | `jo_fs_read_file()` (reads the files compressed by `jo_lz.py`), `jo_fs_open()` for streaming, `jo_fs_records_open()` and `jo_fs_records_read()` (records read ahead while the game runs, a frame never waits for the drive), `jo_fs_get_read_stats()` (the time of a loading); names of 12 characters at most, the case ignored, `jo_fs_read_part_async_ptr()` (a part of a pack read in the background: the chunks of an open world) |
 | Sound | `jo_audio_load_wav()`, `jo_audio_load_pcm()`, `jo_audio_play_sound()`, `jo_audio_play_sound_on_channel()`, `jo_audio_set_channel_sample_rate()` (pitch), `jo_audio_random_sample_rate()` (a sound played again does not sound repeated), `jo_audio_play_music()` (a WAV streamed, PCM or IMA ADPCM), `jo_audio_set_music_volume()`, `jo_audio_play_cd_track()`, `jo_audio_stream_open()` and `jo_audio_stream_write()` (a ring of samples fed by the game: the sound of a video, voices); with `JO_COMPILE_WITH_AUDIO_DRIVER_MODULE = 1` the 68000 decodes the IMA ADPCM (`JO_AUDIO_DRIVER_IMA_MAX_RATE`); with `JO_COMPILE_WITH_AUDIO_DSP_MODULE = 1` the echo of a room: `jo_audio_set_reverb()`, `jo_audio_reverb_presets`, `jo_audio_get_reverb_response()` (dry sounds: less sound RAM) |
+| Tracker music (MOD, XM) | `JO_COMPILE_WITH_AUDIO_TRACKER_MODULE = 1`: `jo_tracker.py`, `jo_audio_load_song()`, `jo_audio_play_song()`: played by the 68000 from the sound RAM, no read of the CD during the game |
 | A 3D view in a texture | `render_to_image.h` (`jo_3d_render_to_image_init()`) |
 | A view that turns at 60 images per second with the 3D at 30, 20 or 15 | `smooth_camera.h`: `jo_3d_smooth_camera_enable(jo_3d_smooth_camera_get_margin(turn, fields))` once, the 3D between `jo_3d_smooth_camera_begin(yaw, pitch)` and `jo_3d_smooth_camera_end()`. The turns only, not the steps; what is drawn with the 3D slides too: the gauges and texts on the VDP2. A sky that follows: `jo_3d_smooth_camera_set_background()`. Not with RBG0, the transparency layer or the render to image |
 | Video | `JO_COMPILE_WITH_VIDEO_MODULE = 1`: `jo_video_open_file()` (Sega FILM, Cinepak), `jo_video_play()`, then `jo_sprite_draw3D()` of `jo_get_video_sprite()` at each frame (the id changes). At any `JO_FRAMERATE`: the images late are skipped, the sound stays on time. With a stop callback, all the sprites are freed at the end: load them again in it |
 | Save | `backup.h` |
+| Screen | `JO_SCREEN_WIDTH`, `JO_SCREEN_HEIGHT`, `jo_core_set_screen_resolution()`; the TV on its side: `JO_COMPILE_WITH_TATE_MODULE = 1`, `jo_tate_set()` (`Documentation/tate.md`) |
+| Two consoles | `modem.h` (NetLink, Sega Saturn Modem: `jo_modem_init()`, then `jo_modem_update()` at each frame), `serial.h` |
+| The game on a PC | the same sources as a program for Windows or Linux: `compile_pc_executable.bat` (`Documentation/pc.md`) |
 | Profiling | `JO_COMPILE_WITH_PROFILER_MODULE = 1`, `jo_profile_begin()`, `jo_profile_end()`, `jo_profile_print()`; the hot instructions: `jo_profile_sampling_start()` with `JO_PROFILE_SAMPLING_BIN_SIZE=2`, then `tools/pcprof_report.py`; the memory of the program: `Compiler/COMMON/jo_map_report.py game.map` |
 
 ## 3D without glitches (short)
@@ -143,6 +167,11 @@ face): `jo_model.py` and `jo_mesh.write()` remove the faces never seen, the gene
 halos come from the faces that emit light, drawn in the additive transparency layer with masks. Details:
 `references/3d.md`.
 
+The VDP1 draws a texture without perspective on each polygon: the engine cuts the near ones in parts by itself. The walls, the ground
+and the road keep `jo_subdivision 1` and texture widths multiples of 32 (`references/3d.md`, `Documentation/texture_perspective.md`).
+**A setting that gives up a correction of the picture to save time** (the subdivision off, a shorter draw distance, a far model used
+nearer) is a trade, not a fix: measure what it saves on the engine of today, and look at the nearest view the camera can have.
+
 ## Open world (short)
 
 A map where the player goes anywhere (a city, a country) is cut in small chunks (32 m) from its first version and read
@@ -152,9 +181,37 @@ model created per frame, the nearest first. Nothing whose size follows the size 
 grow 10 times. The view distance is what the frame rate leaves after the detail: short, fog on its end over the far
 models only, the chunks entering inside the fog. Details: `references/open-world.md`.
 
+## The version of the engine
+
+`JO_ENGINE_VERSION_STRING` and `JO_ENGINE_VERSION_NUMBER` in `jo_engine/jo/core.h` (the year, then the revision),
+`jo_core_get_engine_version()`, the error screens, and the text after "Jo Engine " in `game.bin`. What each version brings and breaks:
+`CHANGELOG.md`.
+
+- At the start of a work on a game, compare its version with the last one published
+  (https://github.com/johannes-fetz/joengine/releases/latest). Tell the developer when a newer one exists and what it brings. Never
+  update the engine of a game without being asked to.
+- A glitch, a crash or a slow down that the rules here do not explain: look whether a newer version fixes it before working around it
+  in the game, and say in the report which version is used and which one has the fix.
+- No access to the network: say that the check was not done.
+
+## The PC version
+
+The Saturn and the PC share the same sources. What is only for a PC is under `#ifdef JO_PC`, or behind a macro of `jo_engine/jo/pc.h` that is
+nothing on the Saturn. The hardware in software is in `jo_engine/pc`. A game has nothing to do. For a change of the engine:
+
+- a change that must not be seen: `python Compiler/COMMON/jo_pc.py --test --before` first (it keeps the pictures), `--test` after. The
+  sample of the feature too: `--test "3D water"`. A change used everywhere: `--test all`;
+- new assembly, or a register used in a new way: its version in C under `#ifdef JO_PC` beside it;
+- a loop that waits for the hardware: `jo_cpu_pause()` or `JO_HARDWARE_WAIT()` in it (else the test says "STUCK");
+- a new use of the VDP1, of the VDP2 or of the sound chip: `jo_engine/pc` has to know it;
+- a new sample or a new module: add it to `TESTED` in `jo_pc.py` when no sample there uses it;
+- never correct a game or a sample for the PC: the tool has to do it.
+
+It says nothing about the speed of the Saturn: a scene too heavy for it is smooth on a PC.
+
 ## References
 
-- `references/performance.md`: the costs of the CPUs, of the memories, of the loadings, of the VDP1 and of the VDP2, and
+- `references/performance.md`: the costs of the CPUs, of the memories, of the loadings, of the VDP1, of the VDP2 and of the DMA, and
   how to share the work between the 2 CPUs.
 - `references/3d.md`: models, textures, sorts, levels of detail, terrains, transparency, checks.
 - `references/open-world.md`: a map read around the player (chunks, rings, pack file), the view distance and the detail.

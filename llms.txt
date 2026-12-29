@@ -9,22 +9,33 @@ Key facts:
 - 3D models and levels use the engine's binary formats `.JOM` and `.JOL`, converted from OBJ or glTF with the Python tools of `Compiler/COMMON/`; tile maps from the Tiled editor (`.JTM`), sprite packs (`.JSP`), tracker songs (`.JOT`) too.
 - The SH-2 has no FPU: use `jo_fixed` (16.16 fixed point) and the engine's math functions, never `float` or `double`.
 - Before writing a function, look for it in the API index: the engine probably has it.
+- The same sources make a game for the Saturn and a native program for Windows or Linux.
+- An emulator is faster than the console and hides some of its errors: see "Emulators and the console".
 - Used for the Saturn ports of X-Men (arcade, 1992), Resident Evil 2 and Celeste, and for homebrew games.
 
 ## Docs
 
 - [Changelog](https://github.com/johannes-fetz/joengine/blob/master/CHANGELOG.md): The main changes of each version, the breaking changes
 - [Rules for coding assistants](https://github.com/johannes-fetz/joengine/blob/master/AGENTS.md): How to use the engine, the performance rules of the Saturn, 3D without glitches, build and check
+- [Skill for coding assistants](https://github.com/johannes-fetz/joengine/blob/master/.claude/skills/jo-engine/SKILL.md): The same rules with their details: what to use for each need, the costs, the pitfalls of the compiler
+- [Costs of the hardware](https://github.com/johannes-fetz/joengine/blob/master/.claude/skills/jo-engine/references/performance.md): Cycles and times measured on a console: the 2 CPUs, the memories, the DMA, the VDP1, the VDP2, the CD
+- [Finding a problem](https://github.com/johannes-fetz/joengine/blob/master/.claude/skills/jo-engine/references/diagnose.md): A game too slow, a crash, a freeze, a glitch: what to measure and where to look
+- [Assets](https://github.com/johannes-fetz/joengine/blob/master/.claude/skills/jo-engine/references/assets.md): Which tool converts what
+- [Open world](https://github.com/johannes-fetz/joengine/blob/master/.claude/skills/jo-engine/references/open-world.md): A map read from the CD around the player
 - [3D without glitches (full rules)](https://github.com/johannes-fetz/joengine/blob/master/.claude/skills/jo-engine/references/3d.md): Models, scenery generators and their checks, textures, sorts, halos and lights, shadows, levels of detail
+- [Emulators and the console](https://github.com/johannes-fetz/joengine/blob/master/Documentation/emulators_and_console.md): What is right in an emulator and slow, wrong or frozen on a Saturn, with the measures
+- [Jo Tools](https://github.com/johannes-fetz/joengine/blob/master/Documentation/tools.md): Convert files, make and check projects without a command line
 - [API index](https://github.com/johannes-fetz/joengine/blob/master/Documentation/api_index.md): One line per function, macro and type of the engine
 - [API reference](https://www.jo-engine.org/doxygen/): Doxygen documentation generated from the headers
 - [FAQ](https://github.com/johannes-fetz/joengine/blob/master/FAQ.TXT): Memory, resolution, frame rate, CD audio, burning, porting from SGL
 - [Perspective of the textures](https://github.com/johannes-fetz/joengine/blob/master/Documentation/texture_perspective.md): What the engine corrects by itself, the settings of a texture (`jo_subdivision`), their cost, the size of the quads
+- [Draw order](https://github.com/johannes-fetz/joengine/blob/master/Documentation/depth_sorting.md): The sort of the polygons without a depth buffer, the sort keys and the biases
 - [Lighting](https://github.com/johannes-fetz/joengine/blob/master/Documentation/lighting.md): The ways to light a game and their cost: baked light, color lookup tables, the VDP2, point lights (the ones that move: sparingly), glows, shadows
 - [Scenes](https://github.com/johannes-fetz/joengine/blob/master/Documentation/scene.md): A level drawn by the engine from its `.JOL` file: models, lamps, reflection, collisions
 - [Performance](https://github.com/johannes-fetz/joengine/blob/master/Documentation/performance.md): Making a game fast on the Saturn
 - [Memory](https://github.com/johannes-fetz/joengine/blob/master/Documentation/memory.md): Where the RAM goes, the low work RAM for jo_malloc(), the sizes of the engine tables
 - [VDP2 memory](https://github.com/johannes-fetz/joengine/blob/master/Documentation/vdp2_memory.md): The banks of the VRAM used by the engine, the modes of the color RAM
+- [Ray tracing](https://github.com/johannes-fetz/joengine/blob/master/Documentation/ray_tracing.md): Mirrors, gold and glass on the VDP2, from a text
 - [3D axes and units](https://github.com/johannes-fetz/joengine/blob/master/Documentation/coordinates_3d.md): Y down, Z into the screen, the units, the angles
 - [3D model format](https://github.com/johannes-fetz/joengine/blob/master/Documentation/model_format.md): The `.JOM` format and its converter
 - [Level format](https://github.com/johannes-fetz/joengine/blob/master/Documentation/level_format.md): The `.JOL` format
@@ -42,7 +53,7 @@ Key facts:
 
 - [Repository](https://github.com/johannes-fetz/joengine): Engine, tools, samples and tests
 - [Engine headers](https://github.com/johannes-fetz/joengine/tree/master/jo_engine/jo): The public API, documented in each header
-- [Samples](https://github.com/johannes-fetz/joengine/tree/master/Samples): About 65 small programs, one per feature (sprites, VDP2 backgrounds, 3D, water, audio, video, input devices...)
+- [Samples](https://github.com/johannes-fetz/joengine/tree/master/Samples): About 75 small programs, one per feature (sprites, VDP2 backgrounds, 3D, water, audio, video, input devices...)
 - [Latest release](https://github.com/johannes-fetz/joengine/releases/latest): Ready to use download
 
 ## Community
