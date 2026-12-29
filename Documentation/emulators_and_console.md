@@ -16,8 +16,10 @@ says how sure each line is:
 
 | Case | Emulator | Console | What to do | |
 |---|---|---|---|---|
-| DMA of the SCU, level 2, in indirect mode, that writes in the VRAM of the VDP2 | Works (also in Ymir) | The console freezes, even its reset button | Direct mode, one line after the other. Level 0 in indirect mode to the VDP1 is right | seen |
-| DMA of level 2 started while level 1 runs | Works | Forbidden by the manual | Check level 1 before starting level 2 | not checked |
+| The end of a list of the DMA of the SCU (indirect mode) read in its status register (0x25FE007C, "in operation"), then other lists | Works | The console freezes after some images, even its reset button: 30 KB look finished after 40 us, they take 800. The same list started 4 times is not enough to freeze it: the exact step is not known | Read the "waiting" bit too: with both, the status is right until the end (`JO_SCU_DMA_STATUS_BUSY()`). Or clear the "DMA end" bit of the level in the interrupt status (`JO_SCU_IST`) before the start, and wait for it | seen |
+| List of the DMA of the SCU that is not on a multiple of its size (rounded up to a power of 2) | Works | The console freezes | Align it. `JO_DEBUG` stops on this error for the lists of the engine | seen |
+| Lists of the DMA of the SCU started at each HBLANK, one after the other in the memory (24 bytes each: not aligned) | Works | The console freezes | The same aligned list at each HBLANK is right. Direct mode too: less than 1 % of the CPU for 4 to 32 bytes | seen |
+| DMA of level 2 started while level 1 runs | Works | Forbidden by the manual. No problem in 8 copies in direct mode | Check level 1 before starting level 2 | seen |
 | Unaligned read, illegal instruction, jump in the void | Depends on the emulator | The game stops in the BIOS, without a message | `JO_DEBUG = 1`: the engine shows an error screen with the registers | not checked |
 
 ## 2. Wrong pictures (VDP2)
@@ -68,6 +70,10 @@ are right within a few percent.
 - Never read the VRAM of the VDP1 again: keep a copy in the RAM.
 - **For a test version only**: `JO_GAME_PRODUCT_NUMBER = T-37401G` in the makefile makes Mednafen count the misses of the code, and
   `T-15006G` the VDP1 slowed by the writes in its VRAM. Remove them from the game you release.
+
+The DMA of the SCU from the high work RAM to the VDP2 in the VBLANK takes the same time in both (measured): 661 us for 32 KB, 89 us for 4 KB, the 3 levels
+alike. During the display it is 10 times slower on the console: 958 us for 4 KB (89 to 392 in the emulator). Parts of 4 bytes, a source or a target
+on a multiple of 2, a CPU that reads the VDP2 meanwhile, 2 levels (1 and 2) at each HBLANK in direct mode: right on the console.
 
 A DMA of the SCU at each HBLANK slows the CPUs more on the console too: a work takes 25 % longer with 160 values per line and 63 % with 320, for
 16 and 30 % in the emulator (measured).
