@@ -280,6 +280,7 @@ float                   pc_vdp2_sky(void);              // how bright the top of
 void                    pc_vdp2_far_color(float color[3]);
 _Bool                   pc_vdp2_painted_sun(float *x, float *y);    // a sun in the picture of the sky: its middle, in dots
 _Bool                   pc_vdp2_night(void);
+_Bool                   pc_vdp2_layer_adds(void);       // the colors of the transparency layer are lights, added to what is under it
 
 /* How many dots of the picture for one of the Saturn, both ways, and samples for each of them (the settings; 1 in the fine modes) */
 int                     pc_vdp2_scale(int *samples);

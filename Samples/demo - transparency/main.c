@@ -248,6 +248,10 @@ static void                 create_meshes(void)
     jo_3d_set_mesh_texture(pool_mesh, jo_sprite_add_rgb(tex_pool, TEX_POOL_W, TEX_POOL_H));
     column_mesh = jo_3d_create_mesh_from_vertices(column_quads.count, column_vertices);
     jo_3d_set_mesh_texture(column_mesh, jo_sprite_add_rgb(tex_bricks, TEX_BRICKS_W, TEX_BRICKS_H));
+    // Their front faces only: near the camera a big face is drawn in parts, sorted one by one, and the far ones went behind
+    // the back faces of the column
+    for (i = 0; i < column_quads.count; ++i)
+        jo_3d_set_mesh_polygon_single_plane(column_mesh, true, i);
 
     // Water: one color (drawn opaque in the layer: the VDP2 mixes it)
     water_mesh = jo_3d_create_mesh_from_vertices(water_quads.count, water_vertices);

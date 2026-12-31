@@ -1460,6 +1460,8 @@ static float            part_of(unsigned int class)
     return screens.used[class] ? (float)screens.change[class][(pc_mode.height / 2) * pc_mode.width + pc_mode.width / 2].part / PC_CARD_WHOLE : 0;
 }
 
+_Bool                   pc_vdp2_layer_adds(void) { return pc_layer.screen >= 0 && (pc_get16(PC_AT(0x25F800EC)) & (0x100 | 1u << pc_layer.screen)) == (0x100 | 1u << pc_layer.screen); }
+
 _Bool                   pc_vdp2_night(void)
 {
     return by_card && screens.used[0] && part_of(0) < NIGHT;

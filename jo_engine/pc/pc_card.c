@@ -940,8 +940,8 @@ static void             find_sprites(void)
     }
 }
 
-/* A placed sprite that isn't where the camera alone would have it is carried: it goes from where the same picture was, one that no other
-   sprite explains */
+/* A placed sprite that isn't where the camera alone would have it (whatever its picture was: a flame has several) is carried: it goes from
+   where the same picture was, one that no other sprite explains */
 #define CARRIED_DOTS    1.5f
 
 static void             find_carried(void)
@@ -968,7 +968,7 @@ static void             find_carried(void)
             {
                 float   apart;
 
-                if (!old_sprites[k].placed || taken[k] || !same_picture(m, old_sprites[k].texture, old_sprites[k].layer))
+                if (!old_sprites[k].placed || taken[k] || old_sprites[k].layer != m->layer || (pass > 0 && !same_picture(m, old_sprites[k].texture, m->layer)))
                     continue;
                 apart = apart_from(&old_sprites[k], here, expected, there);
                 if (pass == 0)
