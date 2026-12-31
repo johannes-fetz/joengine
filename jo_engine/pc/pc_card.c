@@ -704,7 +704,7 @@ static float            between(const float v[4], float s, float t)
 }
 
 /* What the vertices were made from, to make them again a little before (pc_between.c) */
-typedef struct { corner q[4]; pc_card_kind kind; int parts, command; float wider, middle[2]; unsigned int objects[4]; int vertices[4]; bool layer; int batch, was; float far, went[2]; int window, view; } made;     // was, far, went: of a sprite (find_sprites())
+typedef struct { corner q[4]; pc_card_kind kind; int parts, command; float wider, middle[2]; unsigned int objects[4]; int vertices[4]; bool layer, stays; int batch, was; float far, went[2]; int window, view; } made;     // was, far, went: of a sprite (find_sprites())
 static made             *all_made = NULL;
 static int              made_room = 0;
 static float            made_middle[2];
@@ -729,7 +729,7 @@ static void             add_quad(const corner q[4], int parts, float wider)
     if (pc_between_wanted > 0 && !making_again)
     {
         all_made = grown(all_made, made_count + 1, &made_room, sizeof(*all_made));
-        all_made[made_count] = (made){{q[0], q[1], q[2], q[3]}, batches[batch_count - 1].kind, parts, command_count - 1, wider, {made_middle[0], made_middle[1]}, {0}, {0}, in_layer, batch_count - 1, -1, 0, {0, 0}, made_view, 0};
+        all_made[made_count] = (made){{q[0], q[1], q[2], q[3]}, batches[batch_count - 1].kind, parts, command_count - 1, wider, {made_middle[0], made_middle[1]}, {0}, {0}, in_layer, false, batch_count - 1, -1, 0, {0, 0}, made_view, 0};
         memcpy(all_made[made_count].vertices, made_vertices, sizeof(made_vertices));
         memcpy(all_made[made_count++].objects, made_objects, sizeof(made_objects));
     }
@@ -774,7 +774,7 @@ static void             add_quad(const corner q[4], int parts, float wider)
 }
 
 /* The halos, the smoke. Their distance isn't known: the halo of a lamp is as far as it, another one is where the same picture was */
-typedef struct { corner q[4]; unsigned int texture[2]; bool layer; float went[2]; } sprite;      // went: since the frame before
+typedef struct { corner q[4]; unsigned int texture[2]; bool layer, placed; float went[2]; } sprite;      // went: since the frame before. placed: is_placed()
 static sprite           *old_sprites = NULL;
 static int              old_sprite_count = 0;
 #define MOST_SPRITES    512
@@ -784,6 +784,12 @@ static int              old_sprite_count = 0;
 static bool             is_sprite(const made *m)
 {
     return m->objects[0] == 0 && (m->layer || m->kind != PC_CARD_REPLACE || !pc_card_has_3d) && (commands[m->command].texture[2] >> 16 & PC_CARD_TEXTURED);
+}
+
+/* A sprite that the game has put in its world: how far it is is known, not what carries it (a tree stays there, the halo of a car goes with it) */
+static bool             is_placed(const made *m)
+{
+    return m->objects[0] == PC_OF_CAMERA && m->vertices[0] < 0 && m->q[0].z > 0 && (commands[m->command].texture[2] >> 16 & PC_CARD_TEXTURED);
 }
 
 /* The dots of the layer aren't those of the screen */
@@ -807,13 +813,14 @@ static void             keep_sprites(void)
     old_sprite_count = 0;
     old_sprites = grown(old_sprites, MOST_SPRITES, &room, sizeof(*old_sprites));
     for (int i = 0; i < made_count && old_sprite_count < MOST_SPRITES; ++i)
-        if (is_sprite(&all_made[i]))
+        if (is_sprite(&all_made[i]) || is_placed(&all_made[i]))
         {
             sprite * const to = &old_sprites[old_sprite_count++];
 
             sprite_on_screen(&all_made[i], to->q);
             memcpy(to->texture, commands[all_made[i].command].texture, sizeof(to->texture));
             to->layer = all_made[i].layer;
+            to->placed = is_placed(&all_made[i]);
             memcpy(to->went, all_made[i].went, sizeof(to->went));
         }
 }
@@ -909,6 +916,8 @@ static void             find_sprites(void)
         {
             float       apart;
 
+            if (old_sprites[k].placed)
+                continue;
             apart = apart_from(&old_sprites[k], here, expected, there);
             stays = stays || (!pc_card_has_3d && hypotf(there[0] - here[0], there[1] - here[1]) + fabsf(there[2] - here[2]) < SAME_DOT);
             if (!same_picture(m, old_sprites[k].texture, old_sprites[k].layer))
@@ -928,6 +937,52 @@ static void             find_sprites(void)
             m->went[0] = here[0] - there[0], m->went[1] = here[1] - there[1];
         }
     }
+}
+
+/* A placed sprite that isn't where the camera alone would have it is carried: it goes from where the same picture was, one that no other
+   sprite explains */
+#define CARRIED_DOTS    1.5f
+
+static void             find_carried(void)
+{
+    static bool         taken[MOST_SPRITES];
+    corner              seen[4];
+    float               here[3], there[3], expected[2];
+
+    memset(taken, 0, sizeof(taken));
+    for (int pass = 0; pass < 2; ++pass)
+        for (int i = 0; i < made_count; ++i)
+        {
+            made * const m = &all_made[i];
+            float       best = pass == 0 ? CARRIED_DOTS : SPRITE_WAY * (float)pc_mode.width;
+            int         found = -1;
+
+            if (!is_placed(m) || m->stays)
+                continue;
+            look_at(m->view);
+            sprite_on_screen(m, seen);
+            middle_and_size(seen, here);
+            move_middle(here, m->q[0].z, 1, expected);
+            for (int k = 0; k < old_sprite_count; ++k)
+            {
+                float   apart;
+
+                if (!old_sprites[k].placed || taken[k] || !same_picture(m, old_sprites[k].texture, old_sprites[k].layer))
+                    continue;
+                apart = apart_from(&old_sprites[k], here, expected, there);
+                if (pass == 0)
+                    apart = hypotf(there[0] - expected[0], there[1] - expected[1]);
+                if (apart < best && fabsf(there[2] - here[2]) < SPRITE_SIZE * here[2])
+                    best = apart, found = k;
+            }
+            if (found < 0)
+                continue;
+            taken[found] = true;
+            middle_and_size(old_sprites[found].q, there);
+            m->went[0] = here[0] - there[0], m->went[1] = here[1] - there[1];
+            m->stays = pass == 0;
+            m->was = pass == 0 ? -1 : found;
+        }
 }
 
 static void             move_sprite(const made *m, float part, corner q[4])
@@ -970,6 +1025,11 @@ static void             move_corners(const made *m, float part, corner q[4])
     memcpy(q, m->q, sizeof(m->q));
     if (m->objects[0] == 0 && (m->was >= 0 || m->far > 0 || m->went[0] != 0 || m->went[1] != 0))
         move_sprite(m, part, q);
+    if (part > 0 && m->was >= 0 && m->objects[0] == PC_OF_CAMERA)
+    {
+        move_sprite(m, part, q);
+        return;
+    }
     for (int k = 0; k < 4 && m->objects[k] != 0; ++k)
     {
         float           p[3] = {(q[k].x - m->middle[0]) / focal_here * q[k].z, (q[k].y - m->middle[1]) / focal_here * q[k].z, q[k].z};
@@ -1842,9 +1902,7 @@ void                    pc_card_add(const pc_vdp1_command *c, const int q[4][2],
         pc_solid_objects(c, made_objects, made_vertices);
         const int       window = pc_solid_window(c, made_middle);
 
-        if (in_layer)
-            made_middle[0] = pc_layer.x0 + made_middle[0] / pc_layer.bigger, made_middle[1] = pc_layer.y0 + made_middle[1] / pc_layer.bigger;
-        else
+        if (!in_layer)      // (the middle of the window of the layer is in the dots of the layer)
             memcpy(lights.middle, made_middle, sizeof(lights.middle));
         for (int k = 0; k < 4; ++k)     // (a corner where it is cut goes with the others)
             for (int i = 0; i < 4 && made_objects[k] == PC_OF_CAMERA; ++i)
@@ -2020,6 +2078,7 @@ void                    pc_card_end(int frame)
     {
         find_views();
         find_sprites();
+        find_carried();
     }
     for (int i = 0; i < pc_between_count; ++i)
     {
