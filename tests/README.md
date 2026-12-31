@@ -59,7 +59,7 @@ starts `Xvfb`.
 | 2 state | yes | yes | after the API calls: screen modes, VDP2 registers (windows, blend, shadow, mosaic, special colors, sprite priorities, color offset), palettes, sprites, the VDP1 commands of the colored shapes (`jo_sprite_draw_rectangle()`: corners, draw mode, effects, depth key), VDP2 memory, files of the CD |
 | 3 images | | yes | the scenes of the test ROM, frame by frame, against `golden/rom/<variant>/*.png` |
 | 4 sound | | yes | the loudness of each sample (blocks of 100 ms) against `golden/samples/<sample>/audio.json` |
-| 5 budgets | sizes: warning only | yes | CPU and VDP1 time of the measures of the test ROM, memory used, sizes of each program (code, data, RAM), against `golden/budgets.json`; the absolute limits of `samples.max_bin_size` (`demo - minimal`, built with `JO_MINIMAL = 1`: a failure in both modes) |
+| 5 budgets | sizes: warning only | yes | CPU and VDP1 time of the measures of the test ROM, memory used, sizes of each program (code, data, RAM), against `golden/budgets.json`; the absolute limits of `samples.max_bin_size` (`demo - minimal`, built with `JO_MINIMAL = 1`: a failure in both modes); the functions run for each object at their place in the cache (`___jo_hot_moved` of `jo.linker`: a failure in both modes) |
 | 6 samples | | yes | each sample boots in Mednafen; its frames against `golden/samples/<sample>/frame_*.png` |
 | 7 checks | with `--only <sample>` | yes | builds of a sample with defines that run a scripted scene and judge it (`samples.checks`, see below) |
 | 3 glitch | 9 views | 217 views | the anti-glitch views of the 3D (`rom/t_glitch.c`, `harness/glitch.py`): absolute checks, no reference (see below) |

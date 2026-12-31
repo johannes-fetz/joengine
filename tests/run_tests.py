@@ -180,6 +180,9 @@ class Run:
             if job.ok and limit is not None and "bin" in job.sizes:
                 self.results.add("5 size", "%s [%s] limit" % (job.name, job.variant), FAIL if job.sizes["bin"] > limit else PASS,
                                  "%d bytes, at most %d" % (job.sizes["bin"], limit), quiet=job.sizes["bin"] <= limit)
+            if job.ok and job.sizes.get("hot_moved"):
+                self.results.add("5 size", "%s [%s] cache" % (job.name, job.variant), FAIL,
+                                 "%d functions of the 3D pushed away from their place in the cache (JO_3D_HOT_OFFSET in 3d.c)" % job.sizes["hot_moved"])
             if not job.ok or job.variant != "default" and job.name != "test rom":
                 continue
             key = "%s [%s]" % (job.name, job.variant)

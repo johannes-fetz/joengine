@@ -881,8 +881,158 @@ static void             t_log2(void)
     JT_TRUE(JO_ABS(jo_fixed_log2(JO_FIXED_MAX) - (15 * JO_FIXED_1 - 1)) <= 2);
 }
 
+#ifdef JO_COMPILE_WITH_DUAL_CPU_SUPPORT
+
+/* The meshes of t_shared_meshes(): more than the ring of the meshes that wait for the slave CPU (JO_3D_SHARED_MAX, 128) */
+#define T_SHARED_MESHES         (140)
+#define T_SHARED_PASSES         (2)
+#define T_SHARED_COLUMNS        (20)
+#define T_SHARED_SPACING        (14)
+#define T_SHARED_SIZE           (5)
+#define T_SHARED_DEPTH          (400)
+#define T_SHARED_TURN_X         (7)
+#define T_SHARED_TURN_Y         (13)
+#define T_SHARED_HASH           (0x9E3779B1u)
+#define T_SHARED_HASH_SHIFT     (15)
+
+/** @brief Draw the meshes of t_shared_meshes() by jo_3d_mesh_draw() or by jo_3d_shared_mesh_draw()
+ *  @return A sum of their commands and of their sort keys that does not depend on their order in the frame
+ */
+static unsigned int     t_shared_pass(jo_3d_mesh * const meshes[2], const bool shared, int * const count)
+{
+    jo_vdp1_command     *commands;
+    unsigned short      *keys;
+    const unsigned int  *words;
+    unsigned int        reserved;
+    unsigned int        sum;
+    unsigned int        hash;
+    jo_fixed            (*m)[3];
+    int                 before;
+    int                 i;
+    int                 k;
+
+    jo_3d_push_matrix();
+    m = __jo_3d_current_matrix();
+    for (k = 0; k < 4; ++k)
+    {
+        m[k][0] = k == 0 ? JO_FIXED_1 : 0;
+        m[k][1] = k == 1 ? JO_FIXED_1 : 0;
+        m[k][2] = k == 2 ? JO_FIXED_1 : 0;
+    }
+    before = __jo_vdp1_frame_command_count();
+    commands = __jo_vdp1_reserve_commands(0, &keys, &reserved);
+    if (shared)
+        jo_3d_shared_begin();
+    for (i = 0; i < T_SHARED_MESHES; ++i)
+    {
+        jo_3d_push_matrix();
+        jo_3d_translate_matrix((i % T_SHARED_COLUMNS) * T_SHARED_SPACING - (T_SHARED_COLUMNS - 1) * T_SHARED_SPACING / 2,
+                               (i / T_SHARED_COLUMNS) * T_SHARED_SPACING - (T_SHARED_MESHES / T_SHARED_COLUMNS - 1) * T_SHARED_SPACING / 2,
+                               T_SHARED_DEPTH + i);
+        jo_3d_rotate_matrix((short)(i * T_SHARED_TURN_X), (short)(i * T_SHARED_TURN_Y), 0);
+        if (shared)
+            jo_3d_shared_mesh_draw(meshes[i & 1]);
+        else
+            jo_3d_mesh_draw(meshes[i & 1]);
+        jo_3d_pop_matrix();
+    }
+    if (shared)
+        jo_3d_shared_end();
+    *count = __jo_vdp1_frame_command_count() - before;
+    jo_3d_pop_matrix();
+    for (sum = 0, i = 0; i < *count; ++i)
+    {
+        words = (const unsigned int *)&commands[i];
+        for (hash = keys[i], k = 0; k < (int)(sizeof(jo_vdp1_command) / sizeof(*words)); ++k)
+            hash = (hash ^ words[k] ^ (hash >> T_SHARED_HASH_SHIFT)) * T_SHARED_HASH;
+        sum += hash;
+    }
+    return (sum);
+}
+
+/** @brief The meshes of jo_3d_shared_begin() are drawn by 2 CPUs (the master CPU takes back meshes given to the slave CPU,
+ *  the ring of the meshes that wait goes round): the same commands and the same sort keys as jo_3d_mesh_draw(), each
+ *  mesh once (a mesh taken by both CPUs, or by none, changes the count and the sum)
+ */
+static void             t_shared_meshes(void)
+{
+    jo_3d_mesh          *meshes[2];
+    unsigned int        alone;
+    unsigned int        both;
+    int                 count_alone;
+    int                 count_both;
+    int                 i;
+    int                 pass;
+
+    for (i = 0; i < 2; ++i)
+    {
+        meshes[i] = jo_3d_create_mesh(1);
+        if (meshes[i] == JO_NULL)
+            return;
+        jo_3d_set_mesh_vertice(meshes[i], jo_int2fixed(-T_SHARED_SIZE), jo_int2fixed(-T_SHARED_SIZE), 0, 0);
+        jo_3d_set_mesh_vertice(meshes[i], jo_int2fixed(T_SHARED_SIZE), jo_int2fixed(-T_SHARED_SIZE), 0, 1);
+        jo_3d_set_mesh_vertice(meshes[i], jo_int2fixed(T_SHARED_SIZE), jo_int2fixed(T_SHARED_SIZE), 0, 2);
+        jo_3d_set_mesh_vertice(meshes[i], jo_int2fixed(-T_SHARED_SIZE), jo_int2fixed(T_SHARED_SIZE), 0, 3);
+        jo_3d_set_mesh_color(meshes[i], i == 0 ? JO_COLOR_Green : JO_COLOR_Yellow);
+    }
+    jo_3d_set_mesh_light(meshes[1], true);
+    alone = t_shared_pass(meshes, false, &count_alone);
+    JT_TRUE(count_alone > T_SHARED_MESHES / 4);
+    // (several times: the CPU that draws a mesh depends on the time each one takes)
+    for (pass = 0; pass < T_SHARED_PASSES; ++pass)
+    {
+        both = t_shared_pass(meshes, true, &count_both);
+        JT_EQ(count_both, count_alone);
+        JT_TRUE(both == alone);
+    }
+    for (i = 0; i < 2; ++i)
+        jo_3d_free_mesh(meshes[i]);
+}
+
+#endif
+
+/** @brief A texture or a color set on a polygon keeps its sort (a model colored after its loading kept none: the hands of a
+ *  stopwatch went under its face); a polygon of a new mesh is sorted on its center */
+# define T_SORT_SPRITE_SIZE (8)
+static void             t_sort_kept(void)
+{
+    static jo_color     pixels[T_SORT_SPRITE_SIZE * T_SORT_SPRITE_SIZE];
+    jo_3d_mesh          *mesh;
+    jo_img              img;
+    int                 sprite;
+
+    img.width = T_SORT_SPRITE_SIZE;
+    img.height = T_SORT_SPRITE_SIZE;
+    img.data = pixels;
+    sprite = jo_sprite_add(&img);
+    mesh = jo_3d_create_mesh(2);
+    if (mesh == JO_NULL || sprite < 0)
+        return;
+    jo_3d_set_mesh_polygon_color(mesh, JO_COLOR_Green, 0);
+    JT_EQ(mesh->data.attributes[0].sort & JO_3D_SORT_MASK, JO_3D_SORT_CENTER);
+    jo_3d_set_mesh_polygon_sort(mesh, JO_3D_SORT_MIN, 0);
+    jo_3d_set_mesh_polygon_color(mesh, JO_COLOR_Yellow, 0);
+    JT_EQ(mesh->data.attributes[0].sort & JO_3D_SORT_MASK, JO_3D_SORT_MIN);
+    jo_3d_set_mesh_polygon_sort(mesh, JO_3D_SORT_PREVIOUS, 0);
+    jo_3d_set_mesh_polygon_color_ex(mesh, JO_COLOR_Yellow, 0, true);
+    JT_EQ(mesh->data.attributes[0].sort & JO_3D_SORT_MASK, JO_3D_SORT_PREVIOUS);
+    jo_3d_set_mesh_polygon_texture(mesh, sprite, 1);
+    JT_EQ(mesh->data.attributes[1].sort & JO_3D_SORT_MASK, JO_3D_SORT_CENTER);
+    jo_3d_set_mesh_polygon_sort(mesh, JO_3D_SORT_MAX, 1);
+    jo_3d_set_mesh_polygon_texture(mesh, sprite, 1);
+    JT_EQ(mesh->data.attributes[1].sort & JO_3D_SORT_MASK, JO_3D_SORT_MAX);
+    jo_3d_set_mesh_polygon_color(mesh, JO_COLOR_Green, 1);
+    JT_EQ(mesh->data.attributes[1].sort & JO_3D_SORT_MASK, JO_3D_SORT_MAX);
+    jo_3d_free_mesh(mesh);
+    jo_sprite_free_from(sprite);
+}
+
 void                    t_more(void)
 {
+    t_sort_kept();
+#ifdef JO_COMPILE_WITH_DUAL_CPU_SUPPORT
+    t_shared_meshes();
+#endif
     t_math_more();
     t_log2();
     t_community();

@@ -63,17 +63,28 @@ def write_selected_steps(path, steps):
         f.write("#define T_SELECTED_STEPS    %s\n" % ", ".join('"%s"' % s for s in steps))
 
 
+HOT_START = "___jo_hot"
+HOT_MOVED = "___jo_hot_moved"
+
+
 def parse_map(path):
-    """Sizes of the sections of a game.map: text, rodata, data, bss (bytes)."""
+    """Sizes of the sections of a game.map: text, rodata, data, bss (bytes); hot_moved: the functions run for each object
+    that the link pushed away from their place in the cache (___jo_hot_moved of jo.linker)."""
     sizes = {}
+    symbols = {}
     try:
         with open(path, "r", errors="replace") as f:
             for line in f:
                 m = re.match(r"^\.(text|rodata|data|bss)\s+0x[0-9a-fA-F]+\s+0x([0-9a-fA-F]+)", line)
                 if m:
                     sizes[m.group(1)] = sizes.get(m.group(1), 0) + int(m.group(2), 16)
+                m = re.match(r"^\s+0x([0-9a-fA-F]+)\s+(%s|%s) = " % (HOT_MOVED, HOT_START), line)
+                if m:
+                    symbols.setdefault(m.group(2), int(m.group(1), 16))
     except OSError:
         pass
+    if HOT_START in symbols and HOT_MOVED in symbols:
+        sizes["hot_moved"] = symbols[HOT_MOVED] - symbols[HOT_START]
     return sizes
 
 
