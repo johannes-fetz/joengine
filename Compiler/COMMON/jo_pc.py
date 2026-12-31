@@ -434,9 +434,36 @@ AS_WRITTEN = ['-Xclang', '-disable-llvm-passes', '-S', '-emit-llvm']      # the 
 CPP_FLAGS = ['-std=gnu++2b', '-fno-exceptions', '-fno-rtti', '-fno-threadsafe-statics', '-fpermissive']
 
 
+# An option as the shell cuts it: \" is a quote, '...' as it is, "a b" in one part. A \ before something else stays (a Windows path)
+OPTION = re.compile(r"""(?:\\["'\\\s]|'[^']*'|"(?:\\["\\]|[^"])*"|[^\s])+""")
+QUOTED = re.compile(r"""\\(["'\\\s])|'([^']*)'|"((?:\\["\\]|[^"])*)\"""")
+WITH_VALUE = ('-D', '-I')
+SATURN_LIBRARY = 'sh-elf'
+
+
 def option_list(text):
-    """The options of the makefile: "a b" in quotes is one"""
-    return [re.sub(r'(?<!\\)"', '', x).replace('\\"', '"') for x in re.findall(r'(?:\\.|"(?:\\.|[^"\\])*"|[^\s"\\])+', text)]
+    """The options of the makefile, as the compiler of the Saturn receives them from the shell: -DNAME='"a b"' is one"""
+    def plain(found):
+        escaped, single, double = found.groups()
+        return escaped if escaped is not None else single if single is not None else re.sub(r'\\(["\\])', r'\1', double)
+    return [QUOTED.sub(plain, x) for x in OPTION.findall(text)]
+
+
+def game_options(text):
+    """The names and the folders of the makefile, the only options of the Saturn's compiler that a PC needs"""
+    options, before = [], ''
+    for x in option_list(text):
+        if before in WITH_VALUE:
+            options.append(before + x)
+        elif x not in WITH_VALUE and x[:2] in WITH_VALUE:
+            options.append(x)
+        before = x if before not in WITH_VALUE else ''
+    return options
+
+
+def for_saturn(path, engine):
+    """A folder of headers that a PC has its own version of: the engine, the C library of the Saturn's compiler"""
+    return path == engine or SATURN_LIBRARY in path.replace(os.sep, '/').split('/')
 
 
 def compile_for_saturn(target, folder, source, flags, path):
@@ -820,7 +847,7 @@ def export(project, system=None, options=()):
     for path in sorted(glob.glob(os.path.join(glob.escape(engine), '**', '*.h'), recursive=True) + glob.glob(os.path.join(glob.escape(folder), '*.h'))):
         with open(path, 'rb') as f:
             headers.update(f.read())
-    flags = [x for x in option_list(values['OPTIONS']) if not (x.startswith('-I') and os.path.normpath(os.path.join(folder, x[2:])) == pristine)]
+    flags = [x for x in game_options(values['OPTIONS']) if not (x.startswith('-I') and for_saturn(os.path.normpath(os.path.join(folder, x[2:])), pristine))]
     flags += ['-D' + x for x in option_list(values.get('DEFINES') or '')]
     objects = compile_all(target, folder, sources, flags + list(options), 'build_pc/engine', headers.hexdigest())
     own = [path for path, job in zip(objects, sources) if not job[0].startswith('build_pc/')]
