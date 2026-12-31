@@ -685,7 +685,8 @@ jo_3d_mesh       *jo_3d_create_mesh_from_vertices_and_normals(const unsigned int
 /** @brief Compute the normal of each polygon of a mesh from its vertices (the light, the environment mapping)
  *  @param mesh The mesh (its vertices set)
  *  @remarks Unit vectors: the cross product of the diagonals of each quad, toward the side from which its corners turn
- *  clockwise (its front face). Once, after the vertices are set: not at each frame
+ *  clockwise (its front face). Once, after the vertices are set: not at each frame (a mesh that changes its shape at each
+ *  frame: jo_3d_mix_mesh_shapes())
  */
 void             jo_3d_compute_mesh_normals(jo_3d_mesh * const mesh);
 
@@ -3014,6 +3015,48 @@ bool                                jo_3d_set_mesh_all_polygons_environment(jo_3
  *  plane, its back face: its tile
  */
 bool                                jo_3d_set_mesh_environment_smooth(jo_3d_mesh * const mesh, const bool smooth);
+
+/** @brief The most shapes mixed at once (see jo_3d_mix_mesh_shapes()) */
+# define JO_3D_MAX_MIXED_SHAPES             (6)
+
+/** @brief A shape of a mesh, one block of memory: these counts, then its points and its normals (see jo_3d_create_mesh_shape()) */
+typedef struct
+{
+    unsigned int                    point_count;
+    unsigned int                    polygon_count;
+    unsigned int                    shift;                  // The scale of its points: a value x 2^(8 + shift), in 16.16
+}                                   jo_3d_mesh_shape;
+
+/** @brief Keep the shape that a mesh has now (its points, the normals of its polygons and at its points), to come back to it or
+ *  to mix it with others: see jo_3d_mix_mesh_shapes(). The shapes of a model: jo_3d_model_create_shape()
+ *  @param mesh Mesh (the normals of its polygons are computed)
+ *  @return The shape (6 bytes per polygon and 12 per point), JO_NULL if out of memory. Free it with jo_free()
+ *  @remarks When a level loads, not at each frame
+ */
+jo_3d_mesh_shape                    *jo_3d_create_mesh_shape(jo_3d_mesh * const mesh);
+
+/** @brief Keep only what a shape changes from another one: added to any shape by jo_3d_mix_mesh_shapes(), with any weight (an
+ *  expression added to a face, a wave to a surface)
+ *  @param shape Shape changed
+ *  @param from Shape it is compared with (of the same mesh, about the same size)
+ *  @return false if the shapes are not the ones of the same mesh, or not on the same scale (jo_3d_mesh_shape.shift)
+ */
+bool                                jo_3d_make_mesh_shape_difference(jo_3d_mesh_shape * const shape, const jo_3d_mesh_shape * const from);
+
+/** @brief Give a mesh the sum of some shapes, each one x its weight: an object that turns into another one (2 shapes, the
+ *  weights 1 - t and t), a face made of several expressions, a wave that runs on a surface (2 differences, the wave and the wave a
+ *  quarter of a turn later, weighted by the cosine and the sine of the time). Its normals follow: its light, its reflections
+ *  (jo_3d_set_mesh_environment(), smooth or not)
+ *  @param mesh Mesh (its points and its normals are written: draw it after with jo_3d_mesh_draw())
+ *  @param shapes Shapes of this mesh, or of a mesh with the same points and polygons (jo_3d_create_mesh_shape())
+ *  @param weights A weight for each shape (JO_FIXED_1: the whole shape), JO_FIXED_1 in all; negative: the other way. The
+ *         differences (jo_3d_make_mesh_shape_difference()) are not counted in the JO_FIXED_1
+ *  @param count Number of shapes (their weights of 0 cost nothing, JO_3D_MAX_MIXED_SHAPES others)
+ *  @return false if the shapes are not the ones of such a mesh, or there are too many
+ *  @remarks At each frame if needed: the cost follows the points, the polygons and the shapes used. On the CPU that draws the mesh
+ *  @remarks The coordinates stay in the ones of the largest shape: less than 2 times the farthest of its points from the origin
+ */
+bool                                jo_3d_mix_mesh_shapes(jo_3d_mesh * const mesh, const jo_3d_mesh_shape * const * const shapes, const jo_fixed * const weights, const int count);
 
 /** @brief Live environment map: the scene reflected in real time, in a small image (see jo_3d_render_to_image_init()),
  *  over the middle of the picture (the reflections straight back and around them); the edge of the picture stays (the

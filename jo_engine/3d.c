@@ -1404,6 +1404,9 @@ typedef struct
     jo_fixed                                (*point_normals)[3]; // Smooth: the normal at each point (object space, the mean of
                                                                 // the polygons around it), JO_NULL: a tile per polygon
     unsigned int                            point_count;
+    unsigned int                            *point_colors;      // Smooth: the color reflected at each point in the draw in
+                                                                // progress (see jo_3d_environment_spread()), 0: not computed yet
+                                                                // (after the normals, their block)
     jo_color                                *grid;              // Smooth: the colors of the picture (JO_3D_ENVIRONMENT_GRID
                                                                 // cells on a side, the mean of each cell)
     unsigned int                            *grid_texels;       // The texel of the tiles at the center of each cell (live)
@@ -11239,6 +11242,8 @@ static void                                 jo_3d_environment_axes(jo_3d_draw_st
                 s->env_axes[k][i] = jo_fixed_div(s->env_axes[k][i], length);
     }
     s->env_ready = true;
+    if (e->point_normals != JO_NULL)
+        jo_memset(e->point_colors, 0, e->point_count * sizeof(*e->point_colors));
     if (!s->ctx->slave)
     {
         for (JO_ZERO(k); k < 3; ++k)
@@ -11574,14 +11579,16 @@ static void                                 jo_3d_environment_make_grid(jo_3d_en
 
 /** @brief The normal at each point of a mesh: the mean of the normals of its polygons, the points at the same place welded
  *  (a mesh made of separate quads: its edges smooth too)
- *  @return false if out of memory
+ *  @return A block to free (jo_free()), the normals then the place of an int for each point; JO_NULL if out of memory
  */
-static bool                                 jo_3d_environment_point_normals(jo_3d_environment * const e, const jo_3d_mesh * const mesh)
+static jo_fixed                             (*jo_3d_point_normals(const jo_3d_mesh * const mesh))[3]
 {
     const jo_pos3D_fixed                    *points;
+    jo_fixed                                (*normals)[3];
     jo_vector_fixed                         n;
     unsigned int                            *hash;
     unsigned int                            *welded;
+    unsigned int                            count;
     unsigned int                            size;
     unsigned int                            h;
     unsigned int                            k;
@@ -11589,22 +11596,24 @@ static bool                                 jo_3d_environment_point_normals(jo_3
     int                                     c;
 
     points = mesh->data.points;
-    e->point_count = mesh->data.point_count;
-    for (size = 1; size < e->point_count * JO_3D_ENVIRONMENT_HASH_FACTOR; size = JO_MULT_BY_2(size))
+    count = mesh->data.point_count;
+    for (size = 1; size < count * JO_3D_ENVIRONMENT_HASH_FACTOR; size = JO_MULT_BY_2(size))
         ;
-    e->point_normals = (jo_fixed (*)[3])jo_malloc(e->point_count * sizeof(*e->point_normals));
-    hash = (unsigned int *)jo_malloc((size + e->point_count) * sizeof(unsigned int));
-    if (e->point_normals == JO_NULL || hash == JO_NULL)
+    normals = (jo_fixed (*)[3])jo_malloc(count * (sizeof(*normals) + sizeof(unsigned int)));
+    hash = (unsigned int *)jo_malloc((size + count) * sizeof(unsigned int));
+    if (normals == JO_NULL || hash == JO_NULL)
     {
+        if (normals != JO_NULL)
+            jo_free(normals);
         if (hash != JO_NULL)
             jo_free(hash);
-        return (false);
+        return (JO_NULL);
     }
     // (each point: the first point at its place, by a hash of its position, open addressing)
     welded = hash + size;
     for (JO_ZERO(k); k < size; ++k)
         hash[k] = 0xffffffffu;
-    for (JO_ZERO(k); k < e->point_count; ++k)
+    for (JO_ZERO(k); k < count; ++k)
     {
         h = (unsigned int)points[k].x * 73856093u ^ (unsigned int)points[k].y * 19349663u ^ (unsigned int)points[k].z * 83492791u;
         // (the high bits folded: the points at whole positions have their low 16 bits at 0, all in the same cell)
@@ -11614,9 +11623,9 @@ static bool                                 jo_3d_environment_point_normals(jo_3
         if (hash[h] == 0xffffffffu)
             hash[h] = k;
         welded[k] = hash[h];
-        JO_ZERO(e->point_normals[k][0]);
-        JO_ZERO(e->point_normals[k][1]);
-        JO_ZERO(e->point_normals[k][2]);
+        JO_ZERO(normals[k][0]);
+        JO_ZERO(normals[k][1]);
+        JO_ZERO(normals[k][2]);
     }
     for (JO_ZERO(k); k < mesh->data.polygon_count; ++k)
         for (JO_ZERO(c); c < 4; ++c)
@@ -11625,23 +11634,23 @@ static bool                                 jo_3d_environment_point_normals(jo_3
             if (c == 3 && mesh->data.polygons[k].vertices[3] == mesh->data.polygons[k].vertices[2])
                 continue;
             q = welded[mesh->data.polygons[k].vertices[c]];
-            e->point_normals[q][0] += mesh->data.polygons[k].normal.x;
-            e->point_normals[q][1] += mesh->data.polygons[k].normal.y;
-            e->point_normals[q][2] += mesh->data.polygons[k].normal.z;
+            normals[q][0] += mesh->data.polygons[k].normal.x;
+            normals[q][1] += mesh->data.polygons[k].normal.y;
+            normals[q][2] += mesh->data.polygons[k].normal.z;
         }
-    for (JO_ZERO(k); k < e->point_count; ++k)
+    for (JO_ZERO(k); k < count; ++k)
     {
         q = welded[k];
-        n.x = e->point_normals[q][0];
-        n.y = e->point_normals[q][1];
-        n.z = e->point_normals[q][2];
+        n.x = normals[q][0];
+        n.y = normals[q][1];
+        n.z = normals[q][2];
         jo_vector_fixed_normalize(&n, &n);
-        e->point_normals[k][0] = n.x;
-        e->point_normals[k][1] = n.y;
-        e->point_normals[k][2] = n.z;
+        normals[k][0] = n.x;
+        normals[k][1] = n.y;
+        normals[k][2] = n.z;
     }
     jo_free(hash);
-    return (true);
+    return (normals);
 }
 
 bool                                        jo_3d_set_mesh_environment_smooth(jo_3d_mesh * const mesh, const bool smooth)
@@ -11703,11 +11712,229 @@ bool                                        jo_3d_set_mesh_environment_smooth(jo
     e->smooth_tables = jo_3d_add_gouraud_tables(JO_NULL, mesh->data.polygon_count * JO_3D_CLIP_GOURAUD_SETS);
     if (e->smooth_tables != 0)
         e->smooth_polygons = mesh->data.polygon_count;
-    if (e->smooth_tables == 0 || !jo_3d_environment_point_normals(e, mesh))
+    e->point_count = mesh->data.point_count;
+    if (e->smooth_tables == 0 || (e->point_normals = jo_3d_point_normals(mesh)) == JO_NULL)
     {
         jo_3d_set_mesh_environment_smooth(mesh, false);
         return (false);
     }
+    e->point_colors = (unsigned int *)(e->point_normals + e->point_count);
+    __jo_vdp1_view_changed = true;
+    return (true);
+}
+
+/*
+** Shapes of a mesh (see jo_3d_create_mesh_shape()): a coordinate is a value x 2^(8 + shift) in 16.16, a component of a normal
+** a value of 14 bits after the point. A value x a weight in 16.16 is on 32 bits: the sums of the products are computed modulo
+** 2^32, only the result has to fit
+*/
+
+/** @brief Coordinates of a shape: the bits after the point (shift 0), the biggest value */
+# define JO_3D_SHAPE_POINT_SHIFT            (8)
+# define JO_3D_SHAPE_VALUE_MAX              (0x7FFF)
+/** @brief Components of a normal: 1.0, and the bits dropped from a 16.16 number */
+# define JO_3D_SHAPE_NORMAL_SHIFT           (2)
+/** @brief The lengths of the mixed normals (0 to 2), in a table read with the top bits of the square of the length */
+# define JO_3D_SHAPE_LENGTHS                (256)
+# define JO_3D_SHAPE_LENGTH_SHIFT           (22)
+
+/** @brief 1024 / length: a component of a mixed normal (14 bits after the point) x 1024 / length is 1.0 in 8.24 */
+static unsigned short                       __jo_3d_shape_inverses[JO_3D_SHAPE_LENGTHS];
+
+/** @brief The values of a shape one after the other: its points, the normals of its polygons, the normals at its points */
+static  __jo_force_inline const short       *jo_3d_shape_values(const jo_3d_mesh_shape * const shape)
+{
+    return ((const short *)(shape + 1));
+}
+
+JO_LOW_WORK_RAM_CODE
+static void                                 jo_3d_shape_make_inverses(void)
+{
+    unsigned int                            k;
+
+    // (the length at the middle of the entry k: sqrt((k + 1/2) / 64))
+    for (JO_ZERO(k); k < JO_3D_SHAPE_LENGTHS; ++k)
+        __jo_3d_shape_inverses[k] = (unsigned short)((1024u << 12) / jo_sqrt((2 * k + 1) << 17));
+}
+
+JO_LOW_WORK_RAM_CODE
+jo_3d_mesh_shape                            *jo_3d_create_mesh_shape(jo_3d_mesh * const mesh)
+{
+    jo_3d_mesh_shape                        *shape;
+    jo_fixed                                (*normals)[3];
+    const jo_fixed                          *points;
+    short                                   *values;
+    jo_fixed                                largest;
+    unsigned int                            shift;
+    unsigned int                            count;
+    unsigned int                            k;
+
+    if (mesh == JO_NULL)
+        return (JO_NULL);
+    jo_3d_compute_mesh_normals(mesh);
+    if ((normals = jo_3d_point_normals(mesh)) == JO_NULL)
+        return (JO_NULL);
+    count = mesh->data.point_count * 3;
+    shape = (jo_3d_mesh_shape *)jo_malloc(sizeof(*shape) + (2 * count + mesh->data.polygon_count * 3) * sizeof(short));
+    if (shape != JO_NULL)
+    {
+        points = (const jo_fixed *)mesh->data.points;
+        JO_ZERO(largest);
+        for (JO_ZERO(k); k < count; ++k)
+            largest = JO_MAX(largest, JO_ABS(points[k]));
+        for (JO_ZERO(shift); (largest >> (JO_3D_SHAPE_POINT_SHIFT + shift)) > JO_3D_SHAPE_VALUE_MAX; ++shift)
+            ;
+        shape->point_count = mesh->data.point_count;
+        shape->polygon_count = mesh->data.polygon_count;
+        shape->shift = shift;
+        values = (short *)(shape + 1);
+        for (JO_ZERO(k); k < count; ++k)
+            *values++ = (short)(points[k] >> (JO_3D_SHAPE_POINT_SHIFT + shift));
+        for (JO_ZERO(k); k < mesh->data.polygon_count; ++k)
+        {
+            *values++ = (short)(mesh->data.polygons[k].normal.x >> JO_3D_SHAPE_NORMAL_SHIFT);
+            *values++ = (short)(mesh->data.polygons[k].normal.y >> JO_3D_SHAPE_NORMAL_SHIFT);
+            *values++ = (short)(mesh->data.polygons[k].normal.z >> JO_3D_SHAPE_NORMAL_SHIFT);
+        }
+        for (JO_ZERO(k); k < count; ++k)
+            *values++ = (short)((&normals[0][0])[k] >> JO_3D_SHAPE_NORMAL_SHIFT);
+        if (__jo_3d_shape_inverses[0] == 0)
+            jo_3d_shape_make_inverses();
+    }
+    jo_free(normals);
+    return (shape);
+}
+
+JO_LOW_WORK_RAM_CODE
+bool                                        jo_3d_make_mesh_shape_difference(jo_3d_mesh_shape * const shape, const jo_3d_mesh_shape * const from)
+{
+    const short                             *other;
+    short                                   *values;
+    unsigned int                            total;
+    unsigned int                            k;
+    int                                     value;
+
+    if (shape == JO_NULL || from == JO_NULL || shape->point_count != from->point_count || shape->polygon_count != from->polygon_count ||
+        shape->shift != from->shift)
+        return (false);
+    values = (short *)(shape + 1);
+    other = jo_3d_shape_values(from);
+    total = (2 * shape->point_count + shape->polygon_count) * 3;
+    for (JO_ZERO(k); k < total; ++k)
+    {
+        value = values[k] - other[k];
+        values[k] = (short)JO_CLAMP(value, -JO_3D_SHAPE_VALUE_MAX, JO_3D_SHAPE_VALUE_MAX);
+    }
+    return (true);
+}
+
+/** @brief The sum of the next value of each shape x its weight (the values are walked) */
+static  __jo_force_inline unsigned int      jo_3d_shape_sum(const short ** const values, const int * const weights, const int count)
+{
+    unsigned int                            sum;
+    int                                     i;
+
+    JO_ZERO(sum);
+    for (JO_ZERO(i); i < count; ++i)
+        sum += (unsigned int)*values[i]++ * (unsigned int)weights[i];
+    return (sum);
+}
+
+/** @brief The next normals of a mix, unit vectors
+ *  @param normal The first normal
+ *  @param stride From a normal to the next one (in jo_fixed)
+ *  @param total Number of normals
+ */
+static  __jo_force_inline void              jo_3d_shape_normals(const short ** const values, const int * const weights, const int count,
+                                                                jo_fixed *normal, const unsigned int stride, unsigned int total)
+{
+    unsigned int                            length;
+    int                                     inverse;
+    int                                     x;
+    int                                     y;
+    int                                     z;
+
+    for (; total != 0; --total, normal += stride)
+    {
+        x = (int)jo_3d_shape_sum(values, weights, count) >> 16;
+        y = (int)jo_3d_shape_sum(values, weights, count) >> 16;
+        z = (int)jo_3d_shape_sum(values, weights, count) >> 16;
+        length = ((unsigned int)(x * x) + (unsigned int)(y * y) + (unsigned int)(z * z)) >> JO_3D_SHAPE_LENGTH_SHIFT;
+        inverse = __jo_3d_shape_inverses[JO_MIN(length, JO_3D_SHAPE_LENGTHS - 1u)];
+        normal[0] = jo_shift_right8(x * inverse);
+        normal[1] = jo_shift_right8(y * inverse);
+        normal[2] = jo_shift_right8(z * inverse);
+    }
+}
+
+/** @brief jo_3d_mix_mesh_shapes() for a number of shapes known by the compiler
+ *  @param scales The weights of the points (the shapes on the same scale)
+ *  @param scale The scale of the points
+ *  @param normals The normals at the points of a smooth reflection, JO_NULL: none
+ */
+static  __jo_force_inline void              jo_3d_shape_mix(jo_3d_mesh * const mesh, const short ** const values, const int * const scales,
+                                                            const int * const weights, const int count, const int scale,
+                                                            jo_fixed (* const normals)[3])
+{
+    jo_fixed                                *point;
+    unsigned int                            k;
+
+    point = (jo_fixed *)mesh->data.points;
+    for (k = mesh->data.point_count * 3; k != 0; --k)
+        *point++ = jo_shift_right8((int)jo_3d_shape_sum(values, scales, count)) * scale;
+    jo_3d_shape_normals(values, weights, count, (jo_fixed *)&mesh->data.polygons[0].normal, sizeof(jo_3d_polygon) / sizeof(jo_fixed),
+                        mesh->data.polygon_count);
+    if (normals != JO_NULL)
+        jo_3d_shape_normals(values, weights, count, &normals[0][0], 3, mesh->data.point_count);
+}
+
+bool                                        jo_3d_mix_mesh_shapes(jo_3d_mesh * const mesh, const jo_3d_mesh_shape * const * const shapes,
+                                                                  const jo_fixed * const weights, const int count)
+{
+    const short                             *values[JO_3D_MAX_MIXED_SHAPES];
+    int                                     scales[JO_3D_MAX_MIXED_SHAPES];
+    int                                     used[JO_3D_MAX_MIXED_SHAPES];
+    jo_fixed                                (*normals)[3];
+    unsigned int                            shift;
+    int                                     total;
+    int                                     k;
+
+    JO_ZERO(shift);
+    JO_ZERO(total);
+    for (JO_ZERO(k); k < count; ++k)
+    {
+        if (weights[k] == 0)
+            continue;
+        if (total == JO_3D_MAX_MIXED_SHAPES || shapes[k]->point_count != mesh->data.point_count ||
+            shapes[k]->polygon_count != mesh->data.polygon_count)
+        {
+#ifdef JO_DEBUG
+            jo_core_error("Shape %d: too many shapes, or the shape of another mesh", k);
+#endif
+            return (false);
+        }
+        shift = JO_MAX(shift, shapes[k]->shift);
+        values[total] = jo_3d_shape_values(shapes[k]);
+        scales[total] = k;
+        used[total] = weights[k];
+        ++total;
+    }
+    if (total == 0)
+        return (false);
+    for (JO_ZERO(k); k < total; ++k)
+        scales[k] = used[k] / (int)(1u << (shift - shapes[scales[k]]->shift));
+    k = jo_3d_environment_of(&mesh->data);
+    normals = k >= 0 ? __jo_3d_environments[k].point_normals : JO_NULL;
+    k = (int)(1u << shift);
+    // (a loop for each usual number of shapes, unrolled by the compiler)
+    if (total == 1)
+        jo_3d_shape_mix(mesh, values, scales, used, 1, k, normals);
+    else if (total == 2)
+        jo_3d_shape_mix(mesh, values, scales, used, 2, k, normals);
+    else if (total == 3)
+        jo_3d_shape_mix(mesh, values, scales, used, 3, k, normals);
+    else
+        jo_3d_shape_mix(mesh, values, scales, used, total, k, normals);
     return (true);
 }
 
@@ -11925,10 +12152,45 @@ static  __jo_force_inline int               jo_3d_environment_cell(const jo_fixe
     return (JO_CLAMP(j, 0, JO_3D_ENVIRONMENT_GRID - 1) * JO_3D_ENVIRONMENT_GRID + JO_CLAMP(i, 0, JO_3D_ENVIRONMENT_GRID - 1));
 }
 
-/** @brief A component of a gouraud color: the one of a vertex minus the one of the polygon, neutral at 16 */
-static  __jo_force_inline unsigned int      jo_3d_environment_shade(const int vertex, const int polygon)
+/** @brief The 3 components of a color in fields of 10 bits: 4 colors are added, or subtracted from a bias, at once */
+# define JO_3D_ENVIRONMENT_FIELDS(X)        ((unsigned int)(X) | ((unsigned int)(X) << 10) | ((unsigned int)(X) << 20))
+# define JO_3D_ENVIRONMENT_COMPONENTS       (JO_3D_ENVIRONMENT_FIELDS(JO_3D_ENVIRONMENT_COMPONENT))
+# define JO_3D_ENVIRONMENT_FIELD            (0x3FF)
+/** @brief Added to a color minus the one of the polygon: neutral at 16, and 32 for a sum always positive (17 to 79). In the
+ *  range of a gouraud color (0 to 31) when the 2 bits over a component are 01 */
+# define JO_3D_ENVIRONMENT_GUARD            (JO_3D_ENVIRONMENT_COMPONENT + 1)
+# define JO_3D_ENVIRONMENT_BIAS             (JO_3D_ENVIRONMENT_FIELDS(JO_3D_ENVIRONMENT_NEUTRAL + JO_3D_ENVIRONMENT_GUARD))
+# define JO_3D_ENVIRONMENT_OVER             (JO_3D_ENVIRONMENT_FIELDS(3 * JO_3D_ENVIRONMENT_GUARD))
+
+/** @brief A color of a point is computed (over its fields) */
+# define JO_3D_ENVIRONMENT_COMPUTED         (1u << 31)
+
+static  __jo_force_inline unsigned int      jo_3d_environment_spread(const unsigned int color)
 {
-    return ((unsigned int)JO_CLAMP(vertex - polygon + JO_3D_ENVIRONMENT_NEUTRAL, 0, JO_3D_ENVIRONMENT_COMPONENT));
+    return ((color & JO_3D_ENVIRONMENT_COMPONENT) | ((color & (JO_3D_ENVIRONMENT_COMPONENT << JO_3D_ENVIRONMENT_GREEN_SHIFT)) << 5) |
+            ((color & (JO_3D_ENVIRONMENT_COMPONENT << JO_3D_ENVIRONMENT_BLUE_SHIFT)) << 10));
+}
+
+static  __jo_force_inline unsigned int      jo_3d_environment_pack(const unsigned int fields)
+{
+    return ((fields & JO_3D_ENVIRONMENT_COMPONENT) | ((fields >> 5) & (JO_3D_ENVIRONMENT_COMPONENT << JO_3D_ENVIRONMENT_GREEN_SHIFT)) |
+            ((fields >> 10) & (JO_3D_ENVIRONMENT_COMPONENT << JO_3D_ENVIRONMENT_BLUE_SHIFT)));
+}
+
+/** @brief The components of a gouraud color out of their range (a very contrasted reflection): clamped */
+static __attribute__((noinline)) unsigned int   jo_3d_environment_clamp(const unsigned int fields)
+{
+    unsigned int                            clamped;
+    unsigned int                            value;
+    int                                     k;
+
+    JO_ZERO(clamped);
+    for (JO_ZERO(k); k < 3; ++k)
+    {
+        value = (fields >> (k * 10)) & JO_3D_ENVIRONMENT_FIELD;
+        clamped |= (JO_CLAMP(value, (unsigned int)JO_3D_ENVIRONMENT_GUARD, JO_3D_ENVIRONMENT_GUARD + JO_3D_ENVIRONMENT_COMPONENT)) << (k * 10);
+    }
+    return (clamped);
 }
 
 /** @brief The 4 vertices of a polygon projected (transformed by this object, not behind the near plane, not far out of the
@@ -11945,50 +12207,83 @@ static  __jo_force_inline bool              jo_3d_environment_projected(const jo
 
 /** @brief Draw a polygon of a smooth environment map: no texture, the color of the environment at each of its vertices
  *  blended by the gouraud shading (the color of the polygon: their mean, the table: each one minus the mean)
+ *  @param first The usual polygon (see jo_3d_draw_environment_polygon()): the parameters of jo_3d_emit_part(), JO_NULL: the
+ *         general path
  *  @return false if the command table is full
  */
-static bool                                 jo_3d_draw_environment_smooth(const jo_3d_polygon_loop * const k, const jo_3d_polygon * const p,
-                                                                          const jo_3d_polygon_attribute * const a, jo_3d_environment * const e)
+static __attribute__((noinline)) bool       jo_3d_draw_environment_smooth(const jo_3d_polygon_loop * const k, const jo_3d_polygon * const p,
+                                                                          const jo_3d_polygon_attribute * const a, jo_3d_environment * const e,
+                                                                          const jo_3d_subdivision * const first)
 {
+    jo_3d_command_word                      *words;
     jo_3d_polygon_attribute                 flat;
     volatile unsigned int                   *table;
-    unsigned int                            colors[4];
-    unsigned int                            grda;
     const jo_fixed                          *n;
-    int                                     rgb[4][3];
-    int                                     base[3];
-    jo_color                                c;
+    unsigned int                            colors[4];
+    unsigned int                            mean;
+    unsigned int                            mode;
+    unsigned int                            grda;
+    unsigned int                            used;
+    bool                                    result;
     int                                     i;
 
     if (!k->state->env_ready)
         jo_3d_environment_axes(k->state, e);
-    base[0] = base[1] = base[2] = 0;
+    used = *k->used;
+    if (first != JO_NULL)
+    {
+        // (the usual polygon: its command by jo_3d_emit_part() as if it had a tile, then the words of the texture replaced)
+        k->state->ctx->texture_words = e->tile_size;
+        result = jo_3d_emit_part(first, &k->vertices[p->vertices[0]], &k->vertices[p->vertices[1]], &k->vertices[p->vertices[2]],
+                                 &k->vertices[p->vertices[3]], JO_NULL);
+        k->state->ctx->texture_words = 0;
+        if (*k->used == used)
+            return (result);
+    }
+    JO_ZERO(mean);
     for (JO_ZERO(i); i < 4; ++i)
     {
-        n = e->point_normals[p->vertices[i]];
-        c = e->grid[jo_3d_environment_cell(jo_fixed_dot(n, k->state->env_axes[0]), jo_fixed_dot(n, k->state->env_axes[1]))];
-        base[0] += (rgb[i][0] = c & JO_3D_ENVIRONMENT_COMPONENT);
-        base[1] += (rgb[i][1] = (c >> JO_3D_ENVIRONMENT_GREEN_SHIFT) & JO_3D_ENVIRONMENT_COMPONENT);
-        base[2] += (rgb[i][2] = (c >> JO_3D_ENVIRONMENT_BLUE_SHIFT) & JO_3D_ENVIRONMENT_COMPONENT);
+        // (a point is on 4 polygons most of the time: its color computed once. The top bit: a black is not 0)
+        colors[i] = e->point_colors[p->vertices[i]];
+        if (colors[i] == 0)
+        {
+            n = e->point_normals[p->vertices[i]];
+            colors[i] = jo_3d_environment_spread(e->grid[jo_3d_environment_cell(jo_fixed_dot(n, k->state->env_axes[0]), jo_fixed_dot(n, k->state->env_axes[1]))]) |
+                        JO_3D_ENVIRONMENT_COMPUTED;
+            e->point_colors[p->vertices[i]] = colors[i];
+        }
+        colors[i] &= JO_3D_ENVIRONMENT_COMPONENTS;
+        mean += colors[i];
     }
-    base[0] = JO_DIV_BY_4(base[0]);
-    base[1] = JO_DIV_BY_4(base[1]);
-    base[2] = JO_DIV_BY_4(base[2]);
+    mean = JO_DIV_BY_4(mean) & JO_3D_ENVIRONMENT_COMPONENTS;
     for (JO_ZERO(i); i < 4; ++i)
-        colors[i] = jo_3d_environment_shade(rgb[i][0], base[0]) |
-                    (jo_3d_environment_shade(rgb[i][1], base[1]) << JO_3D_ENVIRONMENT_GREEN_SHIFT) |
-                    (jo_3d_environment_shade(rgb[i][2], base[2]) << JO_3D_ENVIRONMENT_BLUE_SHIFT);
-    flat = *a;
-    flat.sort = (unsigned char)(a->sort & ~(JO_3D_USE_TEXTURE | JO_3D_USE_LIGHT | JO_3D_USE_PALETTE));
-    flat.texture_id = JO_3D_NO_TEXTURE;
-    flat.draw_mode = (unsigned short)(JO_VDP1_COLOR_MODE_RGB | JO_VDP1_COLOR_CALC_GOURAUD | JO_VDP1_DIRECTION_DRAW_MODE(JO_VDP1_POLYGON) |
-                                      jo_3d_kept_draw_mode(a, false));
-    flat.color = (unsigned short)(JO_COLOR_SATURN_MSB | base[0] | (base[1] << JO_3D_ENVIRONMENT_GREEN_SHIFT) | (base[2] << JO_3D_ENVIRONMENT_BLUE_SHIFT));
+    {
+        colors[i] += JO_3D_ENVIRONMENT_BIAS - mean;
+        if (((colors[i] ^ JO_3D_ENVIRONMENT_FIELDS(JO_3D_ENVIRONMENT_GUARD)) & JO_3D_ENVIRONMENT_OVER) != 0)
+            colors[i] = jo_3d_environment_clamp(colors[i]);
+        colors[i] = jo_3d_environment_pack(colors[i]);
+    }
+    mean = JO_COLOR_SATURN_MSB | jo_3d_environment_pack(mean);
+    mode = JO_VDP1_COLOR_MODE_RGB | JO_VDP1_COLOR_CALC_GOURAUD | JO_VDP1_DIRECTION_DRAW_MODE(JO_VDP1_POLYGON) | jo_3d_kept_draw_mode(a, false);
     // (the table of the polygon in the set of the frame; 2 writes of 32 bits: an access to the VRAM is slow)
     grda = e->smooth_tables + (*(volatile unsigned int *)JO_CACHE_THROUGH(&__jo_3d_clip_table_base) / JO_3D_CLIP_GOURAUD_TABLES) * e->smooth_polygons + (unsigned int)(p - k->state->polygons);
     table = (volatile unsigned int *)(JO_VDP1_VRAM + JO_MULT_BY_8(grda));
     table[0] = (colors[0] << JO_3D_ENVIRONMENT_PAIR_SHIFT) | colors[1];
     table[1] = (colors[2] << JO_3D_ENVIRONMENT_PAIR_SHIFT) | colors[3];
+    if (first != JO_NULL)
+    {
+        words = (jo_3d_command_word *)&k->commands[used];
+        words[0] = (unsigned int)JO_VDP1_CMD_POLYGON << 16;
+        words[1] = (words[1] & ((unsigned int)JO_VDP1_PRE_CLIPPING_DISABLE << 16)) | (mode << 16) | mean;
+        words[2] = 0;
+        words[7] = grda << 16;
+        return (true);
+    }
+    flat = *a;
+    flat.sort = (unsigned char)(a->sort & ~(JO_3D_USE_TEXTURE | JO_3D_USE_LIGHT | JO_3D_USE_PALETTE));
+    flat.texture_id = JO_3D_NO_TEXTURE;
+    flat.draw_mode = (unsigned short)mode;
+    flat.color = (unsigned short)mean;
     flat.gouraud_table = (unsigned short)(grda - k->state->ctx->gouraud_offset);
     flat.direction = JO_VDP1_DIRECTION_COMMAND(JO_VDP1_POLYGON);
     // (a back face would be drawn with its vertices mirrored, the colors of its table in the wrong order)
@@ -12057,6 +12352,24 @@ static const jo_3d_polygon                  *jo_3d_environment_upright(const jo_
  *  jo_3d_draw_environment_polygon()), one per CPU, written for each polygon (not on the stack: the stack of the slave CPU is
  *  small) */
 static jo_3d_subdivision                    __jo_3d_environment_part[2] __attribute__((aligned(16)));
+
+/** @brief The parameters of jo_3d_emit_part() for a usual polygon of an environment map */
+static  __jo_force_inline jo_3d_subdivision *jo_3d_environment_prepare_part(const jo_3d_polygon_loop * const k, const jo_3d_polygon * const p,
+                                                                             const jo_3d_polygon_attribute * const a)
+{
+    jo_3d_subdivision                       *part;
+
+    part = &__jo_3d_environment_part[k->state->ctx->slave ? 1 : 0];
+    part->ctx = k->state->ctx;
+    part->p = p;
+    part->a = a;
+    part->commands = k->commands;
+    part->keys = k->keys;
+    part->reserved = k->reserved;
+    part->used = k->used;
+    part->light = k->state->light;
+    return (part);
+}
 
 /** @brief A coordinate of the way from a screen position to another one (packed, see jo_3d_vertex.xy) */
 # define JO_3D_WAY_X(FROM, TO)              ((int)(short)(((unsigned int)(TO) >> 16) - ((unsigned int)(FROM) >> 16)))
@@ -12194,7 +12507,18 @@ static bool                                 jo_3d_draw_environment_polygon(const
 #endif
     if (__jo_3d_environments[ctx->environment].point_normals != JO_NULL &&
         (unsigned int)(p - k->state->polygons) < __jo_3d_environments[ctx->environment].smooth_polygons && jo_3d_environment_projected(k, p))
-        return (jo_3d_draw_environment_smooth(k, p, a, &__jo_3d_environments[ctx->environment]));
+    {
+#ifdef JO_COMPILE_WITH_3D_FOG_SUPPORT
+        fast = fast && !ctx->fog->enabled;
+#endif
+        if (fast && *k->used < k->reserved && ctx->sliver_color == 0)
+        {
+            if (JO_MIN(JO_MIN(v[0]->zc, v[1]->zc), JO_MIN(v[2]->zc, v[3]->zc)) > k->zlimit)
+                return (true);
+            return (jo_3d_draw_environment_smooth(k, p, a, &__jo_3d_environments[ctx->environment], jo_3d_environment_prepare_part(k, p, a)));
+        }
+        return (jo_3d_draw_environment_smooth(k, p, a, &__jo_3d_environments[ctx->environment], JO_NULL));
+    }
     ctx->texture_words = jo_3d_environment_tile(k->state, p);
     // The tile kept upright on the screen (a reflection doesn't turn with the polygon): its vertices rotated
     if (!fast)
@@ -12215,15 +12539,7 @@ static bool                                 jo_3d_draw_environment_polygon(const
             if (!ctx->slave)
                 ++__jo_3d_path_reasons[__jo_3d_sub_reason & 7];
 #endif
-            part = &__jo_3d_environment_part[ctx->slave ? 1 : 0];
-            part->ctx = ctx;
-            part->p = p;
-            part->a = a;
-            part->commands = k->commands;
-            part->keys = k->keys;
-            part->reserved = k->reserved;
-            part->used = k->used;
-            part->light = k->state->light;
+            part = jo_3d_environment_prepare_part(k, p, a);
             result = jo_3d_emit_part(part, v[first], v[(first + 1) & 3], v[(first + 2) & 3], v[(first + 3) & 3], JO_NULL);
         }
     }

@@ -48,7 +48,7 @@ CPU.
 | Glow | The halo of a lamp, a neon, a window, a lens flare | Little (up to 15 on the screen, drawn by the VDP2 or in the transparency layer) | `glow.h`; `demo - 3D dynamic lights` |
 | Light trail | The lights of a car at night, a missile, a sword | The pixels of its ribbon (VDP1) | `light_trails.h`; `demo - 3D racing effects` |
 | Shadow of an object | A car, a crate, a character on flat ground | 1 or 2 polygons | `box_shadow.h` |
-| Environment map | Chrome, the paint of a car | As a texture | `jo_3d_set_mesh_environment()`; `demo - environment mapping`, `demo - 3D chrome` |
+| Environment map | Chrome, the paint of a car, a liquid metal that changes its shape | As a texture; smooth (`jo_3d_set_mesh_environment_smooth()`): more CPU time per polygon | `jo_3d_set_mesh_environment()`, `jo_3d_mix_mesh_shapes()`; `demo - environment mapping`, `demo - 3D chrome` |
 | Bump mapping | The relief of a texture under the light of the engine | The colors of a bank per polygon, not its pixels | `bump.h`; `demo - 3D bump mapping` |
 | Point light that stays where it is | A lamp of a level that is not baked: switched, flickering, pulsing, with shadows | Computed once; then about 20 microseconds per polygon whose light changes | `light.h` |
 | Point lights by pixel | Lamps that multiply the textures instead of being added to them: stone, wood, metal under warm and cold lamps | Nothing for the VDP1, about 0.4 ms per frame for the CPUs, 4 palettes | `jo_3d_point_lights_set_per_pixel()`; `demo - 3D per pixel lights` |

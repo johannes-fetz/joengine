@@ -1894,6 +1894,14 @@ void                                        jo_3d_model_draw_morph(const jo_3d_m
         __jo_3d_draw(&model->mesh->data);
 }
 
+JO_LOW_WORK_RAM_CODE
+jo_3d_mesh_shape                            *jo_3d_model_create_shape(const jo_3d_model * const model, const int morph, const int time)
+{
+    if (!jo_3d_model_morph_frame(model, morph, time, model->morph_draw[0]))
+        return (JO_NULL);
+    return (jo_3d_create_mesh_shape((jo_3d_mesh *)model->morph_draw[0]));
+}
+
 bool                                        jo_3d_slave_model_draw_morph(const jo_3d_model * const model, const int morph, const int time)
 {
 #ifdef JO_COMPILE_WITH_DUAL_CPU_SUPPORT

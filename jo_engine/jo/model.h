@@ -698,6 +698,16 @@ unsigned int                                jo_3d_model_animation_size(const jo_
  */
 void                                        jo_3d_model_draw_morph(const jo_3d_model * const model, const int morph, const int time);
 
+/** @brief The shape of a model at a time of a vertex animation, to mix with others on its mesh (model->mesh): see
+ *  jo_3d_mix_mesh_shapes(). Several shapes in one file, with the same points: a vertex animation of one frame for each
+ *  @param model Model with vertex animations
+ *  @param morph Index of the vertex animation (see jo_3d_model_find_morph())
+ *  @param time Time in ticks (1/60 s)
+ *  @return The shape, JO_NULL if there is no such vertex animation or out of memory. Free it with jo_free()
+ *  @remarks When a level loads, not at each frame. The normals of the polygons of the model are the ones of this shape after it
+ */
+jo_3d_mesh_shape                            *jo_3d_model_create_shape(const jo_3d_model * const model, const int morph, const int time);
+
 /** @brief jo_3d_model_draw_morph() on the slave CPU (call it on the slave CPU: its own buffer, the master CPU can draw the
  *  same model at the same time)
  *  @param model Model
