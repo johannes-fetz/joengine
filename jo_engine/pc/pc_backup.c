@@ -38,7 +38,7 @@ enum { OK = 0, NOT_CONNECTED = 1, WRITE_PROTECTED = 3, NO_ROOM = 4, NOT_FOUND = 
 /* The structures of jo's backup.c (the BIOS's) */
 typedef struct { unsigned char name[12], comment[11], language; unsigned int date, size; unsigned short blocks; } about;
 typedef struct { unsigned int total_size, total_blocks, block_size, free_size, free_blocks, more_files; } stat;
-typedef struct { unsigned char year, month, day, hour, minute, week; } date;
+typedef pc_date date;
 typedef struct { unsigned short unit, partitions; } device;
 
 /* As they are in the memory of the game */
@@ -362,7 +362,7 @@ static unsigned int     days_in(unsigned int year, unsigned int month)
     return month_days[month] + (month == 1 && year % 4 == 0);     // (1980 to 2099: each fourth year)
 }
 
-static void             bup_get_date(unsigned int minutes, date *d)
+void                    pc_date_of(unsigned int minutes, pc_date *d)
 {
     unsigned int        days = minutes / (24 * 60), year = 0, month = 0;
 
@@ -378,7 +378,7 @@ static void             bup_get_date(unsigned int minutes, date *d)
     d->day = (unsigned char)(days + 1);
 }
 
-static unsigned int     bup_set_date(date *d)
+unsigned int            pc_minutes_of(pc_date *d)
 {
     unsigned int        days = d->year * 365u + (d->year + 3u) / 4 + d->day - 1;
 
@@ -401,8 +401,8 @@ void                    pc_backup_open(const char *in)
     pc_put32(&table[6], (unsigned int)(size_t)bup_delete);
     pc_put32(&table[7], (unsigned int)(size_t)bup_directory);
     pc_put32(&table[8], (unsigned int)(size_t)bup_verify);
-    pc_put32(&table[9], (unsigned int)(size_t)bup_get_date);
-    pc_put32(&table[10], (unsigned int)(size_t)bup_set_date);
+    pc_put32(&table[9], (unsigned int)(size_t)pc_date_of);
+    pc_put32(&table[10], (unsigned int)(size_t)pc_minutes_of);
     pc_put32(PC_AT(0x06000354), (unsigned int)(size_t)table);
     pc_put32(PC_AT(0x06000358), (unsigned int)(size_t)bup_init);
 }

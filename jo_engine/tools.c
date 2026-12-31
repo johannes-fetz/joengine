@@ -482,6 +482,61 @@ static unsigned int             jo_bcd_to_int(unsigned int bcd)
     return (result);
 }
 
+/** @brief Convert an integer to BCD (2 digits)
+ *  @param value 0 to 99
+ *  @return Binary coded decimal value (12 = 0x12)
+ */
+static unsigned char            jo_int_to_bcd(const unsigned int value)
+{
+    return ((unsigned char)((value / 10) << 4 | value % 10));
+}
+
+/** @brief Every fourth year is a leap year from JO_DATE_FIRST_YEAR to JO_DATE_LAST_YEAR */
+# define JO_DATE_IS_LEAP_YEAR(YEAR)     (((YEAR) & 3) == 0)
+/** @brief The day of the week of the 1st of January of JO_DATE_FIRST_YEAR: a Tuesday */
+# define JO_DATE_FIRST_WEEK_DAY         (2)
+# define JO_DATE_FEBRUARY               (2)
+
+bool                    jo_setdate(const jo_datetime * const date)
+{
+    static const unsigned char  month_days[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    unsigned char               clock[JO_SMPC_CLOCK_SIZE];
+    unsigned int                years;
+    unsigned int                days;
+    unsigned int                month;
+
+#ifdef JO_DEBUG
+    if (date == JO_NULL)
+    {
+        jo_core_error("date is null");
+        return (false);
+    }
+#endif
+    if (date->year < JO_DATE_FIRST_YEAR || date->year > JO_DATE_LAST_YEAR || date->month < 1 || date->month > JO_COUNT_OF(month_days) ||
+        date->hour > 23 || date->minute > 59 || date->second > 59)
+        return (false);
+    days = month_days[date->month - 1];
+    if (date->month == JO_DATE_FEBRUARY && JO_DATE_IS_LEAP_YEAR(date->year))
+        ++days;
+    if (date->day < 1 || date->day > days)
+        return (false);
+    years = date->year - JO_DATE_FIRST_YEAR;
+    days = JO_DATE_FIRST_WEEK_DAY + years * 365 + (years + 3) / 4 + date->day - 1;
+    for (month = 1; month < date->month; ++month)
+        days += month_days[month - 1];
+    if (date->month > JO_DATE_FEBRUARY && JO_DATE_IS_LEAP_YEAR(date->year))
+        ++days;
+    clock[0] = jo_int_to_bcd(date->year / 100);
+    clock[1] = jo_int_to_bcd(date->year % 100);
+    clock[2] = (unsigned char)((days % 7) << 4 | date->month);
+    clock[3] = jo_int_to_bcd(date->day);
+    clock[4] = jo_int_to_bcd(date->hour);
+    clock[5] = jo_int_to_bcd(date->minute);
+    clock[6] = jo_int_to_bcd(date->second);
+    __jo_smpc_set_clock(clock);
+    return (true);
+}
+
 void                    jo_getdate(jo_datetime *now)
 {
     jo_smpc_status      status;
@@ -514,10 +569,19 @@ jo_language     jo_get_current_language(void)
     unsigned int    language;
 
     // The language is stored in the SMPC battery-backed memory
-    language = (__jo_smpc_status.smpc_memory >> 24) & 0x0f;
+    language = JO_SMPC_MEMORY_LANGUAGE(__jo_smpc_status.smpc_memory);
     if (language > Japanese)
         return (English);
     return ((jo_language)language);
+}
+
+bool            jo_set_current_language(const jo_language language)
+{
+    if ((unsigned int)language > Japanese)
+        return (false);
+    if (jo_get_current_language() != language || JO_SMPC_MEMORY_LANGUAGE(__jo_smpc_status.smpc_memory) > Japanese)
+        __jo_smpc_set_memory(JO_SMPC_MEMORY_WITH_LANGUAGE(__jo_smpc_status.smpc_memory, language));
+    return (true);
 }
 
 /*

@@ -802,21 +802,48 @@ void                    __jo_pc_quit(void)
     exit(0);
 }
 
-/* (hidden: always the same moment, as jo's random numbers start from it) */
-void                    __jo_pc_clock(unsigned char clock[7])
+#define FIRST_YEAR      1980
+#define LAST_YEAR       2099
+#define MINUTE          60          // in seconds
+static long long        clock_ahead;    // seconds that the clock of the game has more than the one of the PC
+
+/* The clock of the PC, in seconds since the start of 1980 (hidden: always the same moment, as jo's random numbers start from it) */
+static long long        seconds_of_pc(void)
 {
     int                 t[7] = {2026, 1, 1, 4, 12, 0, 0};   // year, month, day, day of the week, hour, minute, second
+    pc_date             d;
 
     if (!hidden)
         pc_system_clock(t);
+    d = (pc_date){(unsigned char)(t[0] - FIRST_YEAR), (unsigned char)t[1], (unsigned char)t[2], (unsigned char)t[4], (unsigned char)t[5], 0};
+    return (long long)pc_minutes_of(&d) * MINUTE + t[6];
+}
+
+void                    __jo_pc_clock(unsigned char clock[7])
+{
+    const long long     seconds = seconds_of_pc() + clock_ahead;
+    pc_date             d;
+
+    pc_date_of((unsigned int)(seconds / MINUTE), &d);
 #define BCD(N) ((unsigned char)(((N) / 10 % 10) << 4 | (N) % 10))
-    clock[0] = BCD(t[0] / 100);
-    clock[1] = BCD(t[0]);
-    clock[2] = (unsigned char)(t[3] << 4 | t[1]);
-    clock[3] = BCD(t[2]);
-    clock[4] = BCD(t[4]);
-    clock[5] = BCD(t[5]);
-    clock[6] = BCD(t[6]);
+#define NOT_BCD(N) (((N) >> 4) * 10 + ((N) & 15))
+    clock[0] = BCD((FIRST_YEAR + d.year) / 100);
+    clock[1] = BCD(FIRST_YEAR + d.year);
+    clock[2] = (unsigned char)(d.week << 4 | d.month);
+    clock[3] = BCD(d.day);
+    clock[4] = BCD(d.hour);
+    clock[5] = BCD(d.minute);
+    clock[6] = BCD((int)(seconds % MINUTE));
+}
+
+void                    __jo_pc_set_clock(const unsigned char clock[7])
+{
+    const int           year = NOT_BCD(clock[0]) * 100 + NOT_BCD(clock[1]);
+    pc_date             d = {(unsigned char)(year - FIRST_YEAR), clock[2] & 15, (unsigned char)NOT_BCD(clock[3]), (unsigned char)NOT_BCD(clock[4]),
+                             (unsigned char)NOT_BCD(clock[5]), 0};
+
+    if (year >= FIRST_YEAR && year <= LAST_YEAR && d.day > 0)
+        clock_ahead = (long long)pc_minutes_of(&d) * MINUTE + NOT_BCD(clock[6]) - seconds_of_pc();
 }
 
 void                    __jo_pc_log(const char *message, const char *function)

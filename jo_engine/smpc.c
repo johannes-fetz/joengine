@@ -36,6 +36,7 @@
 #include "jo/smpc.h"
 #include "jo/math.h"
 #include "jo/core.h"
+#include "jo/tools.h"
 #include "jo/input.h"
 #include "internal/smpc.h"
 #include "internal/core.h"
@@ -430,6 +431,19 @@ static void __attribute__((interrupt_handler)) jo_smpc_handler(void)
     __jo_core_restore_scu_mask();
 }
 
+/** @brief The date and time in the system status, in the order of the SMPC (OREG1 to OREG7, IREG0 to IREG6)
+ *  @param clock Year (2 bytes), day of the week << 4 | month, day, hour, minute, second: BCD, but the month
+ */
+static __jo_force_inline void           jo_smpc_store_clock(const unsigned char clock[JO_SMPC_CLOCK_SIZE])
+{
+    __jo_smpc_status.year = (unsigned short)((clock[0] << 8) | clock[1]);
+    __jo_smpc_status.month = clock[2];
+    __jo_smpc_status.day = clock[3];
+    __jo_smpc_status.hour = clock[4];
+    __jo_smpc_status.minute = clock[5];
+    __jo_smpc_status.second = clock[6];
+}
+
 /** @brief Request the system status and the peripheral data (Internal usage)
  *  @remarks Called at the end of the VBLANK-IN interrupt. Does nothing if the previous request is not complete
  */
@@ -437,7 +451,7 @@ void                                    __jo_smpc_vblank_in(void)
 {
 #ifdef JO_PC
     // The bytes of the SMPC, all at once, then the light guns (read by the SH-2 on the Saturn)
-    unsigned char                       clock[7];
+    unsigned char                       clock[JO_SMPC_CLOCK_SIZE];
     unsigned short                      buttons;
     jo_peripheral_gun                   *gun;
     bool                                light;
@@ -445,13 +459,8 @@ void                                    __jo_smpc_vblank_in(void)
     int                                 first;
 
     __jo_pc_clock(clock);
-    __jo_smpc_status.year = (unsigned short)((clock[0] << 8) | clock[1]);
-    __jo_smpc_status.month = clock[2];
-    __jo_smpc_status.day = clock[3];
-    __jo_smpc_status.hour = clock[4];
-    __jo_smpc_status.minute = clock[5];
-    __jo_smpc_status.second = clock[6];
-    __jo_smpc_status.smpc_memory = (unsigned int)__jo_pc_language() << 24;
+    jo_smpc_store_clock(clock);
+    __jo_smpc_status.smpc_memory = JO_SMPC_MEMORY_WITH_LANGUAGE(__jo_smpc_status.smpc_memory, __jo_pc_language());
     __jo_smpc_intback_length = __jo_pc_peripherals(__jo_smpc_intback_buffer);
     jo_smpc_parse_port(jo_smpc_parse_port(0, 0), JO_SMPC_PERIPHERAL_PER_PORT);
     for (JO_ZERO(port); port < 2; ++port)
@@ -673,9 +682,15 @@ void                                    __jo_smpc_init(void)
     __jo_core_set_interrupt_handler(JO_VECTOR_SMPC, jo_smpc_handler);
 }
 
-void                                    __jo_smpc_command(const jo_smpc_command command)
+/** @brief Send a command to the SMPC and wait for its end
+ *  @param command SMPC command
+ *  @param inputs Its parameters (IREG0 and the next ones)
+ *  @param count Number of parameters
+ */
+static __jo_force_inline void           jo_smpc_send(const jo_smpc_command command, const unsigned char * const inputs, const int count)
 {
     unsigned int                        sr;
+    int                                 i;
 
     // Wait for the INTBACK of the current frame, then mask the interrupts: the VBLANK-IN interrupt would start the next
     // INTBACK between the wait and the command (2 commands at the same time: one of them is lost, the reset button of a
@@ -697,8 +712,45 @@ void                                    __jo_smpc_command(const jo_smpc_command 
         jo_smpc_wait();
     }
     jo_smpc_begin_command();
+    for (JO_ZERO(i); i < count; ++i)
+        jo_smpc_write_byte(JO_SMPC_IREG(i), inputs[i]);
     jo_smpc_end_command(command);
     __jo_core_restore_interrupts(sr);
+}
+
+void                                    __jo_smpc_command(const jo_smpc_command command)
+{
+    jo_smpc_send(command, JO_NULL, 0);
+}
+
+void                                    __jo_smpc_set_clock(const unsigned char clock[JO_SMPC_CLOCK_SIZE])
+{
+    unsigned int                        sr;
+
+#ifdef JO_PC
+    __jo_pc_set_clock(clock);
+#else
+    jo_smpc_send(SetRTCDateAndTime, clock, JO_SMPC_CLOCK_SIZE);
+#endif
+    // (jo_getdate() is right now, not at the next INTBACK)
+    sr = __jo_core_disable_interrupts();
+    jo_smpc_store_clock(clock);
+    __jo_core_restore_interrupts(sr);
+}
+
+void                                    __jo_smpc_set_memory(const unsigned int memory)
+{
+#ifdef JO_PC
+    __jo_pc_set_language((int)JO_SMPC_MEMORY_LANGUAGE(memory));
+#else
+    unsigned char                       inputs[sizeof(memory)];
+    int                                 i;
+
+    for (JO_ZERO(i); i < (int)sizeof(memory); ++i)
+        inputs[i] = ((const unsigned char *)&memory)[i];
+    jo_smpc_send(SetSMPCMemory, inputs, sizeof(memory));
+#endif
+    __jo_smpc_status.smpc_memory = memory;
 }
 
 /** @brief Depth of jo_core_disable_reset() (see __jo_smpc_set_reset_button()) */

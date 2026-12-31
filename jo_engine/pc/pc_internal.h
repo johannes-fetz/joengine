@@ -439,6 +439,11 @@ void                    pc_write_bmp(const char *file, const unsigned int *pictu
 /* pc_backup.c */
 void                    pc_backup_open(const char *in);
 
+/* A date of the Saturn, its year from 1980 (0 to 119), and the minutes since the start of 1980 */
+typedef struct { unsigned char year, month, day, hour, minute, week; } pc_date;
+void                    pc_date_of(unsigned int minutes, pc_date *d);
+unsigned int            pc_minutes_of(pc_date *d);
+
 /*
 ** What each system does its own way: pc/windows or pc/posix (Linux, a Mac)
 ** (and pc/sdl: the window, the keyboard, the gamepads and the sound card, the same on all of them)

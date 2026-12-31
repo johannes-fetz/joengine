@@ -205,6 +205,8 @@ _Bool                   __jo_pc_gun(int port, unsigned short *buttons, short *x,
 # define JO_INPUT_GUN_DELAY_352     (0)
 /** @brief The language of the player (see jo_get_current_language()) */
 int                     __jo_pc_language(void);
+/** @brief The one that the game sets, until the player chooses another one (see jo_set_current_language()) */
+void                    __jo_pc_set_language(int language);
 /** @brief See jo_input_set_player_count() */
 void                    __jo_pc_set_player_count(int count);
 /** @brief Shake the gamepad of a port, 0 to 11 as jo_inputs (see jo_input_rumble(), jo_input_has_rumble()) */
@@ -234,6 +236,10 @@ void                    __jo_pc_quit(void);
  *  @param clock Year (2 bytes), day of the week << 4 | month, day, hour, minute, second
  */
 void                    __jo_pc_clock(unsigned char clock[7]);
+/** @brief The clock of the game set, not the one of the PC (see jo_setdate())
+ *  @param clock As in __jo_pc_clock()
+ */
+void                    __jo_pc_set_clock(const unsigned char clock[7]);
 /** @brief The keys of the sound chip executed (a slot's register written with KYONEX): the slots start or stop */
 void                    __jo_pc_sound_keys(void);
 /** @brief The register of the sound chip that tells where a slot is: up to date, for the slot written in it */

@@ -40,6 +40,25 @@
 /** @brief SMPC status, refreshed every frame (Internal usage) */
 extern jo_smpc_status   __jo_smpc_status;
 
+/** @brief Bytes of a date and time for the SMPC */
+# define JO_SMPC_CLOCK_SIZE                             (7)
+/** @brief The language of the console in the battery-backed memory of the SMPC */
+# define JO_SMPC_LANGUAGE_SHIFT                         (24)
+# define JO_SMPC_LANGUAGE_MASK                          (0x0fu)
+# define JO_SMPC_MEMORY_LANGUAGE(MEMORY)                (((MEMORY) >> JO_SMPC_LANGUAGE_SHIFT) & JO_SMPC_LANGUAGE_MASK)
+# define JO_SMPC_MEMORY_WITH_LANGUAGE(MEMORY, LANGUAGE) (((MEMORY) & ~(JO_SMPC_LANGUAGE_MASK << JO_SMPC_LANGUAGE_SHIFT)) | \
+                                                         ((unsigned int)(LANGUAGE) & JO_SMPC_LANGUAGE_MASK) << JO_SMPC_LANGUAGE_SHIFT)
+
+/** @brief Set the clock of the console (Internal usage, see jo_setdate())
+ *  @param clock Year (2 bytes), day of the week << 4 | month, day, hour, minute, second: BCD, but the month
+ */
+void                    __jo_smpc_set_clock(const unsigned char clock[JO_SMPC_CLOCK_SIZE]);
+
+/** @brief Write the battery-backed memory of the SMPC (Internal usage, see jo_set_current_language())
+ *  @param memory The 4 bytes, as in jo_smpc_status
+ */
+void                    __jo_smpc_set_memory(const unsigned int memory);
+
 /** @brief Read the light guns (Internal usage): called first in the VBLANK-IN interrupt (before any other read of TVSTAT,
  *  which clears the flag of the latch)
  */

@@ -357,10 +357,31 @@ typedef enum
  */
 jo_language     jo_get_current_language(void);
 
+/** @brief Set the language of the console, as its own settings do: a menu of the game that asks for the language
+ *  @param language The language
+ *  @return false if it is not one of jo_language
+ *  @warning It stays after the game, for all the games, in the battery-backed memory of the console: only when the player asks for
+ *   it. On a PC it lasts until the end of the program
+ */
+bool            jo_set_current_language(const jo_language language);
+
 /** @brief get current date and time
  *  @param now result
  */
 void            jo_getdate(jo_datetime *now);
+
+/** @brief The years that jo_setdate() takes (1980: the first one that a date of the backup memory can hold) */
+# define JO_DATE_FIRST_YEAR     (1980)
+# define JO_DATE_LAST_YEAR      (2099)
+
+/** @brief Set the date and time of the console, as its own settings do
+ *  @param date Date and time. The day of the week is not read: it comes from the date
+ *  @return false if there is no such date or time (the 29th of February of a year that has none...): nothing is changed
+ *  @remarks jo_getdate() gives the new date at once
+ *  @warning It stays after the game, for all the games: only when the player asks for it. The clock of a PC is never changed: the
+ *   game sees its own one, until the end of the program
+ */
+bool            jo_setdate(const jo_datetime * const date);
 
 /** @brief atoi implementation
  *  @param str This is the string representation of an integral number

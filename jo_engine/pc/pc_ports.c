@@ -42,6 +42,7 @@ static int              game_players = 1;       // "players=" of the same: the m
 static int              plugged = 0;            // the gamepads there, and the keyboard if somebody plays with it beside them
 static int              asked_players = 0;      // jo_input_set_player_count(), 0: never called
 static int              language = -1;          // -1: the computer's
+static int              language_of_game = -1;  // set by the game (-1: it did not), not kept after it
 
 /* What is in each slot now */
 typedef struct { kind kind; int who, player; _Bool there; } slot;
@@ -540,7 +541,15 @@ const char              *__jo_pc_key_name(int s, unsigned short key)
 
 int                     __jo_pc_language(void)
 {
+    if (language_of_game >= 0)
+        return language_of_game;
     return language >= 0 && language < LANGUAGES ? language : pc_device_script() ? 0 : pc_window_language();
+}
+
+void                    __jo_pc_set_language(int chosen)
+{
+    if (chosen >= 0 && chosen < LANGUAGES)
+        language_of_game = chosen;
 }
 
 /*
@@ -626,6 +635,7 @@ const char              *pc_ports_language(void)
 
 void                    pc_ports_change_language(int step)
 {
+    language_of_game = -1;
     language = (language + 1 + LANGUAGES + 1 + step) % (LANGUAGES + 1) - 1;
     pc_config_put(SECTION, "language", language < 0 ? kinds[AUTO].name : languages[language]);
 }
