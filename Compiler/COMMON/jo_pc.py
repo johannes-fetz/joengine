@@ -82,6 +82,7 @@ COPIED = ('*.c', '*.cpp', '*.h', 'jo/*.h', 'internal/*.h', 'sound_driver/*.c', '
 SATURN_SIDE = ('pc_sound_driver.c',)       # of jo_engine/pc: compiled as the engine (it is a source of the engine)
 SATURN_PROGRAM = '0.bin'          # in the folder cd once the game is compiled for the Saturn: nothing to do in a PC program
 SECTOR = 2048               # bytes of a sector of the disc
+OBJECTS_KEPT = 24 * 3600    # seconds since the last export that used a compiled file, then it is deleted
 CD_SOUND = (1, 2, 44100)    # of a WAV: PCM, stereo, its rate...
 CD_BITS = 16                # ...and the bits of a sample
 ICON_SIZES = (256, 64, 48, 32, 16)
@@ -331,7 +332,7 @@ def zig():
 class Target:
     """How to compile for a system"""
 
-    def __init__(self, system):
+    def __init__(self, system, folder):
         self.system = system
         self.environment = dict(os.environ)
         # jo keeps addresses in 32 bits: the program, its variables and its stack are all under 4 GB
@@ -355,7 +356,10 @@ class Target:
             self.link = ['-no-pie', '-Wl,-Ttext-segment=0x30000000', '-Wl,--gc-sections', '-pthread', '-s']
             self.libraries = sdl[1] + ['-lm']
             self.extension = ''
-        self.environment['ZIG_GLOBAL_CACHE_DIR'] = self.environment['ZIG_LOCAL_CACHE_DIR'] = os.path.join(TOOLS, 'cache')
+        # What zig keeps: its libraries, for all the games, and each file that it compiles, of no use after the export (compile_all() has its own)
+        self.kept_by_zig = os.path.join(folder, 'build_pc', 'zig')
+        self.environment['ZIG_GLOBAL_CACHE_DIR'] = os.path.join(TOOLS, 'libraries')
+        self.environment['ZIG_LOCAL_CACHE_DIR'] = self.kept_by_zig
         if self.compiler is self.saturn:
             self.flags += ['-fno-sanitize=undefined']
         if system == 'windows':
@@ -754,6 +758,27 @@ def finish_program(made, path, system, folder, parts):
 
 # ---- The export -----------------------------------------------------------------------------------------------------
 
+def clean(target, folder, used):
+    """Only what the next exports can use stays: a change of the engine compiles all its files again"""
+    objects = os.path.join(folder, 'build_pc', 'objects')
+    now = time.time()
+    for path in used:
+        for kept in glob.glob(os.path.join(glob.escape(folder), path) + '*'):       # (and what compile_for_saturn() noted beside it)
+            os.utime(kept)
+    for name in os.listdir(objects):
+        path = os.path.join(objects, name)
+        if now - os.path.getmtime(path) > OBJECTS_KEPT:
+            try:
+                os.remove(path)
+            except OSError:     # (held by an antivirus: at the next export)
+                pass
+    old = os.path.join(TOOLS, 'cache')      # (of zig, before: never emptied)
+    if os.path.isdir(old):
+        say('Deleting the old files of the compiler (Compiler/.pc/cache), once...')
+        shutil.rmtree(old, ignore_errors=True)
+    shutil.rmtree(target.kept_by_zig, ignore_errors=True)
+
+
 def export(project, system=None, options=()):
     """Compile a game for a PC. Returns the program"""
     folder = os.path.abspath(project)
@@ -778,7 +803,7 @@ def export(project, system=None, options=()):
             sources.append(('build_pc/engine/' + os.path.basename(path), []))
         else:
             sources.append((source, []))
-    target = Target(system)
+    target = Target(system, folder)
     make_disc(folder)
     parts = carried(folder, system, values)
     write_data(folder, title_of(values, folder), name, choices(values, folder), parts)
@@ -815,6 +840,7 @@ def export(project, system=None, options=()):
     if system == 'windows' and size_in_memory(made) - (MEMORIES_END - PROGRAM_START) > FIRST_MEMORY - PROGRAM_START:
         raise Problem('The program is too big: its variables go over the memories of the Saturn')
     finish_program(made, path, system, folder, parts)
+    clean(target, folder, objects)
     if system == 'windows':
         time.sleep(ANTIVIRUS_WAIT)
         if not os.path.exists(path):

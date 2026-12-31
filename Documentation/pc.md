@@ -13,6 +13,8 @@ the CD audio tracks too (the audio files beside the makefile, or in `JO_CD_AUDIO
 from it while the game runs, and take no memory.
 The first export downloads a C compiler (Zig, about 100 MB), once, in `Compiler/.pc`. On Windows the sources of SDL too (8 MB): SDL
 is compiled in the program: there is no DLL to give with it.
+What the exports keep is limited: the libraries of the compiler in `Compiler/.pc/libraries` (about 60 MB), and in the folder `build_pc/objects` of each
+game its compiled files, deleted a day after the last export that used them.
 
 The game starts in full screen, with a better picture than on the Saturn. **Escape** (on a gamepad, Start or Back held for a moment) opens the menu of the
 program: the controls, what is plugged in the Saturn, the picture, the sound. The game waits meanwhile. F11 changes the full screen.
