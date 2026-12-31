@@ -92,6 +92,8 @@
 #define FLARE_SCALE_TOP             (JO_FIXED_1 * 2 / 5)    // at its top speed (bigger with a boost)
 #define FLARE_SCALE_TOP_PLAYER      (FLARE_SCALE_TOP * 4 / 3)   // the halo of the player: the speed seen
 #define FLARE_TURN_DEGREES          (1080)          // Degrees of the halo per turn of the lean of the ship: 3 times it
+#define SHIP_OVER_SHADOW            (24)            // Units: the ship in front of its shadow (half of its length, see
+                                                    // shadow_mesh() of tools/make_assets.py), its polygons sorted
 #define SHIP_NEAREST                (40)            // Units: a ship nearer to the camera is not drawn (beside it, cut by the near plane)
 #define SHIP_BOB_PHASE              (11)            // Frames between the bobs of 2 ships
 #define PITCH_MOST                  (JO_DEG_TO_ANGLE(12))
@@ -624,8 +626,8 @@ static void                 ship_frame(const ship * const sh, jo_rail_frame * co
 }
 
 /** @brief Place the matrix on a ship over the road and draw its shadow under it (screen doors, sorted on its nearest
- *  corner: in front of the road; the ship drawn next takes its depth, see load()), its depth in the view, false if the
- *  ship is not seen */
+ *  corner: in front of the road; the ship drawn next: SHIP_OVER_SHADOW in front of it), its depth in the view, false if
+ *  the ship is not seen */
 static bool                 place_ship(const int i, jo_fixed * const depth)
 {
     jo_rail_frame           f;
@@ -697,8 +699,9 @@ static void                 draw_ships(void)
                 jo_3d_model_take_off_livery(ship_model, &liveries[PLAYER + 1]);
             else
                 jo_3d_model_wear_livery(ship_model, &liveries[i]);
+            jo_3d_set_depth_bias(SHIP_DEPTH_BIAS - SHIP_OVER_SHADOW);
             jo_3d_mesh_draw(ship_model->mesh);
-            // (in front of the ship: the ship takes the depth of the nearest corner of its shadow, under its tail)
+            // (in front of the ship)
             jo_3d_set_depth_bias(SHIP_DEPTH_BIAS + FLARE_DEPTH_BIAS);
             jo_sprite_enable_screen_doors_filter();
             jo_sprite_change_sprite_scale_fixed(FLARE_SCALE_REST + jo_fixed_mult(jo_fixed_div(ships[i].speed, TOP_SPEED),
@@ -996,9 +999,6 @@ static bool                 load(void)
     if ((ship_model = jo_3d_load_model("SHIP.JOM")) == JO_NULL || (shadow_model = jo_3d_load_model("SHADOW.JOM")) == JO_NULL ||
         !make_liveries())
         return (false);
-    // (the ship sorted with its shadow, drawn just before it: the shadow never over the ship, the ship never under the
-    // road under its shadow)
-    jo_3d_set_mesh_sort(ship_model->mesh, JO_3D_SORT_PREVIOUS);
     if ((flare_sprite = jo_sprite_add_tga(JO_ROOT_DIR, "FLARE.TGA", JO_COLOR_Black)) < 0)
         return (false);
     if ((hud_big = jo_font_load(JO_ROOT_DIR, "HUDBIG.TGA", JO_COLOR_Black, HUD_BIG_W, HUD_BIG_H, HUD_BIG_SPACING, HUD_BIG_GLYPHS)) == JO_NULL ||

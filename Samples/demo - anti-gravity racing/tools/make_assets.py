@@ -75,6 +75,13 @@ LANES = (-12.0, -6.0, 0.0, 6.0, 12.0)      # Across the road (meters from the ce
 WALL_HEIGHT = 1.2
 WALL_THICKNESS = 0.6
 SLAB = 1.0                                  # The road under its surface (meters)
+CAMERA_BEHIND, CAMERA_HEIGHT = 7.2, 2.2     # The camera of the game (main.c), meters: see check_views()
+CAMERA_LOOK_AHEAD, CAMERA_LOOK_HEIGHT = 6.0, 1.0
+CHECK_SIZE = (320, 224)                     # Pixels of its views
+CHECK_PIECES = 3                            # Pieces of the track after the one of the camera
+CHECK_STEPS = 2                             # Cameras per sample: the bands seen between 2 samples too
+CHECK_WRONG = 8                             # Pixels drawn wrong in a view, at most
+LOOP_CURVE = 0.05                           # The road curves up at least this much per sample (radians): seen from outside
 CHUNK_SAMPLES = 9                           # Samples of a piece of the track (2 models each: near, far)
 CHUNK_TWIST_SAMPLES = 4                     # in the corkscrew: the far pieces fade each at its distance, smaller steps
 FAR_STEP = 8                                # A far piece: a quad for up to 4 samples (fewer where it would twist)
@@ -292,6 +299,8 @@ class Materials:
         # farthest one, the ships and the walls inside the loop were seen through it)
         self.outer = jo_mesh.Material('outer', color=CONCRETE, flags=lit | jo_mesh.SORT_MIN)
         self.under = jo_mesh.Material('under', color=UNDERSIDE, flags=lit | jo_mesh.SORT_MIN)
+        # (the bottom out of the loop: on its center, see add_underside())
+        self.under_crest = jo_mesh.Material('undercrest', color=UNDERSIDE, flags=lit)
         self.pylon = jo_mesh.Material('pylon', color=PYLON, flags=lit | jo_mesh.SORT_MAX)
         self.beam = jo_mesh.Material('beam', color=SILVER, flags=lit)
         self.beam_light = jo_mesh.Material('beamlit', color=BEAM_LIGHT, flags=0)
@@ -326,6 +335,7 @@ class FarMaterials(Materials):
                                           palette=flat + 1 + k)
         self.neon = [made['neonl'], made['neonr']]
         self.outer, self.under, self.pylon = made['outer'], made['under'], made['pylon']
+        self.under_crest = jo_mesh.Material('farundercrest', color=UNDERSIDE, flags=0, palette=self.under.palette)
         self.beam, self.beam_light = made['beam'], made['beamlit']
         self.neon_lit = None
 
@@ -402,9 +412,14 @@ def add_wall(mesh, fr, i, j, side, mat, wall_material, outer=True):
 
 
 def add_underside(mesh, fr, i, j, mat, twisted=False):
+    """The bottom of the road from the sample i to j: on its nearest corner inside the loop only (LOOP_CURVE). Elsewhere on
+    its center: past a crest, the bottom of the next segments is turned toward the camera on the road before them, right
+    behind it. Sorted on its nearest corner, it was drawn over the road (gray bands across it at the top of the top hat)"""
     edge = LANES[-1] + WALL_THICKNESS
+    crest = np.dot(fr.fwd[j % fr.n] - fr.fwd[i % fr.n], fr.up[i % fr.n]) < LOOP_CURVE * (j - i)
     # (a piece of the corkscrew: its bottom in more parts than the rest, the same count in all the piece: no T-junction)
-    flat_face(mesh, [fr.p(i, -edge, -SLAB), fr.p(i, edge, -SLAB), fr.p(j, edge, -SLAB), fr.p(j, -edge, -SLAB)], mat.under,
+    flat_face(mesh, [fr.p(i, -edge, -SLAB), fr.p(i, edge, -SLAB), fr.p(j, edge, -SLAB), fr.p(j, -edge, -SLAB)],
+              mat.under_crest if crest else mat.under,
               -fr.up[i % fr.n], mat.under.name + ('twist' if twisted else ''))
 
 
@@ -634,6 +649,7 @@ SHIP_SCALE = 6.55                   # Units per meter of the OBJ: the ship 2.3 m
 SHADOW_SIZE = (32, 56)              # Texels of the shadow (across, along)
 SHADOW_COLOR = (10, 10, 18)         # One pixel out of 2 (screen doors)
 SHADOW_HEIGHT = 0.06                # Over the road (meters)
+SHADOW_PARTS = 2                    # Quads along the shadow: see shadow_mesh() (SHIP_OVER_SHADOW of main.c goes with it)
 
 
 def obj_faces(path):
@@ -692,9 +708,9 @@ def far_ship_mesh(mat_far):
 
 
 def shadow_mesh():
-    """The shadow of the ship: the shape of the ship seen from above, one quad of a texture (its outside transparent),
-    in screen doors, sorted on its nearest corner (in front of the road under it; the game sorts the ship with it, see
-    main.c: drawn just after it)"""
+    """The shadow of the ship: the shape of the ship seen from above, SHADOW_PARTS quads of a texture (its outside
+    transparent), in screen doors, each one sorted on its nearest corner (in front of the road under it). The ship is drawn
+    over it by a depth bias (SHIP_OVER_SHADOW of main.c): the shorter the quads, the smaller this bias"""
     scale = SHIP_SCALE * UNIT
     # (the axes of the converter: x, -y, -z; meters on the road: x across, z along, the nose forward)
     shape = [[(x * scale, -z * scale) for x, y, z in face] for face in obj_faces(SHIP_MODEL)[0]]
@@ -708,11 +724,14 @@ def shadow_mesh():
     for f in shape:
         draw.polygon([((x + half_x) / (2 * half_x) * w, (front - z) / (front - back) * h) for x, z in f], fill=1)
     index = np.asarray(img, np.uint8)
-    texture = bank_texture('SHADOW', index, [(0, 0, 0), SHADOW_COLOR])
-    m = jo_mesh.Material('shadow', texture=texture, flags=jo_mesh.SCREEN_DOORS | jo_mesh.SORT_MIN, slide_ok=True)
     mesh = jo_mesh.Mesh()
-    mesh.quad([(-half_x, SHADOW_HEIGHT, front), (half_x, SHADOW_HEIGHT, front), (half_x, SHADOW_HEIGHT, back),
-               (-half_x, SHADOW_HEIGHT, back)], m, normal=(0, 1.0, 0))
+    rows = h // SHADOW_PARTS
+    for k in range(SHADOW_PARTS):
+        texture = bank_texture('SHADOW%d' % k, index[k * rows:(k + 1) * rows], [(0, 0, 0), SHADOW_COLOR])
+        m = jo_mesh.Material('shadow%d' % k, texture=texture, flags=jo_mesh.SCREEN_DOORS | jo_mesh.SORT_MIN, slide_ok=True)
+        z0, z1 = (front + (back - front) * (k + e) / SHADOW_PARTS for e in (0, 1))
+        mesh.quad([(-half_x, SHADOW_HEIGHT, z0), (half_x, SHADOW_HEIGHT, z0), (half_x, SHADOW_HEIGHT, z1),
+                   (-half_x, SHADOW_HEIGHT, z1)], m, normal=(0, 1.0, 0))
     return mesh
 
 
@@ -792,6 +811,36 @@ def saturn_vector(v):
     return (v[0], -v[1], v[2])
 
 
+def check_views(fr, mat):
+    """The road seen by the camera of the game CHECK_STEPS times per sample (main.c: CAMERA_BEHIND, CAMERA_HEIGHT, CAMERA_LOOK_AHEAD,
+    CAMERA_LOOK_HEIGHT), with the painter's sort: no bottom of the track over the road (see add_underside())"""
+    bounds = chunk_bounds(fr)
+    step = float(np.linalg.norm(fr.pos[1] - fr.pos[0]))
+    behind, ahead = (int(round(d / step)) for d in (CAMERA_BEHIND, CAMERA_LOOK_AHEAD))
+
+    def between(i, e, height):
+        return fr.p(i, 0, height) * (1 - e) + fr.p(i + 1, 0, height) * e
+
+    for c, (a, b) in enumerate(bounds):
+        # (the pieces at the camera and after it)
+        meshes = [build_chunk(fr, *bounds[k % len(bounds)], mat, True)[0] for k in range(c - 1, c + CHECK_PIECES)]
+        points, quads, materials = [], [], []
+        for m in meshes:
+            quads += [[len(points) + v for v in q[0]] for q in m.quads]
+            materials += [q[1] for q in m.quads]
+            points += [jo_mesh.saturn(p) for p in m.points]
+        cameras = [(jo_mesh.saturn(between(i - behind, e, CAMERA_HEIGHT)), jo_mesh.saturn(between(i + ahead, e, CAMERA_LOOK_HEIGHT)))
+                   for i in range(a, b) for e in np.arange(CHECK_STEPS) / CHECK_STEPS]
+        sorts = [m.flags & jo_model.SORT_MAT_SORT for m in materials]
+        scene = jo_model.SortScene(points, quads, [m.flags for m in materials], (0, 0, 0), 1, size=CHECK_SIZE, cameras=cameras)
+        bottom = np.array([m.name.startswith('under') for m in materials] + [False])
+        road = np.array([m.name.startswith('road') for m in materials] + [False])
+        for k, view in enumerate(scene.views):
+            wrong = int((bottom[scene.draw(view, sorts)] & road[view[3]]).sum())
+            if wrong > CHECK_WRONG:
+                raise SystemExit('sample %d: the bottom of the track drawn over the road (%d pixels)' % (a + k // CHECK_STEPS, wrong))
+
+
 def write_track_bin(path, fr):
     """'JTRK', u16 version, u16 samples, u16 pads, u16 reserved, fixed step (units), fixed half width (units), then each
     sample: position, forward, right, up (Saturn axes: Y down; 12 fixed), then each pad: u16 sample, u8 first lane, u8
@@ -836,6 +885,7 @@ def main():
     pylon_bias = int(round(PYLON_DEPTH_SAMPLES * float(np.linalg.norm(fr.pos[1] - fr.pos[0])) / UNIT))
     FLAT_PARTS.update(FLAT_NEEDED)
     print('flat parts: %s' % FLAT_PARTS)
+    check_views(fr, mat)
     pack = bytearray()
     for c, (a, b) in enumerate(chunk_bounds(fr)):
         near, near_pylons = build_chunk(fr, a, b, mat, True)
