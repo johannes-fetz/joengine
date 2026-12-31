@@ -217,6 +217,13 @@ ifeq (1,${JO_LOG_TO_EMULATOR})
 endif
 endif
 
+# The names of the SGL (slPutPolygon(), slSynch(), PDATA...) for a game written with it, see jo/sgl.h: jo/jo.h then gives them too.
+# Off: none of these names, a game can have its own ones. (its models are written without all the braces)
+ifeq (1,${JO_COMPILE_WITH_SGL_MODULE})
+	CCFLAGS += -DJO_COMPILE_WITH_SGL_SUPPORT -Wno-missing-braces
+	SRCS += $(JO_ENGINE_SRC_DIR)/sgl.c
+endif
+
 # The cel shading (with the 3D module): the light in bands (jo_3d_set_light_bands()) and the outlines of the objects
 # (jo_3d_draw_outline()). Off: no code of the cel shading in the program, the light of the polygons as before
 ifeq (1,${JO_COMPILE_WITH_3D_MODULE})

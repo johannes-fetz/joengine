@@ -166,33 +166,41 @@ void                                jo_3d_turn_quads_inside_out(jo_vertice * con
 /** @brief No texture */
 # define JO_3D_NO_TEXTURE                   (0)
 
+/** @brief A member of a model, that has its name of the SGL too with JO_COMPILE_WITH_SGL_MODULE = 1 (the same memory): a game written
+ *  with a version of the engine that was on the SGL uses both, mesh->data.attbl[0].atrb is mesh->data.attributes[0].draw_mode */
+# ifdef JO_COMPILE_WITH_SGL_SUPPORT
+#  define JO_3D_SGL_MEMBER(MEMBER, SGL_MEMBER)  union { MEMBER; SGL_MEMBER; }
+# else
+#  define JO_3D_SGL_MEMBER(MEMBER, SGL_MEMBER)  MEMBER
+# endif
+
 /** @brief Polygon (quadrilateral, a triangle repeats the last vertex) */
 typedef struct
 {
-    jo_pos3D_fixed      normal;         // Normal vector (unit vector) used for lighting
-    unsigned short      vertices[4];    // Vertex indexes
+    JO_3D_SGL_MEMBER(jo_pos3D_fixed normal, jo_fixed norm[3]);              // Normal vector (unit vector) used for lighting
+    JO_3D_SGL_MEMBER(unsigned short vertices[4], unsigned short Vertices[4]);   // Vertex indexes
 }                       jo_3d_polygon;
 
 /** @brief Polygon attribute */
 typedef struct
 {
-    unsigned char       plane;          // JO_3D_SINGLE_PLANE or JO_3D_DUAL_PLANE
-    unsigned char       sort;           // JO_3D_SORT_xxx | JO_3D_USE_xxx options
-    unsigned short      texture_id;     // Sprite id
-    unsigned short      draw_mode;      // JO_VDP1_COLOR_MODE_xxx | JO_VDP1_COLOR_CALC_xxx | ...
-    unsigned short      color;          // RGB color or palette
-    unsigned short      gouraud_table;  // Gouraud table address / 8
-    unsigned short      direction;      // JO_VDP1_FUNCTION_xxx | flip
+    JO_3D_SGL_MEMBER(unsigned char plane, unsigned char flag);              // JO_3D_SINGLE_PLANE or JO_3D_DUAL_PLANE
+    unsigned char       sort;                                               // JO_3D_SORT_xxx | JO_3D_USE_xxx options
+    JO_3D_SGL_MEMBER(unsigned short texture_id, unsigned short texno);      // Sprite id
+    JO_3D_SGL_MEMBER(unsigned short draw_mode, unsigned short atrb);        // JO_VDP1_COLOR_MODE_xxx | JO_VDP1_COLOR_CALC_xxx | ...
+    JO_3D_SGL_MEMBER(unsigned short color, unsigned short colno);           // RGB color or palette
+    JO_3D_SGL_MEMBER(unsigned short gouraud_table, unsigned short gstb);    // Gouraud table address / 8
+    JO_3D_SGL_MEMBER(unsigned short direction, unsigned short dir);         // JO_VDP1_FUNCTION_xxx | flip
 }                       jo_3d_polygon_attribute;
 
 /** @brief Polygon data (3D model) */
 typedef struct
 {
-    jo_pos3D_fixed              *points;
-    unsigned int                point_count;
-    jo_3d_polygon               *polygons;
-    unsigned int                polygon_count;
-    jo_3d_polygon_attribute     *attributes;
+    JO_3D_SGL_MEMBER(jo_pos3D_fixed *points, jo_fixed (*pntbl)[3]);
+    JO_3D_SGL_MEMBER(unsigned int point_count, unsigned int nbPoint);
+    JO_3D_SGL_MEMBER(jo_3d_polygon *polygons, jo_3d_polygon *pltbl);
+    JO_3D_SGL_MEMBER(unsigned int polygon_count, unsigned int nbPolygon);
+    JO_3D_SGL_MEMBER(jo_3d_polygon_attribute *attributes, jo_3d_polygon_attribute *attbl);
 }                               jo_3d_polygon_data;
 
 /** @brief Range of polygons of a mesh (see jo_3d_mesh_draw_ranges()) */

@@ -336,6 +336,48 @@ static int                  __internal_jo_sprite_add_prefix(void * const data, c
     return (__jo_sprite_id);
 }
 
+/** @brief The size of the last sprite of __jo_sprite_use_table(): what is left of the memory of the sprites */
+# define JO_SPRITE_REST_WIDTH               (JO_SPRITE_MAX_WIDTH)
+
+void                        __jo_sprite_use_table(const jo_texture_definition * const table)
+{
+    jo_texture_definition   *texture;
+    unsigned int            end;
+    unsigned int            i;
+
+    end = JO_VDP1_TEXTURE_DEF_BASE_ADDRESS;
+    for (JO_ZERO(i); i + 1 < JO_MAX_SPRITE; ++i)
+    {
+        texture = &__jo_sprite_def[i];
+        // (the size word of an entry says its size again: the first one that is wrong is after the table)
+        if (table[i].width == 0 || table[i].height == 0 || table[i].size != JO_SPRITE_SIZE_WORD(table[i].width, table[i].height))
+            break;
+        end = JO_MAX(end, __jo_get_next_sprite_address(JO_MULT_BY_8(table[i].adr), table[i].width, table[i].height, JO_VDP1_TEXTURE_SIZE_SHIFT_32K_COLORS));
+        if (texture->adr == table[i].adr && texture->size == table[i].size)
+            continue;
+        *texture = table[i];
+        __jo_sprite_pic[i].index = (unsigned short)i;
+        __jo_sprite_pic[i].color_mode = JO_VDP1_TEXTURE_SIZE_SHIFT_32K_COLORS;
+        __jo_sprite_pic[i].data = (void *)(JO_VDP1_VRAM + JO_MULT_BY_8(table[i].adr));
+#ifdef JO_COMPILE_WITH_3D_SUPPORT
+        __jo_3d_tile_cache_forget((int)i);
+#endif
+    }
+    if (__jo_sprite_id == (int)i)
+        return;
+    // (the memory after the textures is the one of the game, its color tables for instance: nothing of the engine there)
+    end = JO_MIN(end, JO_VDP1_USER_AREA_END_ADDR - JO_VDP1_VRAM);
+    texture = &__jo_sprite_def[i];
+    texture->width = JO_SPRITE_REST_WIDTH;
+    texture->height = (unsigned short)((JO_VDP1_USER_AREA_END_ADDR - JO_VDP1_VRAM - end) / (JO_SPRITE_REST_WIDTH * sizeof(jo_color)) + 1);
+    texture->adr = (unsigned short)JO_DIV_BY_8(end);
+    texture->size = 0;
+    __jo_sprite_pic[i].index = (unsigned short)i;
+    __jo_sprite_pic[i].color_mode = JO_VDP1_TEXTURE_SIZE_SHIFT_32K_COLORS;
+    __jo_sprite_id = (int)i;
+    __jo_sprite_addr = (int)end;
+}
+
 static  __jo_force_inline int __internal_jo_sprite_add(void * const data, const unsigned short width, const unsigned short height,
                                                        const unsigned short cmode)
 {

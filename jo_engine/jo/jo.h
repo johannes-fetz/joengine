@@ -106,6 +106,9 @@
 #include "ray_tracing.h"
 #include "profile.h"
 #include "dsp.h"
+#ifdef JO_COMPILE_WITH_SGL_SUPPORT
+# include "sgl.h"
+#endif
 
 #endif /* !__JO_H__ */
 

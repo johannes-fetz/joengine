@@ -104,6 +104,37 @@ platforms.
 
 The fixed point (`FIXED`) and the angles (`ANGLE`) are the same as the ones of the engine: `jo_fixed` and `jo_angle`.
 
+**Without changing the calls**: `JO_COMPILE_WITH_SGL_MODULE = 1` in the makefile. `jo/jo.h` then gives the names of the SGL too
+(`slPutPolygon()`, `slTranslate()`, `slSynch()`, `slDispSprite()`, `slPrint()`, `PDATA`, `ATTRIBUTE()`...) on the functions of the
+engine, without the SGL itself: the game runs on the Saturn, and on PC with `compile_pc_executable.bat`. Made first for the games
+written with a version of the engine that was on the SGL (before November 2026). See `Samples/demo - SGL names`.
+
+- `#include <jo/jo.h>` in place of the headers of the SGL. The members of the models have both names: `mesh->data.attbl[0].atrb` is
+  `mesh->data.attributes[0].draw_mode`.
+- All the names of the library, but two kinds listed below: matrices, models, lights, sprites, cells, bitmaps, rotation, windows,
+  mixed colors, events, sounds, pads. A game that starts with `ss_main()` and `slInitSystem()` keeps them: `ss_main()` is `jo_main()`.
+- The textures: the table given to `slInitSystem()`, copied by the game at `SpriteVRAM` + `CGadr` * 8 from `0x10000` (then all the memory
+  of the VDP1 for the textures is the one of the game: no `jo_sprite_add()`); or `JO_NULL` and the sprites of the engine
+  (`jo_sprite_add_tga()`...), the number of a texture is then the id of its sprite.
+- The VDP2: the addresses of the game work as they are (cells, maps, tables). The text of `slPrint()` stays at `CGN01_RAM` and
+  `NBG0_MAP`. The back color is the only one whose place is chosen by the engine.
+- A main loop with `slSynch()` works as it is, in a callback too (a menu, a pause).
+- `slPutPolygonX()` lights each point from its normal, the light in the space of the camera.
+- The 352 and 704 pixels modes: `JO_SCREEN_WIDTH` in the makefile. The images shown when they are ready (`slDynamicFrame()`):
+  the engine does it by itself from `JO_FRAMERATE = 2`, and with `JO_FRAMERATE_DYNAMIC = 1` for a game at 1 field. The sounds: `JO_COMPILE_WITH_AUDIO_MODULE = 1`, the models: `JO_COMPILE_WITH_3D_MODULE = 1`.
+- The date and the language of the console: `Smpc_Status->rtc` and `slSetDateTime()`, `slSetLanguage()` and `slSetSmpcMemory()`, on
+  `jo_setdate()` and `jo_set_current_language()`. On a PC they are those of the game only, never those of the computer.
+- The maps of `slExtendScroll()`: `#include <jo/sgl_macro.h>` in the files that hold them, in place of `sl_macro.h` (its names are short
+  words, `Set()`, `Copy()`..., `jo/jo.h` doesn't give them).
+- Close, not the same: `slSetDepthTbl()` is a fog to black or to white (`JO_COMPILE_WITH_3D_FOG_MODULE = 1`), the pan of `slCDDAOn()` is
+  not used, `slGetFrameData()` reads the image on the Saturn only.
+- Nothing is played by `slBGMOn()`, `slSequenceOn()` and `slSoundRequest()`: their music needs the sound driver and the tone banks of
+  the library. They compile and answer `FALSE`. Instead: `jo_audio_play_music()`, `jo_audio_play_song()`, a track of the CD.
+- A game that reads or writes the registers and the frame buffer of the VDP1 by itself has these parts to check: to draw in an image,
+  `jo_3d_render_to_image_init()` (`render_to_image.h`).
+- Not there, the compiler lists them: `SetCDFunc()`, the registers of the DMA (`DMA_ScuSetPrm()`, `DMA_CpuStart()`...:
+  `slDMACopy()`), and the other libraries, `GFS` (`fs.h`) and `CDC`.
+
 | SGL | Jo Engine |
 |-----|-----------|
 | `slInitSystem()`, `slSynch()` | `jo_core_init()`, the callback of `jo_core_run()` |
@@ -112,10 +143,15 @@ The fixed point (`FIXED`) and the angles (`ANGLE`) are the same as the ones of t
 | `slPerspective()` | `jo_3d_set_perspective()` |
 | `slSin()`, `slCos()`, `slTan()`, `slMulFX()`, `slDivFX()` | `jo_sin_angle()`, `jo_cos_angle()`, `jo_tan_angle()`, `jo_fixed_mult()`, `jo_fixed_div()` |
 | `toFIXED()`, `DEGtoANG()` | `JO_FLOAT_TO_FIXED()`, `JO_DEG_TO_ANGLE()` |
+| `slConvert3Dto2D()` | `jo_3d_point_to_screen()` |
+| `slRotAX()` | `jo_3d_rotate_matrix_axis()` |
+| `slInitBitMap()`, `slBMLine()`, `slBMBox()`, `slBMBoxFill()`, `slBMCircle()` | `jo_vdp2_set_nbg1_8bits_bitmap()`, `jo_vdp2_draw_bitmap_nbg1_8bits_line()`, `jo_vdp2_draw_bitmap_nbg1_8bits_rect()`, `jo_vdp2_fill_bitmap_nbg1_8bits_rect()`, `jo_vdp2_draw_bitmap_nbg1_8bits_circle()` |
 | `slPrint()` | `jo_printf()` |
 | `slSlaveFunc()`, `slCashPurge()`, `slDMACopy()` | `jo_core_exec_on_slave()`, `jo_cpu_cache_purge()`, `jo_dma_copy()` |
 | `slLineColTable()`, `slLineColDisp()` | `jo_vdp2_set_line_colors()`, `jo_vdp2_enable_line_color()` |
 | `slRandom()` | `jo_random()` |
+| `Smpc_Status->rtc`, `slSetDateTime()` | `jo_getdate()`, `jo_setdate()` |
+| `slGetLanguage()`, `slSetLanguage()` with `slSetSmpcMemory()` | `jo_get_current_language()`, `jo_set_current_language()` |
 
 ### PlayStation
 

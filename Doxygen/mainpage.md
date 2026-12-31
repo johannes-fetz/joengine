@@ -105,6 +105,7 @@ a part that is not used costs no byte.
 | `JO_COMPILE_WITH_TATE_MODULE` | 0 | The vertical screen, the TV on its side: jo_tate_set() (\ref tate.h) |
 | `JO_COMPILE_WITH_PROFILER_MODULE` | 0 | The time of the CPUs and of the VDP1 in each frame (\ref profile.h) |
 | `JO_COMPILE_WITH_LOG_MODULE` | 0 | jo_log(): log lines, the last ones on the error screens (\ref log.h); off: jo_log() makes no code |
+| `JO_COMPILE_WITH_SGL_MODULE` | 0 | The names of the SGL (slPutPolygon(), slSynch(), PDATA...) for a game written with it (\ref sgl.h, sample `demo - SGL names`) |
 | `JO_LOG_TO_EMULATOR` | 0 | 1: the log lines also in the log console of the Kronos emulator, with its development cartridge |
 | `JO_COMPILE_WITH_KEYBOARD_SUPPORT` | 0 | The Saturn keyboard (\ref keyboard.h) |
 | `JO_COMPILE_WITH_CONSOLE_SUPPORT` | 0 | The debug console (\ref console.h): turns the keyboard and jo_printf() on |

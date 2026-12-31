@@ -54,6 +54,7 @@
 #include "internal/vdp1_command_pipeline.h"
 #include "internal/vdp2_malloc.h"
 #include "internal/vdp2.h"
+#include "internal/sgl.h"
 
 #ifdef JO_COMPILE_WITH_PRINTF_SUPPORT
 void                                jo_init_nbg0_printf(void);
@@ -7199,6 +7200,143 @@ const unsigned char                     *__jo_vdp2_get_printf_glyph(const char c
 }
 
 #endif
+
+/*
+** The registers and the screens for the names of the SGL (see sgl.c)
+*/
+
+void                                    __jo_vdp2_write_register_bits(const unsigned int address, const unsigned short mask, const unsigned short value)
+{
+    jo_vdp2_shadow_set_bits((address - JO_VDP2_REG) >> 1, mask, value);
+}
+
+unsigned short                          __jo_vdp2_read_register(const unsigned int address)
+{
+    return (__jo_vdp2_shadow[(address - JO_VDP2_REG) >> 1]);
+}
+
+void                                    __jo_vdp2_set_layer_characters(const int layer, const unsigned char color, const bool big)
+{
+    jo_vdp2_set_character_mode(layer, color, big ? 1 : 0);
+}
+
+void                                    __jo_vdp2_set_layer_cells(const int layer, const void * const cells, const unsigned char palette, const unsigned short pattern)
+{
+    __jo_vdp2_screens[layer].palette = palette;
+    jo_vdp2_set_cell(layer, cells, pattern);
+}
+
+void                                    __jo_vdp2_set_layer_plane_size(const int layer, const unsigned char size)
+{
+    jo_vdp2_set_plane_size(layer, size);
+}
+
+void                                    __jo_vdp2_set_layer_maps(const int layer, const void * const maps[4])
+{
+    unsigned int                        i;
+
+    for (JO_ZERO(i); i < 4; ++i)
+        __jo_vdp2_screens[layer].map[i] = jo_vdp2_vram_offset(maps[i]);
+    jo_vdp2_update_map_registers(layer);
+    jo_vdp2_update_cycle_patterns();
+}
+
+void                                    __jo_vdp2_set_layer_bitmap(const int layer, const unsigned char color, const unsigned short size, const void * const bitmap)
+{
+    unsigned short                      offset;
+
+    if (layer != JO_VDP2_SCREEN_RBG0)
+    {
+        jo_vdp2_set_bitmap(layer, color, size, bitmap);
+        return;
+    }
+    __jo_vdp2_screens[layer].bitmap = true;
+    __jo_vdp2_screens[layer].color = color;
+    __jo_vdp2_screens[layer].bitmap_size = size;
+    __jo_vdp2_screens[layer].bitmap_addr = jo_vdp2_vram_offset(bitmap);
+    jo_vdp2_update_character_registers(layer);
+    offset = (unsigned short)(__jo_vdp2_screens[layer].bitmap_addr / JO_VDP2_BANK_SIZE);
+    JO_VDP2_SET(JO_VDP2_MPOFR, (unsigned short)(offset << 4 | offset));
+    jo_vdp2_update_cycle_patterns();
+}
+
+void                                    __jo_vdp2_set_column_scroll_table(void * const table, const bool nbg0, const bool nbg1)
+{
+    const unsigned int                  offset = jo_vdp2_vram_offset(table) >> 1;
+
+    nbg0_column_tables = nbg0 ? (int *)table : JO_NULL;
+    nbg1_vertical_cell_scroll_table = nbg1 ? (int *)table : JO_NULL;
+    JO_VDP2_SET(JO_VDP2_VCSTAU, (offset >> 16) & JO_VDP2_TABLE_ADDRESS_HIGH_MASK);
+    JO_VDP2_SET(JO_VDP2_VCSTAL, offset & JO_VDP2_TABLE_ADDRESS_LOW_MASK);
+    JO_VDP2_SET_BITS(JO_VDP2_SCRCTL, JO_VDP2_SCRCTL_VERTICAL_CELL_SCROLL, nbg0 ? JO_VDP2_SCRCTL_VERTICAL_CELL_SCROLL : 0);
+    jo_vdp2_update_cycle_patterns();
+}
+
+void                                    __jo_vdp2_set_layer_line_scroll_table(const int layer, const void * const table)
+{
+    jo_vdp2_set_line_scroll_table(layer, table);
+}
+
+void                                    __jo_vdp2_set_rotation_banks(const void * const cells, const unsigned int bitmap_size, const void * const map, const void * const depths)
+{
+    unsigned short                      banks;
+    unsigned int                        bank;
+    unsigned int                        last;
+
+    bank = jo_vdp2_bank_of(jo_vdp2_vram_offset(cells));
+    last = bitmap_size > 0 ? jo_vdp2_bank_of(jo_vdp2_vram_offset(cells) + bitmap_size - 1) : bank;
+    JO_ZERO(banks);
+    if (bitmap_size == 0)
+        banks = JO_VDP2_RAMCTL_ROTATION_DATA(jo_vdp2_bank_of(jo_vdp2_vram_offset(map)), JO_VDP2_ROTATION_DATA_PATTERN_NAME);
+    if (depths != JO_NULL)
+        banks |= JO_VDP2_RAMCTL_ROTATION_DATA(jo_vdp2_bank_of(jo_vdp2_vram_offset(depths)), JO_VDP2_ROTATION_DATA_COEFFICIENT);
+    for (; bank <= last; ++bank)
+        banks |= JO_VDP2_RAMCTL_ROTATION_DATA(bank, JO_VDP2_ROTATION_DATA_CHARACTER);
+    JO_VDP2_SET_BITS(JO_VDP2_RAMCTL, JO_VDP2_RAMCTL_ROTATION_BANKS, banks);
+    jo_vdp2_update_cycle_patterns();
+}
+
+void                                    __jo_vdp2_set_rotation_maps(const int parameter, const unsigned short * const pages[16])
+{
+    jo_vdp2_set_rotation_map(parameter, pages[0]);
+    jo_vdp2_set_rotation_planes(parameter, pages);
+}
+
+void                                    __jo_vdp2_set_rotation_table(void * const table)
+{
+    rbg0_rtable = table;
+    jo_vdp2_init_rotation_parameters(table);
+}
+
+jo_vdp2_rotation_parameter              *__jo_vdp2_rotation(const int parameter)
+{
+    return (rbg0_rtable == JO_NULL ? JO_NULL : &__jo_vdp2_rparams[parameter]);
+}
+
+void                                    __jo_vdp2_rotation_changed(void)
+{
+    jo_vdp2_rparams_changed();
+}
+
+void                                    __jo_vdp2_fill_depth_table(void * const table)
+{
+    jo_vdp2_make_coefficient_table(table);
+}
+
+void                                    __jo_vdp2_set_depth_table(const int parameter, const void * const table, const unsigned char mode)
+{
+    const int                           shift = JO_MULT_BY_8(parameter);
+
+    __jo_vdp2_ktable_offset[parameter] = jo_vdp2_vram_offset(table);
+    JO_VDP2_SET_BITS(JO_VDP2_KTCTL, (unsigned short)(JO_VDP2_KTCTL_PARAMETER_MASK << shift), (unsigned short)((mode & JO_VDP2_KTCTL_PARAMETER_MASK) << shift));
+    JO_VDP2_SET_BITS(JO_VDP2_KTAOF, (unsigned short)(JO_VDP2_KTAOF_MASK << shift),
+                     (unsigned short)(JO_VDP2_KTABLE_ADDRESS_OFFSET(__jo_vdp2_ktable_offset[parameter]) << shift));
+}
+
+bool                                    __jo_vdp2_invert_axes(const jo_fixed * const matrix, jo_fixed inverse[3][3])
+{
+    return (jo_vdp2_invert_matrix(matrix, inverse));
+}
 
 /*
 ** END OF FILE

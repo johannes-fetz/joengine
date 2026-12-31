@@ -2746,7 +2746,8 @@ INCLUDE_FILE_PATTERNS  =
 # Cette balise nécessite que la balise ENABLE_PREPROCESSING soit définie sur
 # YES.
 
-PREDEFINED             = JO_COMPILE_WITH_AUDIO_SUPPORT \
+PREDEFINED             = "__attribute__(X)=" \
+                         JO_COMPILE_WITH_AUDIO_SUPPORT \
                          JO_NTSC_VERSION \
                          JO_DEBUG \
                          JO_COMPILE_WITH_SPRITE_HASHTABLE \

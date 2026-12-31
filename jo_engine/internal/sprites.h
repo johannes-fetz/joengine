@@ -177,6 +177,12 @@ void    __jo_sprite_draw_color_4p_screen(const jo_pos2D_fixed * const four_point
 
 #endif
 
+/** @brief The textures of a game that has its own table and copies them in the VRAM by itself (Internal usage: slInitSystem()).
+ *  All the memory of the sprites is then the one of the game
+ *  @param table Its table (its end is found by itself), read again: the textures changed since the last call
+ */
+void                        __jo_sprite_use_table(const jo_texture_definition * const table);
+
 #endif /* !__JO_INTERNAL_SPRITES_H__ */
 
 /*
