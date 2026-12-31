@@ -2353,6 +2353,9 @@ void                                        __jo_3d_bone_matrix(jo_fixed (* cons
     jo_3d_matrix_translate(out, -pivot->x, -pivot->y, -pivot->z);
 }
 
+/** @brief Where jo_3d_view_to_screen() puts what is farther on a side than a jo_fixed can hold */
+# define JO_3D_FARTHEST_PIXEL               (0x7FFFFFFF)
+
 jo_fixed                                    (*__jo_3d_current_matrix(void))[3]
 {
     return (JO_3D_CURRENT_MATRIX);
@@ -2381,6 +2384,34 @@ void                                        jo_3d_transform_point(const jo_pos3D
     out->x += m[3][0];
     out->y += m[3][1];
     out->z += m[3][2];
+}
+
+/** @brief A product limited to what a jo_fixed holds */
+static __jo_force_inline jo_fixed           jo_3d_limited_product(const jo_fixed a, const jo_fixed b)
+{
+    const long long                         product = (long long)a * b;
+    const int                               high = (int)(product >> 32);
+
+    if (high != (short)high)
+        return (high < 0 ? -JO_3D_FARTHEST_PIXEL : JO_3D_FARTHEST_PIXEL);
+    return ((jo_fixed)(product >> 16));
+}
+
+bool                                        jo_3d_view_to_screen(const jo_pos3D_fixed * const view, jo_pos3D_fixed * const place)
+{
+    const jo_fixed                          z = view->z;
+    const jo_fixed                          scale = jo_fixed_div(jo_3d_get_projection_distance(), JO_MAX(z, JO_FIXED_1));
+
+    place->x = jo_3d_limited_product(view->x, scale);
+    place->y = jo_3d_limited_product(view->y, scale);
+    place->z = z;
+    return (z > __jo_vdp1_near_clip());
+}
+
+bool                                        jo_3d_point_to_screen(const jo_pos3D_fixed * const point, jo_pos3D_fixed * const place)
+{
+    jo_3d_transform_point(point, place);
+    return (jo_3d_view_to_screen(place, place));
 }
 
 void                                        jo_3d_get_matrix(jo_fixed *m)
@@ -2455,6 +2486,48 @@ void                                        jo_3d_place_matrix(const jo_pos3D_fi
                                                                const jo_pos3D_fixed * const y_axis, const jo_pos3D_fixed * const z_axis)
 {
     jo_3d_place(JO_3D_CURRENT_MATRIX, position, x_axis, y_axis, z_axis);
+}
+
+/** @brief See jo_3d_rotate_matrix_axis()
+ *  @param c Matrix (the current matrix of the master CPU or of the slave CPU)
+ */
+static void                                 jo_3d_rotate_around(jo_fixed (* const c)[3], const jo_pos3D_fixed * const axis, const jo_angle angle)
+{
+    const jo_fixed                          *n = (const jo_fixed *)axis;
+    jo_3d_matrix                            m;
+    jo_fixed                                sine;
+    jo_fixed                                cosine;
+    jo_fixed                                part;
+    int                                     i;
+    int                                     j;
+
+    if (angle == 0)
+        return;
+    jo_sincos_angle(angle, &sine, &cosine);
+    // Each axis i of the object turned: cos i + (1 - cos) (n.i) n + sin n x i
+    for (JO_ZERO(i); i < 3; ++i)
+    {
+        part = jo_fixed_mult(JO_FIXED_1 - cosine, n[i]);
+        for (JO_ZERO(j); j < 3; ++j)
+            m[i][j] = jo_fixed_mult(part, n[j]);
+        m[i][i] += cosine;
+        JO_ZERO(m[3][i]);
+    }
+    part = jo_fixed_mult(sine, n[0]);
+    m[1][2] += part;
+    m[2][1] -= part;
+    part = jo_fixed_mult(sine, n[1]);
+    m[2][0] += part;
+    m[0][2] -= part;
+    part = jo_fixed_mult(sine, n[2]);
+    m[0][1] += part;
+    m[1][0] -= part;
+    jo_3d_multiply_matrix(c, m);
+}
+
+void                                        jo_3d_rotate_matrix_axis(const jo_pos3D_fixed * const axis, const jo_angle angle)
+{
+    jo_3d_rotate_around(JO_3D_CURRENT_MATRIX, axis, angle);
 }
 
 void                                        jo_3d_set_mirror(const bool mirror)
@@ -14484,6 +14557,11 @@ void                                        jo_3d_slave_translate_matrix_fixed(c
 void                                        jo_3d_slave_rotate(const int axis, const jo_angle angle)
 {
     jo_3d_matrix_rotate(__jo_3d_slave.matrix, axis, angle);
+}
+
+void                                        jo_3d_slave_rotate_matrix_axis(const jo_pos3D_fixed * const axis, const jo_angle angle)
+{
+    jo_3d_rotate_around(__jo_3d_slave.matrix, axis, angle);
 }
 
 void                                        jo_3d_slave_rotate_matrix(const int x, const int y, const int z)

@@ -1590,6 +1590,13 @@ static  __jo_force_inline void      jo_3d_rotate_matrix_angle_z(const jo_angle z
     __jo_3d_rotate(JO_3D_AXIS_Z, z);
 }
 
+/** @brief Rotate 3D matrix around any axis: a wheel on a leaning shaft, a shard that tumbles, a door on a slope
+ *  @param axis Direction of the axis (unit vector: jo_vector_fixed_normalize()), through the origin of the object
+ *  @param angle Angle (0x10000 = 360 degrees), the same way as jo_3d_rotate_matrix_angle_x() for the axis (1, 0, 0)
+ *  @remarks Slower than a rotation around X, Y or Z (a whole product of matrices): use these ones when the axis is one of them
+ */
+void                                jo_3d_rotate_matrix_axis(const jo_pos3D_fixed * const axis, const jo_angle angle);
+
 /*
 ███╗   ███╗ █████╗ ████████╗██████╗ ██╗██╗  ██╗    ████████╗██████╗  █████╗ ███╗   ██╗███████╗██╗      █████╗ ████████╗██╗ ██████╗ ███╗   ██╗
 ████╗ ████║██╔══██╗╚══██╔══╝██╔══██╗██║╚██╗██╔╝    ╚══██╔══╝██╔══██╗██╔══██╗████╗  ██║██╔════╝██║     ██╔══██╗╚══██╔══╝██║██╔═══██╗████╗  ██║
@@ -2113,6 +2120,23 @@ void                                jo_3d_transform_point(const jo_pos3D_fixed *
  */
 void                                jo_3d_transform_point_by(const jo_fixed (* const m)[3], const jo_pos3D_fixed * const in,
                                                              jo_pos3D_fixed * const out);
+
+/** @brief Where a point is seen on the screen: a name over a character, a sight, an arrow toward a goal, a flare of the sun
+ *  @param point Point, by the current matrix (a point of the world after jo_3d_camera_look_at())
+ *  @param place Output: x and y in pixels from the center of the window, as jo_sprite_draw3D(), and z its depth (Q16.16)
+ *  @return false if it is nearer than what is drawn, or behind the camera: x and y then only tell the side where it is (an arrow)
+ *  @remarks It can be out of the screen: compare x and y with half of its size. It can be hidden by a wall
+ *  @remarks Nothing overflows: far on a side, x and y stop at the end of jo_fixed
+ */
+bool                                jo_3d_point_to_screen(const jo_pos3D_fixed * const point, jo_pos3D_fixed * const place);
+
+/** @brief The same for a point of the view space, already transformed (jo_3d_transform_point(), jo_3d_slave_transform_point(),
+ *  jo_3d_world_to_view()). By any CPU
+ *  @param view Point in the view (x right, y down, z forward)
+ *  @param place Output, see jo_3d_point_to_screen(). It can be view itself
+ *  @return See jo_3d_point_to_screen()
+ */
+bool                                jo_3d_view_to_screen(const jo_pos3D_fixed * const view, jo_pos3D_fixed * const place);
 
 /** @brief Select the window of the next drawings of the slave CPU (call it on the slave CPU; jo_3d_slave_begin() selects
  *  the window of the master CPU, see jo_3d_select_window())
@@ -2714,6 +2738,9 @@ void                                jo_3d_slave_rotate_matrix(const int x, const
  *  @param angle Angle (jo_angle: 65536 = 360 degrees)
  */
 void                                jo_3d_slave_rotate(const int axis, const jo_angle angle);
+
+/** @brief Rotate the matrix of the slave CPU around any axis (call it on the slave CPU, see jo_3d_rotate_matrix_axis()) */
+void                                jo_3d_slave_rotate_matrix_axis(const jo_pos3D_fixed * const axis, const jo_angle angle);
 
 /** @brief Scale the matrix of the slave CPU (call it on the slave CPU, see jo_3d_set_scale_fixed())
  *  @param x X scale (Q16.16)

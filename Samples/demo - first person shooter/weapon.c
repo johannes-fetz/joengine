@@ -452,13 +452,11 @@ static void                     flame_draw(void)
     jo_pos3D_fixed              m;
     jo_pos3D_fixed              barrel;
     jo_fixed                    projection;
-    jo_fixed                    tip_x;
-    jo_fixed                    tip_y;
-    jo_fixed                    tip_z;
+    jo_pos3D_fixed              tip;
+    jo_pos3D_fixed              base;
+    jo_pos3D_fixed              end;
     jo_fixed                    x0;
     jo_fixed                    y0;
-    jo_fixed                    x1;
-    jo_fixed                    y1;
     jo_fixed                    length;
     jo_fixed                    dx;
     jo_fixed                    dy;
@@ -471,21 +469,21 @@ static void                     flame_draw(void)
         return;
     muzzle_view(&m, &barrel);
     length = FLAME_LENGTH / 256 * flame_scale;
-    tip_x = m.x + jo_fixed_mult(barrel.x, length);
-    tip_y = m.y + jo_fixed_mult(barrel.y, length);
-    tip_z = m.z + jo_fixed_mult(barrel.z, length);
-    if (m.z < JO_FIXED_8 || tip_z < JO_FIXED_8)
+    tip.x = m.x + jo_fixed_mult(barrel.x, length);
+    tip.y = m.y + jo_fixed_mult(barrel.y, length);
+    tip.z = m.z + jo_fixed_mult(barrel.z, length);
+    if (m.z < JO_FIXED_8 || tip.z < JO_FIXED_8)
         return;
     // The base and the tip on the screen (pixels from the middle)
-    projection = jo_3d_get_projection_distance();
-    x0 = jo_fixed_mult(jo_fixed_div(m.x, m.z), projection);
-    y0 = jo_fixed_mult(jo_fixed_div(m.y, m.z), projection);
-    x1 = jo_fixed_mult(jo_fixed_div(tip_x, tip_z), projection);
-    y1 = jo_fixed_mult(jo_fixed_div(tip_y, tip_z), projection);
-    dx = x1 - x0;
-    dy = y1 - y0;
+    jo_3d_view_to_screen(&m, &base);
+    jo_3d_view_to_screen(&tip, &end);
+    x0 = base.x;
+    y0 = base.y;
+    dx = end.x - x0;
+    dy = end.y - y0;
     // (the barrel points into the screen: the flame seen is short, it is never shorter than FLAME_SEEN_RATIO of its
     // width, a burst around the muzzle)
+    projection = jo_3d_get_projection_distance();
     half_width = jo_fixed_mult(jo_fixed_div(FLAME_WIDTH, m.z), projection) / 2 * flame_scale / 256;
     half_height = jo_fixed_sqrt(jo_fixed_mult(dx, dx) + jo_fixed_mult(dy, dy)) / 2;
     half_height = JO_MAX(half_height, half_width * FLAME_SEEN_RATIO / 100);
