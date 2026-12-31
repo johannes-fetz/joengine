@@ -246,18 +246,78 @@ static  __jo_force_inline void              jo_3d_set_vertex(jo_3d_vertex * cons
 # define JO_3D_VIEW_POSITION(CTX, V)        (&(CTX)->view[(V) - (CTX)->vertices])
 
 /*
+** The code run for each object drawn: the functions below, each one in a section of its own that the linker script puts at
+** an offset from an address aligned on a way of the cache of the SH-2 (1 KB, 64 sets of 4 lines). The offsets spread the
+** lines that run for each object: 2 lines of this code in a set at most for the slave CPU, 3 for the master CPU, the other
+** ways left to the data and to the code of the game. Left where the compiler puts them, some sets had 5 lines of this
+** code or more: the CPUs reloaded up to 23 lines for each object (20 cycles a line for the slave CPU), and the result
+** changed by 10 % with the place of any function of the program. A function that grows over the next offset moves the
+** ones after it (the link never fails).
+*/
+#ifdef JO_PC
+# define JO_3D_HOT_CODE(SLOT)
+#else
+# define JO_3D_HOT_CODE(SLOT)               __attribute__((aligned(JO_SH2_CACHE_LINE_SIZE), section(".text.jo_hot." #SLOT)))
+# define JO_3D_HOT_OFFSET(SLOT, OFFSET)     __asm__("    .global ___jo_hot_offset_" #SLOT "\n    .set ___jo_hot_offset_" #SLOT ", " #OFFSET "\n")
+JO_3D_HOT_OFFSET(00, 0x30);  /* kept_view_get */
+JO_3D_HOT_OFFSET(01, 0x250);  /* push_matrix */
+JO_3D_HOT_OFFSET(02, 0x320);  /* draw_ranges_from */
+JO_3D_HOT_OFFSET(03, 0x510);  /* matrix_rotate */
+JO_3D_HOT_OFFSET(04, 0x660);  /* loop_lit */
+JO_3D_HOT_OFFSET(05, 0x860);  /* polygon_loop */
+JO_3D_HOT_OFFSET(06, 0x1360);  /* transform_loop */
+JO_3D_HOT_OFFSET(07, 0x1530);  /* batch_mesh */
+JO_3D_HOT_OFFSET(08, 0x1960);  /* rotate_rows */
+JO_3D_HOT_OFFSET(09, 0x1AA0);  /* take_back */
+JO_3D_HOT_OFFSET(10, 0x1F70);  /* slave_job */
+JO_3D_HOT_OFFSET(11, 0x2390);  /* shared_draw_with */
+JO_3D_HOT_OFFSET(12, 0x27B0);  /* transform_vertices */
+JO_3D_HOT_OFFSET(13, 0x2A00);  /* draw_polygons */
+#endif
+
+/*
+** The data read for each object drawn, at fixed places too. The stacks of the CPUs are at fixed addresses (the one of the
+** slave CPU in the sets 51 to 59 of its cache for an object, the one of the master CPU in the sets 41 to 53): the work
+** structures, the contexts, the first transformed points and the matrices of each CPU get the other sets, one line in
+** a set. With the code above, 3 lines of the engine in a set at most for the slave CPU: one way is left to the mesh
+** of the game wherever it is. (SLOT: the sections of the work area in their order; OFFSET: bytes from a multiple of
+** 1 KB.)
+*/
+#ifdef JO_PC
+# define JO_3D_HOT_DATA(SLOT)
+# define JO_3D_HOT_CONTEXT(SLOT)
+#else
+# define JO_3D_HOT_DATA(SLOT)               __attribute__((section("JO_WORK_HOT." #SLOT)))
+# define JO_3D_HOT_CONTEXT(SLOT)            __attribute__((aligned(JO_SH2_CACHE_LINE_SIZE), section(".data.jo_hot." #SLOT)))
+# define JO_3D_HOT_DATA_OFFSET(SLOT, OFFSET) __asm__("    .global ___jo_hot_data_offset_" #SLOT "\n    .set ___jo_hot_data_offset_" #SLOT ", " #OFFSET "\n")
+JO_3D_HOT_DATA_OFFSET(00, 0x000);   /* the work structures of the 2 CPUs, one after the other */
+JO_3D_HOT_DATA_OFFSET(01, 0x2B0);   /* slave CPU: its settings and its matrix */
+JO_3D_HOT_DATA_OFFSET(02, 0x360);   /* master CPU: the state of its matrices and of the shared list */
+JO_3D_HOT_DATA_OFFSET(03, 0x1A0);   /* master CPU: the stack of matrices */
+JO_3D_HOT_DATA_OFFSET(04, 0x000);   /* slave CPU: the transformed points */
+JO_3D_HOT_DATA_OFFSET(05, 0x210);   /* master CPU: the transformed points */
+JO_3D_HOT_DATA_OFFSET(06, 0x260);   /* master CPU: the view kept for the meshes drawn one by one */
+JO_3D_HOT_DATA_OFFSET(context, 0x0C0);  /* the contexts of the slave CPU then of the master CPU, in the initialized data */
+#endif
+
+/*
 ** GLOBALS
 */
-static jo_3d_matrix                         __jo_3d_matrix_stack[JO_3D_MATRIX_STACK_DEPTH];
-static int                                  __jo_3d_matrix_level = 0;
+static jo_3d_matrix                         __jo_3d_matrix_stack[JO_3D_MATRIX_STACK_DEPTH] JO_3D_HOT_DATA(03);
+static int                                  __jo_3d_matrix_level JO_3D_HOT_DATA(02) = 0;
+/** @brief A matrix of the stack is known as a rotation and a translation: the identity, then only pushed, moved and turned
+ *  (a camera: measured once, see jo_3d_matrix_is_rotation()). Anything else written in it: not known, the light measures it
+ *  for each object (see jo_3d_prepare_light()) */
+static bool                                 __jo_3d_matrix_rotation[JO_3D_MATRIX_STACK_DEPTH] JO_3D_HOT_DATA(02);
+# define JO_3D_CURRENT_ROTATION             (__jo_3d_matrix_rotation[__jo_3d_matrix_level])
 /** @brief jo_3d_push_matrix() calls refused (the stack is full): their jo_3d_pop_matrix() don't pop */
 static int                                  __jo_3d_matrix_overflow = 0;
 /* Light direction in view space */
-static jo_pos3D_fixed                       __jo_3d_light_direction;
+static jo_pos3D_fixed                       __jo_3d_light_direction JO_3D_HOT_DATA(02);
 
 /* Transformed vertices of the current object: screen position and view space depth, and the view space positions of the
    vertices behind the near plane or very far outside of the screen */
-static jo_3d_vertex                         __jo_3d_vertices[JO_3D_MAX_VERTICES] JO_WORK_RAM_ENGINE_WORK_SECTION;
+static jo_3d_vertex                         __jo_3d_vertices[JO_3D_MAX_VERTICES] JO_3D_HOT_DATA(05);
 static jo_3d_view_position                  __jo_3d_view[JO_3D_MAX_VERTICES] JO_WORK_RAM_ENGINE_WORK_SECTION;
 
 #ifdef JO_COMPILE_WITH_3D_FOG_SUPPORT
@@ -373,6 +433,8 @@ typedef struct
                                                                 // jo_3d_light_parts_row())
     const jo_3d_polygon_range               *point_ranges;      // The points of the ranges drawn, given by the caller (see
     int                                     point_range_count;  // jo_3d_mesh_draw_points_ranges()), JO_NULL: not known
+    bool                                    rotation;           // The matrix of the object drawn is known as a rotation and a
+                                                                // translation (see __jo_3d_matrix_rotation), false: not known
 }                                           jo_3d_cpu_context;
 
 /** @brief Levels of tiles of a texture (2 x 2, 4 x 4) */
@@ -1388,23 +1450,28 @@ static void                                 jo_3d_count_environments(void)
 {
     int                                     k;
 
+    __jo_vdp1_view_changed = true;
     JO_ZERO(__jo_3d_environment_count);
     for (JO_ZERO(k); k < JO_3D_ENVIRONMENT_MESHES; ++k)
         if (__jo_3d_environments[k].key != JO_NULL)
             ++__jo_3d_environment_count;
 }
 
-/** @brief The environment map of a mesh, -1: none */
-static int                                  jo_3d_environment_of(const jo_3d_polygon_data * const pdata)
+/** @brief Search the environment map of a mesh, -1: none (apart from the code run for each object: see jo_3d_environment_of()) */
+static __attribute__((noinline)) int        jo_3d_environment_find(const jo_3d_polygon_data * const pdata)
 {
     int                                     k;
 
-    if (__jo_3d_environment_count == 0)
-        return (-1);
     for (JO_ZERO(k); k < JO_3D_ENVIRONMENT_MESHES; ++k)
         if (__jo_3d_environments[k].key == pdata)
             return (k);
     return (-1);
+}
+
+/** @brief The environment map of a mesh, -1: none */
+static  __jo_force_inline int               jo_3d_environment_of(const jo_3d_polygon_data * const pdata)
+{
+    return (__jo_3d_environment_count == 0 ? -1 : jo_3d_environment_find(pdata));
 }
 
 /** @brief Give back the gouraud tables of a smooth environment map (see jo_3d_set_mesh_environment_smooth()) */
@@ -1483,6 +1550,7 @@ static  __jo_force_inline int               jo_3d_pack_tint(const int r, const i
 void                                        jo_3d_set_tint(const int r, const int g, const int b)
 {
     __jo_3d_tint = jo_3d_pack_tint(r, g, b);
+    __jo_vdp1_view_changed = true;
 }
 
 unsigned short                              jo_3d_get_tint(void)
@@ -1493,6 +1561,7 @@ unsigned short                              jo_3d_get_tint(void)
 void                                        jo_3d_set_packed_tint(const unsigned short tint)
 {
     __jo_3d_tint = tint;
+    __jo_vdp1_view_changed = true;
 }
 
 void                                        jo_3d_slave_set_tint(const unsigned short tint)
@@ -1599,14 +1668,12 @@ static  __jo_force_inline int               jo_3d_tint_nearest(const jo_3d_tint_
 
 /** @brief The offset to the tinted copy of the gouraud tables of a mesh for the tint of the slave CPU (0: no tint, or no
  *  copy): the copies prepared by the master CPU (see jo_3d_slave_set_tint()), read only, the nearest one */
-static unsigned short                       jo_3d_slave_tint_offset(const jo_3d_polygon_data * const pdata)
+static __attribute__((noinline)) unsigned short jo_3d_slave_tint_find(const jo_3d_polygon_data * const pdata)
 {
     const jo_3d_tint_cache                  *c;
     int                                     k;
     int                                     v;
 
-    if (__jo_3d_slave_tint == 0)
-        return (0);
     for (k = 0, c = __jo_3d_tints; k < JO_3D_TINT_MESHES; ++k, ++c)
         if (c->key == pdata)
         {
@@ -1614,6 +1681,13 @@ static unsigned short                       jo_3d_slave_tint_offset(const jo_3d_
             return (v < 0 ? 0 : (unsigned short)(c->table[v] - c->first));
         }
     return (0);
+}
+
+/** @brief The offset to the tinted copy of the gouraud tables of a mesh for the tint of the slave CPU, 0 without a tint (the
+ *  search apart from the code run for each object: jo_3d_slave_tint_find()) */
+static  __jo_force_inline unsigned short    jo_3d_slave_tint_offset(const jo_3d_polygon_data * const pdata)
+{
+    return (__jo_3d_slave_tint == 0 ? 0 : jo_3d_slave_tint_find(pdata));
 }
 
 /** @brief The offset to the tinted copy of the gouraud tables of a mesh for the current tint (0: no tint, or no copy)
@@ -1927,7 +2001,7 @@ static volatile unsigned int                __jo_3d_smooth_tables_used[2] = {0, 
 #endif
 
 /* State of the master CPU */
-static jo_3d_cpu_context                    __jo_3d_master = {__jo_3d_vertices, JO_3D_MAX_VERTICES, __jo_3d_view, JO_NULL,
+static jo_3d_cpu_context                    __jo_3d_master JO_3D_HOT_CONTEXT(1) = {__jo_3d_vertices, JO_3D_MAX_VERTICES, __jo_3d_view, JO_NULL,
                                                               JO_3D_NO_PREVIOUS_KEY, -1, &__jo_vdp1_depth_bias, 0, 0,
                                                               JO_3D_CLIP_GOURAUD_TABLES,
                                                               &__jo_3d_polygon_count, &__jo_3d_vertice_count, &__jo_3d_displayed_polygon_count, false,
@@ -1940,7 +2014,7 @@ static jo_3d_cpu_context                    __jo_3d_master = {__jo_3d_vertices, 
 #ifdef JO_COMPILE_WITH_3D_SMOOTH_LIGHT_SUPPORT
                                                               JO_NULL, 0, 0,
 #endif
-                                                              0, 0, JO_NULL, 0, JO_NULL, JO_NULL, false, false, JO_NULL, 0
+                                                              0, 0, JO_NULL, 0, JO_NULL, JO_NULL, false, false, JO_NULL, 0, false
                                                              };
 
 /** @brief The depth of __jo_3d_subdivision_near for the next frame: smaller when the budget of this frame was spent, bigger
@@ -1968,6 +2042,8 @@ static void                                 jo_3d_subdivision_near_update(void)
 /** @brief Reset the statistics of the frame (Internal usage) */
 void                                        __jo_3d_end_frame(void)
 {
+    // (the view kept by jo_3d_mesh_draw(): compared again with its window at the first object of each frame)
+    __jo_vdp1_view_changed = true;
     jo_3d_tile_cache_update();
     jo_3d_subdivision_near_update();
     __jo_3d_tint_new_frame();
@@ -2151,9 +2227,10 @@ void                                        __jo_3d_reset_matrix(void)
     }
 #endif
     jo_3d_set_identity(JO_3D_CURRENT_MATRIX);
+    JO_3D_CURRENT_ROTATION = true;
 }
 
-void                                        jo_3d_push_matrix(void)
+JO_3D_HOT_CODE(01) void                                        jo_3d_push_matrix(void)
 {
 #ifdef JO_DEBUG
     if (__jo_3d_matrix_level >= JO_3D_MATRIX_STACK_DEPTH - 1)
@@ -2165,6 +2242,7 @@ void                                        jo_3d_push_matrix(void)
         return;
     }
     jo_3d_copy_matrix(__jo_3d_matrix_stack[__jo_3d_matrix_level + 1], (const jo_fixed (*)[3])__jo_3d_matrix_stack[__jo_3d_matrix_level]);
+    __jo_3d_matrix_rotation[__jo_3d_matrix_level + 1] = __jo_3d_matrix_rotation[__jo_3d_matrix_level];
     ++__jo_3d_matrix_level;
 }
 
@@ -2279,6 +2357,7 @@ static void                                 jo_3d_matrix_scale(jo_fixed (* const
 void                                        __jo_3d_scale(const jo_fixed x, const jo_fixed y, const jo_fixed z)
 {
     jo_3d_matrix_scale(JO_3D_CURRENT_MATRIX, x, y, z);
+    JO_3D_CURRENT_ROTATION = false;
 }
 
 /* Keep the middle 32 bits of each Q32 product before adding or subtracting. */
@@ -2302,32 +2381,89 @@ static __jo_force_inline jo_fixed          jo_3d_rotation_mult(const jo_fixed x,
     return (product);
 }
 
-/** @brief Rotate the rows a and b of a matrix (see jo_3d_matrix_rotate(): inlined with constant rows, the bones of a skeleton) */
-static  __jo_force_inline void              jo_3d_matrix_rotate_rows(jo_fixed (* const m)[3], const int a, const int b, const jo_angle angle)
+/** @brief Rotate 2 rows of a matrix: a' = a cos + b sin, b' = b cos - a sin, each sum of 2 products on 64 bits, then its
+ *  middle 32 bits (the multiply and accumulate unit: 2 products in 7 cycles on a console, 22 one by one)
+ *  @param a First row (3 values)
+ *  @param b Second row (3 values)
+ *  @param s Sine (Q16.16)
+ *  @param c Cosine (Q16.16)
+ *  @remarks One copy of the code for the 3 axes (an object turned on 2 axes ran 2 copies of 12 products: 40 lines of the 256
+ *           of the cache of the CPU). The result of a product is read 4 cycles after its start on the console: the loads, the
+ *           sums and the stores of the loop are placed in that wait
+ */
+#ifdef JO_PC
+static void                                 __jo_3d_rotate_rows(jo_fixed * const a, jo_fixed * const b, const jo_fixed s, const jo_fixed c)
 {
-    jo_fixed                                s;
-    jo_fixed                                c;
     jo_fixed                                va;
     jo_fixed                                vb;
     register int                            i;
 
-    jo_sincos_angle(angle, &s, &c);
     for (JO_ZERO(i); i < 3; ++i)
     {
-        va = m[a][i];
-        vb = m[b][i];
-        m[a][i] = jo_3d_rotation_mult(va, c) + jo_3d_rotation_mult(vb, s);
-        m[b][i] = jo_3d_rotation_mult(vb, c) - jo_3d_rotation_mult(va, s);
+        va = a[i];
+        vb = b[i];
+        a[i] = (jo_fixed)(((long long)va * c + (long long)vb * s) >> 16);
+        b[i] = (jo_fixed)(((long long)vb * c - (long long)va * s) >> 16);
     }
+}
+#else
+extern void                                 __jo_3d_rotate_rows(jo_fixed * const a, jo_fixed * const b, const jo_fixed s, const jo_fixed c);
+__asm__(
+"    .pushsection .text.jo_hot.08,\"ax\",@progbits\n"
+"    .align 2\n"
+"    .global ___jo_3d_rotate_rows\n"
+"___jo_3d_rotate_rows:\n"
+"    neg r6, r0\n"
+"    mov.l r7, @-r15\n"                /* the factors on the stack: cos, sin, -sin, cos */
+"    mov.l r0, @-r15\n"
+"    mov.l r6, @-r15\n"
+"    mov.l r7, @-r15\n"
+"    mov r15, r2\n"
+"    mov #3, r3\n"
+"1:  clrmac\n"
+"    mac.l @r4+, @r2+\n"               /* a x cos */
+"    mac.l @r5+, @r2+\n"               /* + b x sin */
+"    add #-4, r4\n"
+"    add #-4, r5\n"
+"    sts mach, r0\n"
+"    sts macl, r1\n"
+"    clrmac\n"
+"    mac.l @r4+, @r2+\n"               /* a x -sin */
+"    mac.l @r5+, @r2+\n"               /* + b x cos */
+"    xtrct r0, r1\n"
+"    add #-16, r2\n"
+"    mov.l r1, @-r4\n"
+"    add #4, r4\n"
+"    sts mach, r0\n"
+"    sts macl, r1\n"
+"    xtrct r0, r1\n"
+"    mov.l r1, @-r5\n"
+"    dt r3\n"
+"    bf/s 1b\n"
+"    add #4, r5\n"
+"    rts\n"
+"    add #16, r15\n"
+"    .popsection\n"
+);
+#endif
+
+/** @brief Rotate the rows a and b of a matrix by an angle (see __jo_3d_rotate_rows()) */
+static  __jo_force_inline void              jo_3d_matrix_rotate_rows(jo_fixed (* const m)[3], const int a, const int b, const jo_angle angle)
+{
+    jo_fixed                                s;
+    jo_fixed                                c;
+
+    jo_sincos_angle(angle, &s, &c);
+    __jo_3d_rotate_rows(m[a], m[b], s, c);
 }
 
 /** @brief Rotate a matrix (see __jo_3d_rotate()) */
-static void                                 jo_3d_matrix_rotate(jo_fixed (* const m)[3], const int axis, const jo_angle angle)
+JO_3D_HOT_CODE(03) static __attribute__((noinline)) void       jo_3d_matrix_rotate(jo_fixed (* const m)[3], const int axis, const jo_angle angle)
 {
     if (angle == 0)
         return;
     // Rotation in the plane of the 2 other axes (X: Y->Z, Y: Z->X, Z: X->Y)
-    jo_3d_matrix_rotate_rows(m, (axis + 1) % 3, (axis + 2) % 3, angle);
+    jo_3d_matrix_rotate_rows(m, axis == JO_3D_AXIS_Z ? JO_3D_AXIS_X : axis + 1, axis == JO_3D_AXIS_X ? JO_3D_AXIS_Z : axis - 1, angle);
 }
 
 void                                        __jo_3d_rotate(const int axis, const jo_angle angle)
@@ -2358,6 +2494,8 @@ void                                        __jo_3d_bone_matrix(jo_fixed (* cons
 
 jo_fixed                                    (*__jo_3d_current_matrix(void))[3]
 {
+    // (the caller can write in it)
+    JO_3D_CURRENT_ROTATION = false;
     return (JO_3D_CURRENT_MATRIX);
 }
 
@@ -2421,6 +2559,7 @@ void                                        jo_3d_get_matrix(jo_fixed *m)
 }
 
 static void                                 jo_3d_multiply_matrix(jo_fixed (* const c)[3], jo_3d_matrix m);
+static bool                                 jo_3d_matrix_is_rotation(jo_fixed (* const m)[3]);
 
 /** @brief See jo_3d_reflect_matrix()
  *  @param c Matrix reflected (the current matrix of the master CPU or of the slave CPU)
@@ -2456,6 +2595,7 @@ static void                                 jo_3d_reflect(jo_fixed (* const c)[3
 void                                        jo_3d_reflect_matrix(const jo_pos3D_fixed * const normal, const jo_fixed distance)
 {
     jo_3d_reflect(JO_3D_CURRENT_MATRIX, normal, distance);
+    JO_3D_CURRENT_ROTATION = false;
 }
 
 /** @brief See jo_3d_place_matrix()
@@ -2486,6 +2626,7 @@ void                                        jo_3d_place_matrix(const jo_pos3D_fi
                                                                const jo_pos3D_fixed * const y_axis, const jo_pos3D_fixed * const z_axis)
 {
     jo_3d_place(JO_3D_CURRENT_MATRIX, position, x_axis, y_axis, z_axis);
+    JO_3D_CURRENT_ROTATION = false;
 }
 
 /** @brief See jo_3d_rotate_matrix_axis()
@@ -2528,6 +2669,8 @@ static void                                 jo_3d_rotate_around(jo_fixed (* cons
 void                                        jo_3d_rotate_matrix_axis(const jo_pos3D_fixed * const axis, const jo_angle angle)
 {
     jo_3d_rotate_around(JO_3D_CURRENT_MATRIX, axis, angle);
+    // (an axis that is not a unit vector: the light measures the matrix)
+    JO_3D_CURRENT_ROTATION = false;
 }
 
 void                                        jo_3d_set_mirror(const bool mirror)
@@ -2701,6 +2844,7 @@ void                                        __jo_3d_look_at(const jo_fixed * con
         jo_3d_multiply_matrix(JO_3D_CURRENT_MATRIX, roll);
     }
     jo_3d_multiply_matrix(JO_3D_CURRENT_MATRIX, v);
+    JO_3D_CURRENT_ROTATION = jo_3d_matrix_is_rotation(JO_3D_CURRENT_MATRIX);
     __jo_pc_looks_from(JO_3D_CURRENT_MATRIX[0]);
 }
 
@@ -2722,6 +2866,7 @@ void                                        jo_3d_look_from_axes(const jo_pos3D_
     v[3][1] = -jo_fixed_dot((const jo_fixed *)down, (const jo_fixed *)eye);
     v[3][2] = -jo_fixed_dot((const jo_fixed *)forward, (const jo_fixed *)eye);
     jo_3d_multiply_matrix(JO_3D_CURRENT_MATRIX, v);
+    JO_3D_CURRENT_ROTATION = jo_3d_matrix_is_rotation(JO_3D_CURRENT_MATRIX);
     __jo_pc_looks_from(JO_3D_CURRENT_MATRIX[0]);
 }
 
@@ -2814,6 +2959,8 @@ typedef struct
     jo_fixed                                columns[3][3];  // Columns of the matrix (see jo_3d_get_columns())
     jo_fixed                                (*matrix)[3];   // Matrix of the object
     const jo_pos3D_fixed                    *direction;     // Light direction in view space (see jo_3d_cpu_context)
+    bool                                    rotation;       // The matrix is known as a rotation (see jo_3d_cpu_context.rotation)
+    bool                                    columns_ready;  // columns is filled (only for a normal lit the general way)
 }                                           jo_3d_light_context;
 
 /** @brief Dot product of 2 vectors of 3 jo_fixed in Q32, summed on 64 bits by the MAC unit
@@ -2884,6 +3031,42 @@ static  __jo_force_inline bool              jo_3d_is_within(const unsigned int x
     return (x + tolerance <= JO_MULT_BY_2(tolerance));
 }
 
+/** @brief Check if the rows of a matrix have the same length and are perpendicular (a rotation with a uniform scale)
+ *  @param m Matrix
+ *  @param first Output: the squared length of the first row (Q16.16)
+ *  @remarks The squared lengths and the dot products of the rows in Q32 by the MAC unit, >> 16: each of them in a jo_fixed,
+ *  s0 > 0, |s1 - s0|, |s2 - s0| and |dij| within s0 / 256
+ */
+static bool                                 jo_3d_rows_are_uniform(jo_fixed (* const m)[3], jo_fixed * const first)
+{
+    jo_fixed                                s[3];
+    jo_fixed                                d[3];
+    unsigned int                            tolerance;
+
+    if (!(jo_3d_row_product(m[0], m[0], &s[0]) && s[0] > 0 &&
+          jo_3d_row_product(m[1], m[1], &s[1]) && jo_3d_row_product(m[2], m[2], &s[2]) &&
+          jo_3d_row_product(m[0], m[1], &d[0]) && jo_3d_row_product(m[0], m[2], &d[1]) &&
+          jo_3d_row_product(m[1], m[2], &d[2])))
+        return (false);
+    *first = s[0];
+    // (relative to the scale: 1/256 of |row 0|², the absolute tolerance of a scale of 1. A small flattened model (0.06,
+    // 0.03, 0.06) passed as uniform, its normals were lit as the ones of a sphere)
+    tolerance = JO_MAX((unsigned int)s[0] >> 8, 1u);
+    return (jo_3d_is_within((unsigned int)(s[1] - s[0]), tolerance) &&
+            jo_3d_is_within((unsigned int)(s[2] - s[0]), tolerance) &&
+            jo_3d_is_within((unsigned int)d[0], tolerance) &&
+            jo_3d_is_within((unsigned int)d[1], tolerance) &&
+            jo_3d_is_within((unsigned int)d[2], tolerance));
+}
+
+/** @brief Check if a matrix is a rotation and a translation: its rows perpendicular, of a length near 1 */
+static bool                                 jo_3d_matrix_is_rotation(jo_fixed (* const m)[3])
+{
+    jo_fixed                                first;
+
+    return (jo_3d_rows_are_uniform(m, &first) && jo_3d_is_within((unsigned int)(first - JO_FIXED_1), JO_3D_NEAR_UNIT_SCALE));
+}
+
 /** @brief Prepare the lighting of an object
  *  @param context Output
  *  @remarks n' = M n, so n'.l = n.(M^T l): the light is transformed once in model space.
@@ -2893,8 +3076,6 @@ static __attribute__((noinline)) void       jo_3d_prepare_light(jo_3d_light_cont
 {
     jo_fixed                                (*m)[3];
     jo_fixed                                s[3];
-    jo_fixed                                d[3];
-    unsigned int                            tolerance;
     long long                               c[3][3];
     long long                               biggest;
     jo_fixed                                scale;
@@ -2904,24 +3085,13 @@ static __attribute__((noinline)) void       jo_3d_prepare_light(jo_3d_light_cont
 
     m = matrix;
     context->ready = true;
-    jo_3d_get_columns(m, context->columns);
-    // (the squared lengths and the dot products of the rows in Q32 by the MAC unit, >> 16: the uniform scale needs each of
-    // them in a jo_fixed, s0 > 0, |s1 - s0|, |s2 - s0| and |dij| within s0 / 256)
-    context->uniform_scale = jo_3d_row_product(m[0], m[0], &s[0]) && s[0] > 0 &&
-                             jo_3d_row_product(m[1], m[1], &s[1]) && jo_3d_row_product(m[2], m[2], &s[2]) &&
-                             jo_3d_row_product(m[0], m[1], &d[0]) && jo_3d_row_product(m[0], m[2], &d[1]) &&
-                             jo_3d_row_product(m[1], m[2], &d[2]);
-    if (context->uniform_scale)
-    {
-        // (relative to the scale: 1/256 of |row 0|², the absolute tolerance of a scale of 1. A small flattened model (0.06,
-        // 0.03, 0.06) passed as uniform, its normals were lit as the ones of a sphere)
-        tolerance = JO_MAX((unsigned int)s[0] >> 8, 1u);
-        context->uniform_scale = jo_3d_is_within((unsigned int)(s[1] - s[0]), tolerance) &&
-                                 jo_3d_is_within((unsigned int)(s[2] - s[0]), tolerance) &&
-                                 jo_3d_is_within((unsigned int)d[0], tolerance) &&
-                                 jo_3d_is_within((unsigned int)d[1], tolerance) &&
-                                 jo_3d_is_within((unsigned int)d[2], tolerance);
-    }
+    context->columns_ready = false;
+    // (a matrix known as a rotation: the squared length of its first row gives the same scale as below, the other rows are
+    // not measured)
+    if (context->rotation && jo_3d_row_product(m[0], m[0], &s[0]) && jo_3d_is_within((unsigned int)(s[0] - JO_FIXED_1), JO_3D_NEAR_UNIT_SCALE))
+        context->uniform_scale = true;
+    else
+        context->uniform_scale = jo_3d_rows_are_uniform(m, &s[0]);
     if (!context->uniform_scale)
     {
         // A scale that is not uniform: a normal is transformed by the inverse of the transposed matrix, not by the matrix
@@ -2955,6 +3125,7 @@ static __attribute__((noinline)) void       jo_3d_prepare_light(jo_3d_light_cont
         for (JO_ZERO(i); i < 3; ++i)
             for (JO_ZERO(j); j < 3; ++j)
                 context->columns[j][i] = (jo_fixed)c[i][j];
+        context->columns_ready = true;
         return;
     }
     e = s[0] - JO_FIXED_1;
@@ -2975,6 +3146,31 @@ static __attribute__((noinline)) void       jo_3d_prepare_light(jo_3d_light_cont
         }
         context->inverse_scale = jo_fixed_div(JO_FIXED_1, scale);
     }
+    context->light.x = jo_fixed_dot(m[0], (const jo_fixed *)context->direction);
+    context->light.y = jo_fixed_dot(m[1], (const jo_fixed *)context->direction);
+    context->light.z = jo_fixed_dot(m[2], (const jo_fixed *)context->direction);
+}
+
+/** @brief Prepare the lighting context of an object whose matrix is known as a rotation: only the light in model space
+ *  (the same values as jo_3d_prepare_light(), which does any other matrix)
+ *  @param context Lighting context (rotation set by the caller)
+ */
+static void                                 jo_3d_prepare_light_of_rotation(jo_3d_light_context * const context)
+{
+    jo_fixed                                (*m)[3];
+    jo_fixed                                s;
+    jo_fixed                                e;
+
+    m = context->matrix;
+    if (!context->rotation || !jo_3d_row_product(m[0], m[0], &s) || !jo_3d_is_within((unsigned int)(e = s - JO_FIXED_1), JO_3D_NEAR_UNIT_SCALE))
+    {
+        jo_3d_prepare_light(context, m);
+        return;
+    }
+    context->ready = true;
+    context->columns_ready = false;
+    context->uniform_scale = true;
+    context->inverse_scale = JO_FIXED_1 - ((e + 1) >> 1) + (e != 0);
     context->light.x = jo_fixed_dot(m[0], (const jo_fixed *)context->direction);
     context->light.y = jo_fixed_dot(m[1], (const jo_fixed *)context->direction);
     context->light.z = jo_fixed_dot(m[2], (const jo_fixed *)context->direction);
@@ -3005,6 +3201,11 @@ static __attribute__((noinline)) jo_fixed   jo_3d_light_intensity_generic(jo_3d_
         if (len2 > 0 && len2 <= JO_FIXED_MAX && (len = jo_fixed_sqrt((jo_fixed)len2)) >= JO_3D_LIGHT_MIN_NORMAL_LENGTH)
             return (jo_fixed_div(jo_fixed_mult(jo_fixed_dot((const jo_fixed *)normal, (const jo_fixed *)&context->light),
                                                context->inverse_scale), len));
+    }
+    if (!context->columns_ready)
+    {
+        jo_3d_get_columns(context->matrix, context->columns);
+        context->columns_ready = true;
     }
     jo_3d_transform_vector(context->columns, (const jo_fixed *)normal, (jo_fixed *)&n);
     jo_3d_normalize(&n);
@@ -3336,11 +3537,13 @@ void                                        jo_3d_enable_dsp(const bool slave_cp
         table[2 * i] = table[2 * i + 1] = 3 * i;
     jo_dsp_write_data(2, 0, table, 2 * JO_3D_DSP_BATCH);
     __jo_3d_dsp_cpu = slave_cpu ? 1 : 0;
+    __jo_vdp1_view_changed = true;
 }
 
 void                                        jo_3d_disable_dsp(void)
 {
     __jo_3d_dsp_cpu = -1;
+    __jo_vdp1_view_changed = true;
 }
 
 /** @brief Start the transformation of a batch of vertices by the DSP
@@ -3655,7 +3858,7 @@ __asm__(
 "    bt \\outside\n"
 "    mov r7, r6\n"
 "    .endm\n"
-"    .text\n"
+"    .pushsection .text.jo_hot.06,\"ax\",@progbits\n"
 "    .align 4\n"
 "    .global ___jo_3d_transform_loop\n"
 "___jo_3d_transform_loop:\n"
@@ -3793,6 +3996,7 @@ __asm__(
 "    .align 2\n"
 "7:  .long 0xFFFFFF00\n"
 "10: .long ___jo_3d_project_slow\n"
+"    .popsection\n"
 );
 #endif
 
@@ -3866,53 +4070,72 @@ static __attribute__((noinline)) void      jo_3d_transform_vertices_dsp(jo_3d_cp
  *  @remarks A vertex behind the near plane, or very far outside of the screen, keeps its view space position
  *  @remarks The DSP transforms the vertices when it is enabled for this CPU (see jo_3d_enable_dsp())
  */
-static __attribute__((noinline)) void      jo_3d_transform_vertices(jo_3d_cpu_context * const ctx, const jo_pos3D_fixed *in, const unsigned int count,
-                                                                     const jo_fixed near_z, const int cx, const int cy, const int right, const int bottom)
+/** @brief The parameters of the transformation that come from the window and from the projection of a CPU (the same for
+ *  all the objects drawn with them)
+ */
+static  __jo_force_inline void              jo_3d_set_transform_view(const jo_3d_cpu_context * const ctx, jo_3d_transform_params * const k,
+                                                                     const jo_fixed near_z, const int cx, const int cy, const int right,
+                                                                     const int bottom)
 {
-    jo_3d_transform_params                  k;
+    const jo_fixed                          pd = *ctx->projection_distance;
+    const int                               guard = *ctx->guard_band;
+
+    k->near_z = near_z;
+    k->pd = pd;
+    k->pd_high = pd >> 16;
+    k->pd_low = pd << 16;
+    k->cx = cx;
+    k->cy = cy;
+    k->right = right;
+    k->bottom = bottom;
+    k->guard = guard;
+    k->far = JO_3D_FAR_LIMIT;
+    k->right_guard = right + guard;
+    k->bottom_guard = bottom + guard;
+    k->view_delta = (int)((char *)ctx->view - (char *)ctx->vertices);
+}
+
+/** @brief Transform and project the points of an object with the matrix of a CPU
+ *  @param k Parameters set by jo_3d_set_transform_view() (the translation and the end of the points are written here)
+ */
+static  __jo_force_inline void              jo_3d_transform_with(jo_3d_cpu_context * const ctx, const jo_pos3D_fixed *in, const unsigned int count,
+                                                                 jo_3d_transform_params * const k)
+{
     jo_fixed                                (*m)[3];
     jo_fixed                                columns[3][3];
-    jo_fixed                                pd;
-    int                                     guard;
 
-    if (count == 0)
-        return;
-    pd = *ctx->projection_distance;
-    guard = *ctx->guard_band;
-    k.near_z = near_z;
-    k.pd = pd;
-    k.pd_high = pd >> 16;
-    k.pd_low = pd << 16;
-    k.cx = cx;
-    k.cy = cy;
-    k.right = right;
-    k.bottom = bottom;
-    k.guard = guard;
-    k.end = in + count;
-    k.far = JO_3D_FAR_LIMIT;
-    k.right_guard = right + guard;
-    k.bottom_guard = bottom + guard;
-    k.view_delta = (int)((char *)ctx->view - (char *)ctx->vertices);
+    k->end = in + count;
     m = ctx->matrix;
     __jo_pc_drawn_with(m[0], in, (int)count);
-    k.tx = m[3][0];
-    k.ty = m[3][1];
-    k.tz = m[3][2];
+    k->tx = m[3][0];
+    k->ty = m[3][1];
+    k->tz = m[3][2];
     if (__jo_3d_dsp_cpu == (ctx->slave ? 1 : 0) && count >= JO_3D_DSP_MIN_VERTICES && jo_3d_dsp_can_read(in))
     {
-        jo_3d_transform_vertices_dsp(ctx, in, count, &k);
+        jo_3d_transform_vertices_dsp(ctx, in, count, k);
         return;
     }
     // A pure translation can use the projection loop directly.
     if (m[0][0] == JO_FIXED_1 && m[1][1] == JO_FIXED_1 && m[2][2] == JO_FIXED_1 &&
         (m[0][1] | m[0][2] | m[1][0] | m[1][2] | m[2][0] | m[2][1]) == 0)
     {
-        __jo_3d_project_loop(JO_NULL, (const jo_fixed *)in, ctx->vertices, &k);
+        __jo_3d_project_loop(JO_NULL, (const jo_fixed *)in, ctx->vertices, k);
         return;
     }
     // Columns of the matrix are contiguous for jo_fixed_dot() (multiply and accumulate unit)
     jo_3d_get_columns(m, columns);
-    __jo_3d_transform_loop((const jo_fixed *)columns, in, ctx->vertices, &k);
+    __jo_3d_transform_loop((const jo_fixed *)columns, in, ctx->vertices, k);
+}
+
+JO_3D_HOT_CODE(12) static __attribute__((noinline)) void      jo_3d_transform_vertices(jo_3d_cpu_context * const ctx, const jo_pos3D_fixed *in, const unsigned int count,
+                                                                     const jo_fixed near_z, const int cx, const int cy, const int right, const int bottom)
+{
+    jo_3d_transform_params                  k;
+
+    if (count == 0)
+        return;
+    jo_3d_set_transform_view(ctx, &k, near_z, cx, cy, right, bottom);
+    jo_3d_transform_with(ctx, in, count, &k);
 }
 
 /** @brief Transform and project the points of an object given by ranges (see jo_3d_mesh_draw_points_ranges())
@@ -10336,6 +10559,7 @@ static void                                 jo_3d_index_remove(jo_3d_index_entry
     __jo_3d_index_table[hole].indexes = JO_NULL;
     JO_ZERO(__jo_3d_index_table[hole].polygon_count);
     --__jo_3d_index_count;
+    __jo_vdp1_view_changed = true;
 }
 
 /** @brief Add an entry (the polygons have none)
@@ -10361,6 +10585,7 @@ static bool                                 jo_3d_index_add(const jo_3d_polygon 
     __jo_3d_index_table[slot].polygon_count = polygon_count;
     __jo_3d_index_table[slot].indexes = indexes;
     ++__jo_3d_index_count;
+    __jo_vdp1_view_changed = true;
     return (true);
 }
 
@@ -10446,6 +10671,16 @@ typedef struct
 /** @brief jo_3d_polygon_loop.mirror in a reflected view: the loop reverses the sign of an area with it ((area ^ -1) - -1) */
 # define JO_3D_LOOP_MIRRORED                (-1)
 
+/** @brief jo_3d_polygon_loop.no_subdivision of an object none of whose polygons asked for it yet: the commands of the frame
+ *  are read through the cache of the CPU, only for the objects with a polygon spread in depth */
+# define JO_3D_SUBDIVISION_NOT_KNOWN        (2)
+
+/** @brief jo_3d_polygon_loop.lit: the light of the object is not simple (no uniform scale, or the high resolution: the
+ *  general way), simple, simple with a scale of 1 (no product by its inverse) */
+# define JO_3D_LIT_GENERAL                  (-1)
+# define JO_3D_LIT_SIMPLE                   (1)
+# define JO_3D_LIT_UNIT_SCALE               (2)
+
 /** @brief Parameters of __jo_3d_polygon_loop() (the offsets are used by the assembly) */
 typedef struct                              jo_3d_polygon_loop_parameters
 {
@@ -10463,7 +10698,8 @@ typedef struct                              jo_3d_polygon_loop_parameters
     const void                              *end;           // 44: end of the vertex indexes of the range (see index_stride)
     jo_3d_draw_state                        *state;         // 48: state of the slow path
     unsigned int                            gouraud_offset; // 52: offset to the tinted copy of the gouraud tables (a tint, 0: none)
-    unsigned int                            no_subdivision; // 56: the budget of the subdivisions of the frame is spent (see
+    unsigned int                            no_subdivision; // 56: JO_3D_SUBDIVISION_NOT_KNOWN until a polygon of the object asks
+                                                            // (__jo_3d_loop_subdivision_budget()), then 1 if the budget is spent (see
                                                             // JO_3D_SUBDIVISION_BUDGET): the polygons are not cut, fast path
     unsigned int                            pre_clipping;   // 60: JO_VDP1_PRE_CLIPPING_DISABLE for the polygons inside of the
                                                             // screen (no JO_3D_CODE_SCREEN), 0: never (see jo_3d_pre_clipping())
@@ -10485,8 +10721,10 @@ typedef struct                              jo_3d_polygon_loop_parameters
     unsigned int                            hires;          // 100: __jo_screen.hires (no gouraud for the lit textures)
     int                                     mirror;         // 104: JO_3D_LOOP_MIRRORED in a reflected view (the front faces are
                                                             // counterclockwise, see jo_3d_set_mirror()), 0 otherwise
+    int                                     lit;            // 108: the light of the object for the fast path of its lit textures:
+                                                            // 0 not asked yet (__jo_3d_loop_lit()), JO_3D_LIT_xxx
 #ifdef JO_COMPILE_WITH_3D_CEL_SHADING_SUPPORT
-    const unsigned char                     *light_bands;   // 108: the level of each level (see jo_3d_set_light_bands())
+    const unsigned char                     *light_bands;   // 112: the level of each level (see jo_3d_set_light_bands())
 #endif
 }                                           jo_3d_polygon_loop;
 #ifdef JO_PC
@@ -10495,7 +10733,11 @@ typedef struct                              jo_3d_polygon_loop_parameters
 _Static_assert(__builtin_offsetof(jo_3d_polygon_loop, gouraud_offset) == 52, "__jo_3d_polygon_loop: offset of gouraud_offset");
 _Static_assert(__builtin_offsetof(jo_3d_cpu_context, previous_attribute) - __builtin_offsetof(jo_3d_cpu_context, previous_polygon_z) == 76,
                "__jo_3d_polygon_loop: offset of previous_attribute");
-_Static_assert(__builtin_offsetof(jo_3d_polygon_loop, no_subdivision) == 56, "__jo_3d_polygon_loop: offset of no_subdivision");
+_Static_assert(__builtin_offsetof(jo_3d_polygon_loop, lit) == 108 && JO_3D_LIT_UNIT_SCALE == 2 && JO_3D_LIT_SIMPLE > 0 &&
+               JO_3D_LIT_GENERAL < 0 && JO_3D_POLYGON_STRIDE == 20 && __builtin_offsetof(jo_3d_polygon, vertices) == 12,
+               "__jo_3d_polygon_loop: the light of the object, the normal before the vertex indexes");
+_Static_assert(__builtin_offsetof(jo_3d_polygon_loop, no_subdivision) == 56 && JO_3D_SUBDIVISION_NOT_KNOWN == 2,
+               "__jo_3d_polygon_loop: offset of no_subdivision");
 _Static_assert(__builtin_offsetof(jo_3d_polygon_loop, window_left) == 64 && __builtin_offsetof(jo_3d_polygon_loop, window_bottom) == 70,
                "__jo_3d_polygon_loop: offset of the window");
 _Static_assert(__builtin_offsetof(jo_3d_polygon_loop, pre_clipping) == 60, "__jo_3d_polygon_loop: offset of pre_clipping");
@@ -10507,15 +10749,15 @@ _Static_assert(__builtin_offsetof(jo_3d_polygon_loop, attributes) == 80 && __bui
                "__jo_3d_polygon_loop: offsets of the light");
 _Static_assert(__builtin_offsetof(jo_3d_polygon_loop, mirror) == 104, "__jo_3d_polygon_loop: offset of mirror");
 #ifdef JO_COMPILE_WITH_3D_CEL_SHADING_SUPPORT
-_Static_assert(__builtin_offsetof(jo_3d_polygon_loop, light_bands) == 108, "__jo_3d_polygon_loop: offset of light_bands");
+_Static_assert(__builtin_offsetof(jo_3d_polygon_loop, light_bands) == 112, "__jo_3d_polygon_loop: offset of light_bands");
 #endif
 /* The light in the assembly loop (label 42, as jo_3d_apply_light()): the layout of its context, the values it tests */
 _Static_assert(__builtin_offsetof(jo_3d_light_context, ready) == 0 && __builtin_offsetof(jo_3d_light_context, uniform_scale) == 1 &&
                sizeof(bool) == 1 && __builtin_offsetof(jo_3d_light_context, light) == 4 &&
                __builtin_offsetof(jo_3d_light_context, inverse_scale) == 16, "__jo_3d_polygon_loop: the light context");
 #endif
-_Static_assert(JO_3D_USE_LIGHT == 8 && JO_3D_USE_PALETTE == 32 && JO_3D_USE_TEXTURE == 4 && JO_3D_LIGHT_IN_DETAIL == 64,
-               "__jo_3d_polygon_loop: the sort flags");
+_Static_assert(JO_3D_USE_LIGHT == 8 && JO_3D_USE_PALETTE == 32 && JO_3D_USE_TEXTURE == 4 && JO_3D_LIGHT_IN_DETAIL == 64 &&
+               JO_3D_UNIT_NORMAL == 128, "__jo_3d_polygon_loop: the sort flags");
 _Static_assert(JO_VDP1_COLOR_MODE_MASK == 0x38 && JO_VDP1_COLOR_MODE_RGB == 0x28 && JO_VDP1_COLOR_MODE_16_LOOKUP == 0x08 &&
                JO_VDP1_COLOR_MODE_16_BANK == 0 && JO_COLOR_SATURN_MSB == 0x8000 && JO_VDP1_COLOR_CALC_MASK == 7 &&
                JO_VDP1_COLOR_CALC_GOURAUD == 4 && JO_DIV_BY_8(JO_VDP1_LIGHT_TABLE_OFFSET) == 0xFFE0 &&
@@ -11037,6 +11279,14 @@ static unsigned int                         jo_3d_environment_tile(jo_3d_draw_st
     return (((__jo_sprite_def[e->sprite].adr + (unsigned int)(j * e->tiles + i) * e->tile_step) << 16) | e->tile_size);
 }
 
+void                                        jo_3d_mesh_normals_changed(jo_3d_mesh * const mesh)
+{
+    unsigned int                            k;
+
+    for (JO_ZERO(k); k < mesh->data.polygon_count; ++k)
+        mesh->data.attributes[k].sort &= (unsigned char)~JO_3D_UNIT_NORMAL;
+}
+
 void                                        jo_3d_compute_mesh_normals(jo_3d_mesh * const mesh)
 {
     jo_3d_polygon                           *p;
@@ -11048,6 +11298,7 @@ void                                        jo_3d_compute_mesh_normals(jo_3d_mes
     unsigned int                            k;
     int                                     c;
 
+    jo_3d_mesh_normals_changed(mesh);
     for (JO_ZERO(k), p = mesh->data.polygons; k < mesh->data.polygon_count; ++k, ++p)
     {
         for (JO_ZERO(c); c < 4; ++c)
@@ -11639,6 +11890,7 @@ void                                        jo_3d_draw_environment_reflection(co
     jo_3d_render_to_image_begin();
     jo_3d_push_matrix();
     {
+        JO_3D_CURRENT_ROTATION = false;
         for (JO_ZERO(k); k < 3; ++k)
         {
             JO_3D_CURRENT_MATRIX[k][0] = e->basis[0][k];
@@ -12142,6 +12394,37 @@ void __attribute__((noinline, used, externally_visible)) __jo_3d_light_command(c
     jo_profile_end(JO_PROFILE_3D_LIGHT);
 }
 
+/** @brief Prepare the light of the object drawn by the assembly loop: at its first lit polygon, which the loop then lights
+ *  itself as the next ones (the C function lit it: __jo_3d_light_command(), about 10 microseconds per lit object)
+ *  @param context The light of the object (not ready)
+ *  @remarks Called by the assembly loop: not static (not inlined, kept by the link time optimization)
+ */
+void __attribute__((noinline, used, externally_visible)) __jo_3d_loop_prepare_light(jo_3d_light_context * const context)
+{
+    jo_profile_begin(JO_PROFILE_3D_LIGHT);
+    jo_3d_prepare_light(context, context->matrix);
+    jo_profile_end(JO_PROFILE_3D_LIGHT);
+}
+
+/** @brief The light of the object of the polygon loop, asked by its first lit texture of the fast path: prepared if it is
+ *  not, then jo_3d_polygon_loop.lit says how its polygons are lit (never 0 after this call) */
+JO_3D_HOT_CODE(04) void __attribute__((noinline, used, externally_visible)) __jo_3d_loop_lit(jo_3d_polygon_loop * const k)
+{
+    jo_3d_light_context                     *context;
+
+    context = k->light;
+    if (!context->ready)
+    {
+        jo_profile_begin(JO_PROFILE_3D_LIGHT);
+        jo_3d_prepare_light_of_rotation(context);
+        jo_profile_end(JO_PROFILE_3D_LIGHT);
+    }
+    if (!context->uniform_scale || k->hires)
+        k->lit = JO_3D_LIT_GENERAL;
+    else
+        k->lit = context->inverse_scale == JO_FIXED_1 ? JO_3D_LIT_UNIT_SCALE : JO_3D_LIT_SIMPLE;
+}
+
 /** @brief Loop of the polygons of a range (assembly, see above)
  *  @param k Parameters (k->end: the end of the indexes, k->index_stride: the bytes from a polygon to the next one)
  *  @param indexes The 4 vertex indexes of the first polygon (in the polygon, or apart: see jo_3d_set_polygon_indexes())
@@ -12239,7 +12522,7 @@ __asm__(
 "    mov r0, r3\n"
 "39:\n"
 "    .endm\n"
-"    .text\n"
+"    .pushsection .text.jo_hot.05,\"ax\",@progbits\n"
 "    .align 2\n"
 "    .global ___jo_3d_polygon_loop\n"
 "___jo_3d_polygon_loop:\n"
@@ -12510,25 +12793,11 @@ __asm__(
      /* (a texture drawn as a grid, JO_3D_TEXTURE_GRID: always the slow path, see jo_3d_emit_grid()) */
 "67: tst #4, r0\n"
 "    bf 53b\n"
-"    mov r1, r0\n"                      /* (sprite x 4: the pointer to its tiles, see __jo_3d_tiles) */
-"    shll2 r0\n"
-"    mov.l 20f, r1\n"
-"    mov.l @(r0, r1), r1\n"             /* r1: the tiles of the texture (jo_3d_texture_tiles), none: __jo_3d_no_tiles */
-"    tst r1, r1\n"
-"    bf 67f\n"
-"    mov.l 24f, r1\n"
-"67:\n"
-     /* (the polygons farther than the depth of the tiles are not drawn in parts, see jo_3d_set_texture_subdivision_depth():
-      * fast path (the label 2: the sort key). 0: all the polygons. They went to the slow path (the label 8) before:
-      * about 260 polygons per frame of a big scene emitted by the C code, about 3 ms on each CPU) */
-"    mov.l @(8, r1), r0\n"
-"    tst r0, r0\n"
-"    bt 1f\n"
-"    mov.l @r15, r1\n"                  /* minimum depth */
-"    cmp/gt r0, r1\n"
-"    bt 2f\n"
-     /* (maximum depth (r1), only when it is needed: here and for JO_3D_SORT_MAX) */
-"1:  mov.l @(4, r4), r1\n"
+     /* (spread in depth, max - min > min / 8: only then its tiles are looked at. Most polygons are not: they went through
+      * the pointer to the tiles of their texture and its depth before this test, 12 instructions for nothing)
+      * (maximum depth (r1), only when it is needed: here and for JO_3D_SORT_MAX) */
+"    mov r1, r11\n"                     /* (the sprite kept) */
+"    mov.l @(4, r4), r1\n"
 "    mov.l @(4, r5), r0\n"
 "    mov.l @(4, r6), r2\n"
 "    mov.l @(4, r7), r3\n"
@@ -12548,7 +12817,24 @@ __asm__(
 "    shlr r0\n"
 "    cmp/gt r1, r0\n"
 "    bt 2f\n"
-"    bra 50f\n"                         /* (spread: drawn in parts or not, see the label 50) */
+"    mov r11, r0\n"                     /* (sprite x 4: the pointer to its tiles, see __jo_3d_tiles) */
+"    shll2 r0\n"
+"    mov.l 20f, r1\n"
+"    mov.l @(r0, r1), r1\n"             /* r1: the tiles of the texture (jo_3d_texture_tiles), none: __jo_3d_no_tiles */
+"    tst r1, r1\n"
+"    bf 67f\n"
+"    mov.l 24f, r1\n"
+"67:\n"
+     /* (the polygons farther than the depth of the tiles are not drawn in parts, see jo_3d_set_texture_subdivision_depth():
+      * fast path (the label 2: the sort key). 0: all the polygons. They went to the slow path (the label 8) before:
+      * about 260 polygons per frame of a big scene emitted by the C code, about 3 ms on each CPU) */
+"    mov.l @(8, r1), r0\n"
+"    tst r0, r0\n"
+"    bt 1f\n"
+"    mov.l @r15, r1\n"                  /* minimum depth */
+"    cmp/gt r0, r1\n"
+"    bt 2f\n"
+"1:  bra 50f\n"                         /* (spread: drawn in parts or not, see the label 50) */
 "    nop\n"
 "69: bra 8b\n"                         /* (the slow path, for the conditional branches below: out of their reach) */
 "    nop\n"
@@ -12788,14 +13074,13 @@ __asm__(
 "    mov.w @(6, r9), r0\n"
 "    extu.w r0, r0\n"
 "    or r0, r11\n"
-"    mov.l r11, @(4, r13)\n"
 "    mov.b @(1, r9), r0\n"
 "    tst #8, r0\n"
 "    bf 42f\n"
 "    bra 9b\n"
-"    nop\n"
-     /* lit polygon: out of line (the literals above stay in reach) */
-"42: bra 66f\n"
+"    mov.l r11, @(4, r13)\n"
+     /* lit polygon: out of line (the literals above stay in reach), its draw mode and its color (r11) not written yet */
+"42: bra 75f\n"
 "    nop\n"
 "    .align 2\n"
 "20: .long ___jo_3d_tiles\n"
@@ -12807,6 +13092,139 @@ __asm__(
 "25: .long ___jo_sprite_def\n"
 "26: .long ___jo_3d_loop_polygon_slow\n"
 "29: .long ___jo_3d_high_speed_shrink\n"
+     /* lit polygon (JO_3D_USE_LIGHT), the usual case first: a texture with a gouraud table (RGB or 16 colors lookup table, not
+        a shadow), an object whose light is simple (jo_3d_polygon_loop.lit: its light ready, its scale uniform, not in high
+        resolution), a unit normal. The same level as below (16 + (min(|d|, 1) x 16 - 1) >> 16, a texture is lit on both
+        sides) and the draw mode written once with the gouraud. Any other case: the draw mode written, then the general way
+        (66). r0: the options of the attribute, r11: the draw mode and the color of the command.
+        The normal is measured once: JO_3D_UNIT_NORMAL is set in the options of the attribute, until
+        jo_3d_mesh_normals_changed(). It is 12 bytes before the vertex indexes of the polygon (r8), or found from the
+        attribute when the indexes are apart */
+"75: and #36, r0\n"
+"    cmp/eq #4, r0\n"
+"    bf 76f\n"
+"    swap.w r11, r0\n"
+"    mov r0, r1\n"
+"    and #56, r0\n"
+"    cmp/eq #40, r0\n"
+"    bt 1f\n"
+"    cmp/eq #8, r0\n"
+"    bf 76f\n"
+"1:  mov r1, r0\n"
+"    and #7, r0\n"
+"    cmp/eq #1, r0\n"
+"    bt 76f\n"
+"78: mov #108, r0\n"
+"    mov.l @(r0, r14), r3\n"
+"    cmp/pl r3\n"
+"    bf 77f\n"
+"    mov.l @(16, r15), r0\n"
+"    cmp/eq #20, r0\n"
+"    bf 79f\n"
+"    mov r8, r2\n"
+"    add #-12, r2\n"
+"80: mov.b @(1, r9), r0\n"
+"    tst #128, r0\n"
+"    bt 82f\n"
+"83: mov #84, r0\n"
+"    mov.l @(r0, r14), r7\n"
+"    mov r7, r4\n"
+"    add #4, r4\n"
+"    clrmac\n"
+"    mac.l @r2+, @r4+\n"
+"    mac.l @r2+, @r4+\n"
+"    mac.l @r2+, @r4+\n"
+"    sts mach, r5\n"
+"    sts macl, r6\n"
+"    xtrct r5, r6\n"
+"    mov r3, r0\n"                      /* (JO_3D_LIT_UNIT_SCALE: the product by the inverse of the scale changes nothing) */
+"    cmp/eq #2, r0\n"
+"    bt 1f\n"
+"    mov.l @(16, r7), r1\n"
+"    dmuls.l r1, r6\n"
+"    sts mach, r5\n"
+"    sts macl, r6\n"
+"    xtrct r5, r6\n"
+"1:  cmp/pz r6\n"
+"    bt 1f\n"
+"    neg r6, r6\n"
+"1:  mov #1, r1\n"
+"    shll16 r1\n"
+"    cmp/gt r1, r6\n"
+"    bf 1f\n"
+"    mov r1, r6\n"
+"1:  tst r6, r6\n"
+"    bt 1f\n"
+"    add #-1, r6\n"
+"1:  shlr8 r6\n"
+"    shlr2 r6\n"
+"    shlr2 r6\n"
+#ifdef JO_COMPILE_WITH_3D_CEL_SHADING_SUPPORT
+"    mov #112, r0\n"
+"    mov.l @(r0, r14), r1\n"
+"    mov r6, r0\n"
+"    add #16, r0\n"
+"    mov.b @(r0, r1), r6\n"
+"    add #-16, r6\n"
+#endif
+     /* (the gouraud in the draw mode: the half transparency or the half luminance kept) */
+"    swap.w r11, r0\n"
+"    or #4, r0\n"
+"    tst #2, r0\n"
+"    bf 1f\n"
+"    mov #-2, r1\n"
+"    and r1, r0\n"
+"1:  swap.w r0, r11\n"
+"    mov.l r11, @(4, r13)\n"
+"    mov r6, r0\n"
+"    add #-16, r0\n"
+"    bra 9b\n"
+"    mov.w r0, @(28, r13)\n"
+     /* (the light of the object not asked yet: __jo_3d_loop_lit(); not simple: the general way) */
+"77: tst r3, r3\n"
+"    bf 76f\n"
+"    mov.l 84f, r0\n"
+"    jsr @r0\n"
+"    mov r14, r4\n"
+"    bra 78b\n"
+"    nop\n"
+     /* (the vertex indexes apart: the polygon of the attribute, polygons + (a - attributes) x 5 / 3) */
+"79: mov #80, r0\n"
+"    mov.l @(r0, r14), r1\n"
+"    mov r9, r2\n"
+"    sub r1, r2\n"
+"    mov.l 46f, r1\n"
+"    mul.l r1, r2\n"
+"    sts macl, r2\n"
+"    mov #76, r0\n"
+"    mov.l @(r0, r14), r1\n"
+"    bra 80b\n"
+"    add r1, r2\n"
+     /* (a normal not measured yet: a unit vector (jo_3d_is_unit_normal()) when |n|^2 + 2^24 - 2^32 is in [0, 0x0201FFFF]) */
+"82: mov r2, r1\n"
+"    mov r2, r4\n"
+"    clrmac\n"
+"    mac.l @r1+, @r4+\n"
+"    mac.l @r1+, @r4+\n"
+"    mac.l @r1+, @r4+\n"
+"    sts mach, r5\n"
+"    sts macl, r6\n"
+"    mov.l 47f, r0\n"
+"    clrt\n"
+"    addc r0, r6\n"
+"    mov #0, r0\n"
+"    addc r0, r5\n"
+"    mov r5, r0\n"
+"    cmp/eq #1, r0\n"
+"    bf 76f\n"
+"    mov.l 48f, r0\n"
+"    cmp/hi r0, r6\n"
+"    bt 76f\n"
+"    mov.b @(1, r9), r0\n"
+"    or #128, r0\n"
+"    bra 83b\n"
+"    mov.b r0, @(1, r9)\n"
+"76: mov.l r11, @(4, r13)\n"
      /* lit polygon (JO_3D_USE_LIGHT): lit here as jo_3d_apply_light() when the light context of the object is ready, its scale
         uniform and the normal a unit vector (the usual case), else by __jo_3d_light_command(k, command, attribute). r11:
         sort, r12: the color mode, r7: the light context, r2: the polygon, r3: the level of the light (0 to 31) */
@@ -12832,7 +13250,7 @@ __asm__(
 "    mov.l @(r0, r14), r7\n"
 "    mov.b @r7, r0\n"
 "    tst r0, r0\n"
-"    bt 45f\n"
+"    bt 67f\n"
 "    mov.b @(1, r7), r0\n"
 "    tst r0, r0\n"
 "    bt 45f\n"
@@ -12875,6 +13293,12 @@ __asm__(
 "    jsr @r0\n"
 "    nop\n"
 "43: bra 9b\n"
+"    nop\n"
+     /* the first lit polygon of the object: its light prepared (__jo_3d_loop_prepare_light()), then lit here */
+"67: mov.l 68f, r0\n"
+"    jsr @r0\n"
+"    mov r7, r4\n"
+"    bra 44b\n"
 "    nop\n"
      /* d = (n . l) x the inverse of the scale (jo_fixed_dot(), jo_fixed_mult()), within [-1, 1]; a texture is lit on both
         sides (d <= 0) */
@@ -12929,7 +13353,7 @@ __asm__(
 "1:\n"
 #ifdef JO_COMPILE_WITH_3D_CEL_SHADING_SUPPORT
      /* cel shading: the level of its band (jo_3d_polygon_loop.light_bands, see jo_3d_set_light_bands()) */
-"    mov #108, r0\n"
+"    mov #112, r0\n"
 "    mov.l @(r0, r14), r1\n"
 "    mov r3, r0\n"
 "    mov.b @(r0, r1), r3\n"
@@ -13029,6 +13453,8 @@ __asm__(
 "47: .long 0x01000000\n"
 "48: .long 0x0201FFFF\n"
 "49: .long ___jo_3d_light_command\n"
+"68: .long ___jo_3d_loop_prepare_light\n"
+"84: .long ___jo_3d_loop_lit\n"
      /* --- an untextured polygon: its vertices rotated by one when the VDP1 draws it faster (see the label 7) */
 "40: mov.l @r4, r4\n"
 "    mov.l @r5, r5\n"
@@ -13124,7 +13550,20 @@ __asm__(
 "57:\n"
      /* (the budget of the subdivisions of the frame spent: drawn as one, the fast path, see jo_3d_subdivision_level()) */
 "    mov.l @(56, r14), r0\n"
-"    tst r0, r0\n"
+"    cmp/eq #2, r0\n"                   /* (JO_3D_SUBDIVISION_NOT_KNOWN: asked once per object, the 4 vertices kept) */
+"    bf 1f\n"
+"    mov.l r4, @-r15\n"
+"    mov.l r5, @-r15\n"
+"    mov.l r6, @-r15\n"
+"    mov.l r7, @-r15\n"
+"    mov.l 81f, r0\n"
+"    jsr @r0\n"
+"    mov r14, r4\n"
+"    mov.l @r15+, r7\n"
+"    mov.l @r15+, r6\n"
+"    mov.l @r15+, r5\n"
+"    mov.l @r15+, r4\n"
+"1:  tst r0, r0\n"
 "    bt 60f\n"                           /* (55 is out of reach of a conditional branch) */
 "    bra 55f\n"
 "    nop\n"
@@ -13256,6 +13695,8 @@ __asm__(
 "73: .long ___jo_3d_previous_key\n"
 "51: .long ___jo_3d_tiles\n"
 "28: .long ___jo_3d_no_tiles\n"
+"81: .long ___jo_3d_loop_subdivision_budget\n"
+"    .popsection\n"
 );
 #endif
 
@@ -13334,6 +13775,163 @@ static __attribute__((noinline)) void       jo_3d_not_drawn(jo_3d_cpu_context * 
         ctx->previous_polygon_z = JO_3D_NO_PREVIOUS_KEY;
 }
 
+/** @brief Polygons of a mesh from which its points are tested together: all of them out of the screen on the same side,
+ *  no polygon is read */
+# define JO_3D_MESH_REJECTION_POLYGONS      (16)
+
+/** @brief The size of the area where a window draws (a clipped window of windows apart is a screen of its own: its
+ *  rectangle, see jo_3d_window_clip()) */
+/** @brief Right of the area of a window that is not on the screen (apart from the code run for each object) */
+static __attribute__((noinline)) int        jo_3d_window_area_right(const int window)
+{
+    return (__jo_vdp1_window_area_right(window));
+}
+
+/** @brief Bottom of the area of a window that is not on the screen (apart from the code run for each object) */
+static __attribute__((noinline)) int        jo_3d_window_area_bottom(const int window)
+{
+    return (__jo_vdp1_window_area_bottom(window));
+}
+
+static  __jo_force_inline void              jo_3d_window_size(const jo_vdp1_window * const w, const int window, int * const right, int * const bottom)
+{
+    *right = w->screen ? w->right - w->left : jo_3d_window_area_right(window);
+    *bottom = w->screen ? w->bottom - w->top : jo_3d_window_area_bottom(window);
+}
+
+/** @brief The parameters of the polygon loop that come from the window and from the settings of a CPU (the same for all
+ *  the objects drawn with them) */
+static  __jo_force_inline void              jo_3d_set_loop_view(jo_3d_cpu_context * const ctx, jo_vdp1_window * const w, const jo_fixed near_z,
+                                                                const int right, const int bottom, jo_3d_draw_state * const state,
+                                                                jo_3d_polygon_loop * const loop, jo_3d_light_context * const light,
+                                                                jo_3d_clip_context * const clip)
+{
+    state->ctx = ctx;
+    state->near_z = near_z;
+    state->w = w;
+    light->direction = ctx->light_direction;
+    // Computed when a polygon must be clipped (initialized for the compiler: -Wmaybe-uninitialized)
+    clip->inverse_pd = 0;
+    clip->planes[0] = 0;
+    clip->planes[1] = 0;
+    clip->planes[2] = 0;
+    clip->planes[3] = 0;
+    state->right = right;
+    state->bottom = bottom;
+    state->light = light;
+    state->clip = clip;
+    loop->vertices = ctx->vertices;
+    loop->zlimit = w->zlimit;
+    loop->clip_mode = ctx->clip_mode;
+    loop->displayed = ctx->displayed_polygon_count;
+    loop->previous_z = &ctx->previous_polygon_z;
+    loop->state = state;
+    loop->light = light;
+    loop->palette_light_levels = __jo_3d_palette_light_levels;
+    loop->palette_light_stride = __jo_3d_palette_light_stride;
+    loop->light_clamp = jo_3d_light_clamp;
+    loop->hires = __jo_screen.hires ? 1 : 0;
+    loop->mirror = ctx->mirror ? JO_3D_LOOP_MIRRORED : 0;
+#ifdef JO_COMPILE_WITH_3D_CEL_SHADING_SUPPORT
+    loop->light_bands = jo_3d_light_bands();
+#endif
+    // (a clipped window (a room seen through a door): the assembly loop drops the polygons out of its rectangle itself.
+    // All the polygons of such a window whose depths are spread went through the slow path, drawn as one polygon by the
+    // C code: 24 per frame from the walkway over a big room, 33 in a laboratory seen through its door; the master CPU
+    // went from 25.5 to 23.8 ms and the slave CPU from 21.7 to 20.1 ms per frame in front of that door)
+    loop->window_left = (short)(w->left - w->origin_x);
+    loop->window_right = (short)(w->right - w->origin_x);
+    loop->window_top = (short)(w->top - w->origin_y);
+    loop->window_bottom = (short)(w->bottom - w->origin_y);
+    loop->pre_clipping = jo_3d_pre_clipping(w);
+}
+
+/** @brief The parameters of the polygon loop that come from the object drawn
+ *  @param gouraud_offset The offset to the copy of its gouraud tables (a tint, the tables of the frame), 0: none
+ */
+static  __jo_force_inline void              jo_3d_set_loop_mesh(jo_3d_cpu_context * const ctx, const jo_3d_polygon_data * const pdata,
+                                                                const unsigned int count, jo_vdp1_command * const commands,
+                                                                unsigned short * const keys, const unsigned int reserved,
+                                                                unsigned int * const used, const unsigned int gouraud_offset,
+                                                                jo_3d_draw_state * const state, jo_3d_polygon_loop * const loop,
+                                                                jo_3d_light_context * const light, jo_3d_clip_context * const clip)
+{
+    light->ready = false;
+    light->matrix = ctx->matrix;
+    light->rotation = ctx->rotation;
+    clip->ready = false;
+    state->polygons = pdata->polygons;
+    state->env_ready = false;
+    loop->count = count;
+    loop->commands = commands;
+    loop->keys = keys;
+    loop->used = used;
+    loop->reserved = reserved;
+    loop->bias = *ctx->depth_bias;
+    loop->gouraud_offset = gouraud_offset;
+    loop->no_subdivision = JO_3D_SUBDIVISION_NOT_KNOWN;
+    JO_ZERO(loop->lit);
+}
+
+/** @brief The budget of the subdivisions for the object of the polygon loop, asked by its first polygon spread in depth
+ *  @return 1 if the polygons that may need parts for the perspective are drawn as one, 0 otherwise
+ *  @remarks The frame nearly full (a room with many polygons near the camera, characters): they stay in the assembly loop,
+ *  drawn as one (the C code of the slow path found that for each one of them, see jo_3d_subdivision_level()). Over
+ *  JO_3D_SUBDIVISION_BUDGET before that, the C code chooses by their depth: see jo_3d_subdivision_spent()
+ */
+unsigned int __attribute__((noinline, used, externally_visible)) __jo_3d_loop_subdivision_budget(jo_3d_polygon_loop * const k)
+{
+    k->no_subdivision = *(volatile bool *)JO_CACHE_THROUGH(&__jo_3d_whole_polygons) ||
+                        jo_3d_frame_command_total(k->state->ctx, *k->used) > JO_3D_NEAR_SUBDIVISION_BUDGET ? 1 : 0;
+    return (k->no_subdivision);
+}
+
+/** @brief The polygons of a mesh that the polygon loop walks next: their vertex indexes (apart, or in the polygons; the loop
+ *  finds the polygon of an attribute from the first ones, see jo_3d_loop_polygon())
+ *  @return The first vertex indexes (for __jo_3d_polygon_loop())
+ */
+static  __jo_force_inline const unsigned char *jo_3d_set_loop_range(jo_3d_polygon_loop * const loop, const jo_3d_polygon_data * const pdata,
+                                                                  const unsigned int * const indexes, const unsigned int first_polygon,
+                                                                  const unsigned int polygon_count)
+{
+    const unsigned char                     *first;
+
+    if (indexes != JO_NULL)
+    {
+        first = (const unsigned char *)(indexes + JO_MULT_BY_2(first_polygon));
+        loop->index_stride = JO_3D_INDEX_STRIDE;
+    }
+    else
+    {
+        first = (const unsigned char *)(pdata->polygons + first_polygon) + JO_3D_POLYGON_INDEX_OFFSET;
+        loop->index_stride = JO_3D_POLYGON_STRIDE;
+    }
+    loop->end = first + polygon_count * loop->index_stride;
+    loop->polygons = pdata->polygons + first_polygon;
+    loop->attributes = pdata->attributes + first_polygon;
+    return (first);
+}
+
+/** @brief Check if all the transformed points of an object are out of the screen on the same side (or behind the camera):
+ *  none of its polygons is drawn. Stops at the first visible point or as soon as the remaining sides disagree
+ *  @param count Points (not 0), all of them just transformed: every code is current
+ */
+static  __jo_force_inline bool              jo_3d_all_points_outside(const jo_3d_cpu_context * const ctx, const unsigned int count)
+{
+    const jo_3d_vertex                      *v = ctx->vertices;
+    unsigned int                            outside = v[0].zc & (JO_3D_CODE_SCREEN | JO_3D_CODE_NEAR);
+    register unsigned int                   i;
+
+    if (outside == 0)
+        return (false);
+    outside &= v[count - 1].zc;
+    for (i = 1; outside != 0 && i + 3 < count - 1; i += 4)
+        outside &= v[i].zc & v[i + 1].zc & v[i + 2].zc & v[i + 3].zc;
+    for (; outside != 0 && i < count - 1; ++i)
+        outside &= v[i].zc;
+    return (outside != 0);
+}
+
 /** @brief Draw the polygons of an object with the state of a CPU
  *  @param ctx State of the CPU (its matrix is used)
  *  @param commands Reserved commands
@@ -13342,6 +13940,92 @@ static __attribute__((noinline)) void       jo_3d_not_drawn(jo_3d_cpu_context * 
  *  @param used Commands used (input and output)
  *  @return false if the command table is full
  */
+/** @brief Transform the vertices that ranges of polygons of a mesh use, from the first one to the last one (apart from the
+ *  code run for each object: see jo_3d_draw_polygons())
+ *  @param first_point The first point of the ranges when the caller knows it (the last one: count - 1), 0: searched
+ *  @return The number of vertices transformed
+ */
+static __attribute__((noinline)) unsigned int jo_3d_transform_used_vertices(jo_3d_cpu_context * const ctx, const jo_3d_polygon_data * const pdata,
+                                                                            const jo_3d_polygon_range * const range,
+                                                                            const jo_3d_polygon_range * const last_range,
+                                                                            const unsigned int first_point, const unsigned int count,
+                                                                            const jo_vdp1_window * const w, const jo_fixed near_z,
+                                                                            const int right, const int bottom)
+{
+    const unsigned int                      *indexes;
+    unsigned int                            i;
+    unsigned int                            lo;
+    unsigned int                            hi;
+    unsigned int                            v;
+    const jo_3d_polygon                     *q;
+    const jo_3d_polygon                     *q_end;
+    jo_3d_vertex                            *base;
+    jo_3d_view_position                     *view;
+
+    // A few polygons of the mesh (half of them at most: a part of a cell, the share of a CPU): only the vertices from the
+    // first one they use to the last one (the vertices of a model are in the order of its polygons: the 2 CPUs drew
+    // parts of the same rooms, each one transformed all their vertices). (More polygons: the search costs more than
+    // the vertices it saves, the chunks of a terrain. Fewer points given by the caller: it knows the points
+    // of its ranges, not searched: the coarse meshes of a ground, the search saved no vertex and read
+    // all their polygons in the slow RAM)
+    indexes = jo_3d_indexes_of(pdata);
+    lo = count;
+    JO_ZERO(hi);
+    // (the first point given by the caller: the points of its ranges known (the chunks of the cells, see
+    // __jo_3d_draw_ranges_from()), not searched: the search read the 4 vertex indexes of each polygon, out of the cache,
+    // 2 % of the time of each CPU in the first person shooter demo)
+    if (first_point > 0)
+    {
+        lo = first_point;
+        hi = count - 1;
+    }
+    else if (indexes != JO_NULL)
+    {
+        const unsigned int                  *x;
+        const unsigned int                  *x_end;
+
+        // (the indexes apart: 2 words per polygon, the first index in the high half)
+        for (JO_ZERO(i); range + i < last_range; ++i)
+            for (x = indexes + JO_MULT_BY_2(range[i].first), x_end = x + JO_MULT_BY_2(range[i].count); x < x_end; ++x)
+            {
+                v = JO_DIV_BY_65536(*x);
+                lo = JO_MIN(lo, v);
+                hi = JO_MAX(hi, v);
+                v = *x & JO_3D_INDEX_LOW_MASK;
+                lo = JO_MIN(lo, v);
+                hi = JO_MAX(hi, v);
+            }
+    }
+    else
+    for (JO_ZERO(i); range + i < last_range; ++i)
+        for (q = pdata->polygons + range[i].first, q_end = q + range[i].count; q < q_end; ++q)
+        {
+            v = q->vertices[0];
+            lo = JO_MIN(lo, v);
+            hi = JO_MAX(hi, v);
+            v = q->vertices[1];
+            lo = JO_MIN(lo, v);
+            hi = JO_MAX(hi, v);
+            v = q->vertices[2];
+            lo = JO_MIN(lo, v);
+            hi = JO_MAX(hi, v);
+            v = q->vertices[3];
+            lo = JO_MIN(lo, v);
+            hi = JO_MAX(hi, v);
+        }
+    hi = JO_MIN(hi, count - 1);
+    if (lo > hi)
+        return (0);
+    base = ctx->vertices;
+    view = ctx->view;
+    ctx->vertices = base + lo;
+    ctx->view = view + lo;
+    jo_3d_transform_vertices(ctx, pdata->points + lo, hi - lo + 1, near_z, JO_3D_WINDOW_CX(w), JO_3D_WINDOW_CY(w), right, bottom);
+    ctx->vertices = base;
+    ctx->view = view;
+    return (hi - lo + 1);
+}
+
 /** @brief Transform the points of an object and emit its polygons
  *  @param ctx CPU context
  *  @param pdata Polygon data
@@ -13356,7 +14040,7 @@ static __attribute__((noinline)) void       jo_3d_not_drawn(jo_3d_cpu_context * 
  *  @return false if the command table is full
  */
 
-static bool                                 jo_3d_draw_polygons(jo_3d_cpu_context * const ctx, const jo_3d_polygon_data * const pdata,
+JO_3D_HOT_CODE(13) static bool                                 jo_3d_draw_polygons(jo_3d_cpu_context * const ctx, const jo_3d_polygon_data * const pdata,
                                                                 const unsigned int first_point, const unsigned int point_count,
                                                                 const jo_3d_polygon_range * const ranges, const int range_count,
                                                                 const int window, jo_vdp1_command * const commands,
@@ -13400,9 +14084,7 @@ static bool                                 jo_3d_draw_polygons(jo_3d_cpu_contex
     ctx->clip_mode = w->clip_mode;
     near_z = *ctx->near_z;
     zlimit = w->zlimit;
-    // (a clipped window of windows apart is a screen of its own: its rectangle, see jo_3d_window_clip())
-    right = w->screen ? w->right - w->left : __jo_vdp1_window_area_right(window);
-    bottom = w->screen ? w->bottom - w->top : __jo_vdp1_window_area_bottom(window);
+    jo_3d_window_size(w, window, &right, &bottom);
     if (ranges == JO_NULL)
     {
         all_polygons.first = 0;
@@ -13425,99 +14107,25 @@ static bool                                 jo_3d_draw_polygons(jo_3d_cpu_contex
     // (the exact view space positions of the vertices of the polygons clipped or drawn in parts, see jo_3d_vertex_view())
     ctx->points = pdata->points;
     ctx->point_count = count;
-    light.ready = false;
-    light.matrix = ctx->matrix;
-    light.direction = ctx->light_direction;
-    clip.ready = false;
-    // Computed when a polygon must be clipped (initialized for the compiler: -Wmaybe-uninitialized)
-    clip.inverse_pd = 0;
-    clip.planes[0] = 0;
-    clip.planes[1] = 0;
-    clip.planes[2] = 0;
-    clip.planes[3] = 0;
     jo_profile_begin(JO_PROFILE_3D_VERTICES);
     if (ctx->point_ranges != JO_NULL)
         jo_3d_transform_point_ranges(ctx, pdata->points, count, near_z, JO_3D_WINDOW_CX(w), JO_3D_WINDOW_CY(w), right, bottom);
     else if (ctx->parts == JO_NULL && (first_point > 0 || (ranges != JO_NULL && count > 0 && JO_MULT_BY_8(polygon_count) <= pdata->polygon_count * 7 &&
         point_count >= pdata->point_count)))
     {
-        // A few polygons of the mesh (half of them at most: a part of a cell, the share of a CPU): only the vertices from the
-        // first one they use to the last one (the vertices of a model are in the order of its polygons: the 2 CPUs drew
-        // parts of the same rooms, each one transformed all their vertices). (More polygons: the search costs more than
-        // the vertices it saves, the chunks of a terrain. Fewer points given by the caller: it knows the points
-        // of its ranges, not searched: the coarse meshes of a ground, the search saved no vertex and read
-        // all their polygons in the slow RAM)
-        unsigned int                        lo;
-        unsigned int                        hi;
-        unsigned int                        v;
-        const jo_3d_polygon                 *q;
-        const jo_3d_polygon                 *q_end;
-        jo_3d_vertex                        *base;
-        jo_3d_view_position                 *view;
+        const unsigned int                  transformed = jo_3d_transform_used_vertices(ctx, pdata, range, last_range, first_point, count, w, near_z,
+                                                                                        right, bottom);
 
-        lo = count;
-        JO_ZERO(hi);
-        // (the first point given by the caller: the points of its ranges known (the chunks of the cells, see
-        // __jo_3d_draw_ranges_from()), not searched: the search read the 4 vertex indexes of each polygon, out of the cache,
-        // 2 % of the time of each CPU in the first person shooter demo)
-        if (first_point > 0)
-        {
-            lo = first_point;
-            hi = count - 1;
-        }
-        else if (indexes != JO_NULL)
-        {
-            const unsigned int              *x;
-            const unsigned int              *x_end;
-
-            // (the indexes apart: 2 words per polygon, the first index in the high half)
-            for (JO_ZERO(i); range + i < last_range; ++i)
-                for (x = indexes + JO_MULT_BY_2(range[i].first), x_end = x + JO_MULT_BY_2(range[i].count); x < x_end; ++x)
-                {
-                    v = JO_DIV_BY_65536(*x);
-                    lo = JO_MIN(lo, v);
-                    hi = JO_MAX(hi, v);
-                    v = *x & JO_3D_INDEX_LOW_MASK;
-                    lo = JO_MIN(lo, v);
-                    hi = JO_MAX(hi, v);
-                }
-        }
-        else
-        for (JO_ZERO(i); range + i < last_range; ++i)
-            for (q = pdata->polygons + range[i].first, q_end = q + range[i].count; q < q_end; ++q)
-            {
-                v = q->vertices[0];
-                lo = JO_MIN(lo, v);
-                hi = JO_MAX(hi, v);
-                v = q->vertices[1];
-                lo = JO_MIN(lo, v);
-                hi = JO_MAX(hi, v);
-                v = q->vertices[2];
-                lo = JO_MIN(lo, v);
-                hi = JO_MAX(hi, v);
-                v = q->vertices[3];
-                lo = JO_MIN(lo, v);
-                hi = JO_MAX(hi, v);
-            }
-        hi = JO_MIN(hi, count - 1);
 #ifdef JO_TEST_SPAN
         if (!ctx->slave)
         {
-            __jo_3d_test_span[0] += lo <= hi ? hi - lo + 1 : 0;
+            __jo_3d_test_span[0] += transformed;
             __jo_3d_test_span[1] += polygon_count;
             __jo_3d_test_span[2] += count;
         }
+#else
+        JO_UNUSED_ARG(transformed);
 #endif
-        if (lo <= hi)
-        {
-            base = ctx->vertices;
-            view = ctx->view;
-            ctx->vertices = base + lo;
-            ctx->view = view + lo;
-            jo_3d_transform_vertices(ctx, pdata->points + lo, hi - lo + 1, near_z, JO_3D_WINDOW_CX(w), JO_3D_WINDOW_CY(w), right, bottom);
-            ctx->vertices = base;
-            ctx->view = view;
-        }
     }
     else if (ctx->parts == JO_NULL)
     {
@@ -13542,58 +14150,15 @@ static bool                                 jo_3d_draw_polygons(jo_3d_cpu_contex
     jo_profile_begin(JO_PROFILE_3D_POLYGONS);
     // Polygons (a clipped polygon can use several commands): the common ones by the assembly loop, the others by
     // __jo_3d_draw_polygon_slow()
-    state.ctx = ctx;
-    state.near_z = near_z;
-    state.w = w;
-    state.right = right;
-    state.bottom = bottom;
-    state.light = &light;
-    state.clip = &clip;
-    state.polygons = pdata->polygons;
-    state.env_ready = false;
-    loop.vertices = ctx->vertices;
+    jo_3d_set_loop_view(ctx, w, near_z, right, bottom, &state, &loop, &light, &clip);
     loop.zlimit = zlimit;
-    loop.count = count;
-    loop.commands = commands;
-    loop.keys = keys;
-    loop.used = used;
-    loop.reserved = reserved;
-    loop.bias = *ctx->depth_bias;
-    loop.clip_mode = ctx->clip_mode;
-    loop.displayed = ctx->displayed_polygon_count;
-    loop.previous_z = &ctx->previous_polygon_z;
-    loop.state = &state;
-    loop.light = &light;
-    loop.palette_light_levels = __jo_3d_palette_light_levels;
-    loop.palette_light_stride = __jo_3d_palette_light_stride;
-    loop.light_clamp = jo_3d_light_clamp;
-    loop.hires = __jo_screen.hires ? 1 : 0;
-    loop.mirror = ctx->mirror ? JO_3D_LOOP_MIRRORED : 0;
-#ifdef JO_COMPILE_WITH_3D_CEL_SHADING_SUPPORT
-    loop.light_bands = jo_3d_light_bands();
-#endif
     // (a tint: the tinted copy of the gouraud tables of the object, see jo_3d_set_tint(); both loops add the offset. The
     // tinted objects went through the C loop: the characters of a lit room, 19 microseconds per polygon instead of 5)
     ctx->gouraud_offset = ctx->slave ? jo_3d_slave_tint_offset(pdata) : jo_3d_tint_offset(pdata);
     // (no tint: the copy of the tables of this frame, a mesh lit by point lights, see __jo_3d_gouraud_frame_offset)
     if (ctx->gouraud_offset == 0 && __jo_3d_gouraud_frame_offset != JO_NULL)
         ctx->gouraud_offset = __jo_3d_gouraud_frame_offset(pdata);
-    loop.gouraud_offset = ctx->gouraud_offset;
-    // (the frame nearly full (a room with many polygons near the camera, characters): the polygons that may need parts for
-    // the perspective stay in the assembly loop, drawn as one (the C code of the slow path found that for each one of them,
-    // see jo_3d_subdivision_level()). Over JO_3D_SUBDIVISION_BUDGET before that, the C code chooses by their depth: see
-    // jo_3d_subdivision_spent())
-    loop.no_subdivision = *(volatile bool *)JO_CACHE_THROUGH(&__jo_3d_whole_polygons) ||
-                          jo_3d_frame_command_total(ctx, *used) > JO_3D_NEAR_SUBDIVISION_BUDGET ? 1 : 0;
-    // (a clipped window (a room seen through a door): the assembly loop drops the polygons out of its rectangle itself.
-    // All the polygons of such a window whose depths are spread went through the slow path, drawn as one polygon by the
-    // C code: 24 per frame from the walkway over a big room, 33 in a laboratory seen through its door; the master CPU
-    // went from 25.5 to 23.8 ms and the slave CPU from 21.7 to 20.1 ms per frame in front of that door)
-    loop.window_left = (short)(w->left - w->origin_x);
-    loop.window_right = (short)(w->right - w->origin_x);
-    loop.window_top = (short)(w->top - w->origin_y);
-    loop.window_bottom = (short)(w->bottom - w->origin_y);
-    loop.pre_clipping = jo_3d_pre_clipping(w);
+    jo_3d_set_loop_mesh(ctx, pdata, count, commands, keys, reserved, used, ctx->gouraud_offset, &state, &loop, &light, &clip);
     // (an environment map: the tile of each polygon is chosen by the C loop)
     ctx->environment = jo_3d_environment_of(pdata);
     fast = ctx->front_shift < 0 && ctx->forced_key < 0 && ctx->texture_words == 0 && ctx->environment < 0;
@@ -13619,25 +14184,11 @@ static bool                                 jo_3d_draw_polygons(jo_3d_cpu_contex
     if (__jo_profile_pixels)
         fast = false;
 #endif
-    // Lift the assembly loop's common-plane rejection (mask 47) to the whole mesh.
-    // Only a full transform guarantees that every outcode is current. Stop at the
-    // first visible point or as soon as the remaining common planes disagree.
-    if (fast && polygon_count >= 16 && count != 0 && ranges == JO_NULL && first_point == 0 && ctx->parts == JO_NULL)
-    {
-        const jo_3d_vertex                  *v = ctx->vertices;
-        unsigned int                        outside = v[0].zc & (JO_3D_CODE_SCREEN | JO_3D_CODE_NEAR);
-
-        if (outside != 0)
-        {
-            outside &= v[count - 1].zc;
-            for (i = 1; outside != 0 && i + 3 < count - 1; i += 4)
-                outside &= v[i].zc & v[i + 1].zc & v[i + 2].zc & v[i + 3].zc;
-            for (; outside != 0 && i < count - 1; ++i)
-                outside &= v[i].zc;
-            if (outside != 0)
-                range = last_range;
-        }
-    }
+    // (the common-plane rejection of the assembly loop for the whole mesh. Only a full transform guarantees that every
+    // outcode is current)
+    if (fast && polygon_count >= JO_3D_MESH_REJECTION_POLYGONS && count != 0 && ranges == JO_NULL && first_point == 0 && ctx->parts == JO_NULL &&
+        jo_3d_all_points_outside(ctx, count))
+        range = last_range;
     for (; range < last_range; ++range)
     {
         p = pdata->polygons + range->first;
@@ -13649,21 +14200,7 @@ static bool                                 jo_3d_draw_polygons(jo_3d_cpu_contex
             const unsigned int              before = *used;
 #endif
 
-            // (the loop walks the vertex indexes: apart, or in the polygons; it finds the polygon of an attribute from the
-            // first ones of the range, see jo_3d_loop_polygon())
-            if (indexes != JO_NULL)
-            {
-                first = (const unsigned char *)(indexes + JO_MULT_BY_2(range->first));
-                loop.index_stride = JO_3D_INDEX_STRIDE;
-            }
-            else
-            {
-                first = (const unsigned char *)p + JO_3D_POLYGON_INDEX_OFFSET;
-                loop.index_stride = JO_3D_POLYGON_STRIDE;
-            }
-            loop.end = first + range->count * loop.index_stride;
-            loop.polygons = p;
-            loop.attributes = a;
+            first = jo_3d_set_loop_range(&loop, pdata, indexes, range->first, range->count);
             if (!__jo_3d_polygon_loop(&loop, first, a))
             {
                 ctx->gouraud_offset = 0;
@@ -14099,7 +14636,16 @@ const jo_color                              *(*__jo_3d_light_detail_grid)(const 
 static const jo_3d_polygon_data             *__jo_3d_outline_last_drawn = JO_NULL;
 #endif
 
-bool                                        __jo_3d_draw_ranges_from(const jo_3d_polygon_data * pdata, const unsigned int first_point,
+#ifdef JO_COMPILE_WITH_DUAL_CPU_SUPPORT
+struct jo_3d_batch_data;
+static struct jo_3d_batch_data              *jo_3d_kept_view_get(const unsigned int point_count);
+static bool                                 jo_3d_batch_mesh(jo_3d_cpu_context * const ctx, struct jo_3d_batch_data * const batch,
+                                                             const jo_3d_polygon_data * const pdata, jo_vdp1_command * const commands,
+                                                             unsigned short * const keys, const unsigned int reserved,
+                                                             unsigned int * const used);
+#endif
+
+JO_3D_HOT_CODE(02) bool                                        __jo_3d_draw_ranges_from(const jo_3d_polygon_data * pdata, const unsigned int first_point,
                                                                      const unsigned int point_count,
                                                                      const jo_3d_polygon_range * const ranges, const int range_count)
 {
@@ -14108,6 +14654,9 @@ bool                                        __jo_3d_draw_ranges_from(const jo_3d
     unsigned int                            reserved;
     unsigned int                            used;
     bool                                    result;
+#ifdef JO_COMPILE_WITH_DUAL_CPU_SUPPORT
+    struct jo_3d_batch_data                 *kept;
+#endif
 
 #ifdef JO_COMPILE_WITH_3D_CEL_SHADING_SUPPORT
     // (its vertices: those of the master CPU until the next object, see jo_3d_draw_outline())
@@ -14119,8 +14668,14 @@ bool                                        __jo_3d_draw_ranges_from(const jo_3d
     __jo_3d_master.previous_attribute = JO_NULL;
     commands = __jo_vdp1_reserve_commands(JO_3D_RESERVE_ALL_COMMANDS, &keys, &reserved);
     JO_ZERO(used);
-    result = jo_3d_draw_polygons(&__jo_3d_master, pdata, first_point, point_count, ranges, range_count, __jo_vdp1_current_window, commands, keys,
-                                 reserved, &used);
+#ifdef JO_COMPILE_WITH_DUAL_CPU_SUPPORT
+    // (all the polygons of the object, with the view of the object before it: see jo_3d_kept_view)
+    if (ranges == JO_NULL && first_point == 0 && point_count == pdata->point_count && (kept = jo_3d_kept_view_get(point_count)) != JO_NULL)
+        result = jo_3d_batch_mesh(&__jo_3d_master, kept, pdata, commands, keys, reserved, &used);
+    else
+#endif
+        result = jo_3d_draw_polygons(&__jo_3d_master, pdata, first_point, point_count, ranges, range_count, __jo_vdp1_current_window, commands, keys,
+                                     reserved, &used);
     if (used == 0)
         jo_3d_not_drawn(&__jo_3d_master, pdata);
     // (when the command table is full, the commands were committed by jo_3d_emit_polygon())
@@ -14342,21 +14897,21 @@ _Static_assert(JO_3D_SLAVE_MAX_VERTICES >= 64 && JO_3D_SLAVE_MAX_VERTICES <= 655
 static jo_vdp1_command                      __jo_3d_slave_commands[JO_3D_SLAVE_MAX_COMMANDS] __attribute__((aligned(4)));
 static unsigned short                       __jo_3d_slave_keys[JO_3D_SLAVE_MAX_COMMANDS] __attribute__((aligned(4)));
 static unsigned int                         __jo_3d_slave_last_command_count;
-static jo_3d_vertex                         __jo_3d_slave_vertices[JO_3D_SLAVE_MAX_VERTICES];
+static jo_3d_vertex                         __jo_3d_slave_vertices[JO_3D_SLAVE_MAX_VERTICES] JO_3D_HOT_DATA(04);
 static jo_3d_view_position                  __jo_3d_slave_view[JO_3D_SLAVE_MAX_VERTICES];
 # define JO_3D_SLAVE_MATRIX_STACK_DEPTH     (4)
-static jo_3d_matrix                         __jo_3d_slave_matrix[JO_3D_SLAVE_MATRIX_STACK_DEPTH];
-static int                                  __jo_3d_slave_matrix_level;
-static int                                  __jo_3d_slave_depth_bias;
-static int                                  __jo_3d_slave_guard_band;
+static jo_3d_matrix                         __jo_3d_slave_matrix[JO_3D_SLAVE_MATRIX_STACK_DEPTH] JO_3D_HOT_DATA(01);
+static int                                  __jo_3d_slave_matrix_level JO_3D_HOT_DATA(01);
+static int                                  __jo_3d_slave_depth_bias JO_3D_HOT_DATA(01);
+static int                                  __jo_3d_slave_guard_band JO_3D_HOT_DATA(01);
 /** @brief The projection distance and the near clipping distance of the slave CPU (the ones of the master CPU at
  *  jo_3d_slave_begin(): the master CPU changes them while the slave CPU draws, for instance to draw in the transparency layer) */
-static jo_fixed                             __jo_3d_slave_projection_distance;
-static jo_fixed                             __jo_3d_slave_near_z;
-static jo_pos3D_fixed                       __jo_3d_slave_light_direction;
+static jo_fixed                             __jo_3d_slave_projection_distance JO_3D_HOT_DATA(01);
+static jo_fixed                             __jo_3d_slave_near_z JO_3D_HOT_DATA(01);
+static jo_pos3D_fixed                       __jo_3d_slave_light_direction JO_3D_HOT_DATA(01);
 static int                                  __jo_3d_slave_window;
-static unsigned short                       __jo_3d_slave_polygon_count;
-static unsigned short                       __jo_3d_slave_vertice_count;
+static unsigned short                       __jo_3d_slave_polygon_count JO_3D_HOT_DATA(01);
+static unsigned short                       __jo_3d_slave_vertice_count JO_3D_HOT_DATA(01);
 static unsigned short                       __jo_3d_slave_displayed_polygon_count;
 /** @brief The sprite attributes of the master CPU at jo_3d_slave_begin() (it changes them while the slave CPU draws) */
 static jo_sprite_attributes                 __jo_3d_slave_sprite_attributes;
@@ -14366,7 +14921,7 @@ static jo_3d_fade                           __jo_3d_slave_fade;
 /** @brief The fog of the slave CPU (the one of the master CPU at jo_3d_slave_begin()) */
 static jo_3d_fog                            __jo_3d_slave_fog;
 #endif
-static jo_3d_cpu_context                    __jo_3d_slave = {__jo_3d_slave_vertices, JO_3D_SLAVE_MAX_VERTICES, __jo_3d_slave_view, __jo_3d_slave_matrix[0],
+static jo_3d_cpu_context                    __jo_3d_slave JO_3D_HOT_CONTEXT(0) = {__jo_3d_slave_vertices, JO_3D_SLAVE_MAX_VERTICES, __jo_3d_slave_view, __jo_3d_slave_matrix[0],
                                                              JO_3D_NO_PREVIOUS_KEY, -1,
                                                              &__jo_3d_slave_depth_bias, 0, 0, JO_3D_CLIP_GOURAUD_TABLES,
                                                              &__jo_3d_slave_polygon_count, &__jo_3d_slave_vertice_count,
@@ -14379,7 +14934,7 @@ static jo_3d_cpu_context                    __jo_3d_slave = {__jo_3d_slave_verti
 #ifdef JO_COMPILE_WITH_3D_SMOOTH_LIGHT_SUPPORT
                                                              JO_NULL, 0, 0,
 #endif
-                                                             0, 0, JO_NULL, 0, JO_NULL, JO_NULL, false, false, JO_NULL, 0
+                                                             0, 0, JO_NULL, 0, JO_NULL, JO_NULL, false, false, JO_NULL, 0, false
                                                             };
 
 /** @brief A job of the slave CPU: the end of the copy of its commands by its DMA controller (the next job draws in the
@@ -14768,61 +15323,451 @@ int                                         jo_3d_slave_get_command_count(void)
 }
 
 /*
-** The meshes shared by the 2 CPUs (see jo_3d_shared_begin())
+** The meshes shared by the 2 CPUs (see jo_3d_shared_begin()): the master CPU gives a mesh to the slave CPU when the slave
+** CPU has less work waiting than this mesh, and draws the others itself at once. No CPU waits for the other one while
+** there are meshes to draw: the slave CPU starts with the first mesh, while the master CPU still computes the matrices of
+** the next ones
 */
 
-/** @brief Meshes of a list at most (the list full: drawn, then filled again) */
+/** @brief Meshes waiting for the slave CPU at most (a ring: the place of a mesh is free again when it is drawn) */
 # ifndef JO_3D_SHARED_MAX
 #  define JO_3D_SHARED_MAX                  (128)
 # endif
+_Static_assert((JO_3D_SHARED_MAX & (JO_3D_SHARED_MAX - 1)) == 0, "JO_3D_SHARED_MAX: a power of 2");
+/** @brief The count of the other CPU ends: no more mesh given (the master CPU), no more room in the command table (the slave
+ *  CPU). One word read through the cache gives the count and its end */
+# define JO_3D_SHARED_END                   (0x80000000)
+/** @brief The lines of the cache of a mesh given (the slave CPU purges them before it reads the mesh: it kept the mesh that
+ *  was at this place of the ring) */
+# define JO_3D_SHARED_CACHE_LINES           (4)
+/** @brief Meshes that the master CPU draws in one go, taken back from the last ones given (see jo_3d_shared_take_back()).
+ *  Measured with cubes on both CPUs: 3 % more of them from 16 to 32 than with 6 (the code of the drawing stays longer in the
+ *  cache of the master CPU), a quarter less with 48 (over the meshes that can wait, JO_3D_SHARED_BACKLOG_MAX). A quarter
+ *  of a smaller ring: with a burst over the meshes that can wait, the master CPU would never take one back and would wait
+ *  for the slave CPU with the ring full */
+# define JO_3D_SHARED_BURST_MOST            (24)
+# define JO_3D_SHARED_BURST                 (JO_MIN(JO_3D_SHARED_BURST_MOST, JO_DIV_BY_4(JO_3D_SHARED_MAX)))
+/** @brief Meshes left to the slave CPU before the first one taken back: the one it draws and the next one */
+# define JO_3D_SHARED_MARGIN                (2)
+/** @brief Meshes that wait for the slave CPU when the master CPU takes some back: the least, and the most (found while the
+ *  game runs: enough for the slave CPU to draw as long as the master CPU does, see jo_3d_shared_take_back()) */
+# define JO_3D_SHARED_BACKLOG_MIN           (JO_3D_SHARED_BURST + JO_3D_SHARED_MARGIN)
+# define JO_3D_SHARED_BACKLOG_MAX           (JO_DIV_BY_2(JO_3D_SHARED_MAX))
+_Static_assert(JO_3D_SHARED_BACKLOG_MIN <= JO_3D_SHARED_BACKLOG_MAX, "JO_3D_SHARED_MAX: 8 meshes at least");
+/** @brief jo_3d_shared_take_back(): no limit on the points of the meshes taken back */
+# define JO_3D_SHARED_NO_POINT_LIMIT        (0xFFFFFFFF)
 
-/** @brief A mesh of the list: drawn later with the matrix and the depth bias of its call */
+/** @brief A mesh given to the slave CPU: drawn with the matrix and the depth bias of its call */
 typedef struct
 {
     jo_3d_matrix                            matrix;
     jo_3d_mesh                              *mesh;
     int                                     depth_bias;
-    int                                     dropped;    // The command table of the slave CPU was full: drawn by the master CPU
+    unsigned int                            points_before;  // Points of all the meshes given before this one
+    unsigned int                            rotation;       // Its matrix is known as a rotation (see __jo_3d_matrix_rotation)
 }                                           jo_3d_shared_mesh;
+# ifndef JO_PC
+_Static_assert(sizeof(jo_3d_shared_mesh) == JO_SH2_CACHE_LINE_SIZE * JO_3D_SHARED_CACHE_LINES, "jo_3d_shared_mesh: whole lines of the cache");
+# endif
 
-static jo_3d_shared_mesh                    __jo_3d_shared_meshes[JO_3D_SHARED_MAX];
-static int                                  __jo_3d_shared_count = 0;
-static bool                                 __jo_3d_shared_open = false;
-static jo_core_split                        __jo_3d_shared_split;
+static jo_3d_shared_mesh                    __jo_3d_shared_meshes[JO_3D_SHARED_MAX] __attribute__((aligned(JO_SH2_CACHE_LINE_SIZE)));
+/** @brief Meshes given by the master CPU (JO_3D_SHARED_END: no more), meshes taken by the slave CPU (JO_3D_SHARED_END: its
+ *  command table is full); each one read by the other CPU through its cache */
+static unsigned int                         __jo_3d_shared_given JO_3D_HOT_DATA(02) = 0;
+static unsigned int                         __jo_3d_shared_taken = 0;
+/** @brief Points of the meshes given */
+static unsigned int                         __jo_3d_shared_points JO_3D_HOT_DATA(02) = 0;
+static bool                                 __jo_3d_shared_open JO_3D_HOT_DATA(02) = false;
+static bool                                 __jo_3d_shared_started = false;
+/** @brief The master CPU prepared its meshes (at the first one: with the window and the settings of that call) */
+static bool                                 __jo_3d_shared_prepared JO_3D_HOT_DATA(02) = false;
+/** @brief The last mesh went to the slave CPU: a mesh sorted with the one before it (JO_3D_SORT_PREVIOUS) follows it there */
+static bool                                 __jo_3d_shared_last_given JO_3D_HOT_DATA(02) = false;
 
-/** @brief A mesh of the list drawn by the master CPU: its matrix in place of the current one, its depth bias */
+/** @brief What a CPU prepared once for all the meshes of jo_3d_shared_begin(): the parameters of the transformation and of
+ *  the polygon loop that come from its window and from its settings. A mesh then costs only what depends on it
+ *  (jo_3d_batch_mesh()): the general entry (jo_3d_draw_polygons()) prepares them for each object, more time than the
+ *  points and the polygons of a small one */
+typedef struct                              jo_3d_batch_data
+{
+    jo_3d_transform_params                  transform;
+    jo_3d_polygon_loop                      loop;
+    jo_3d_draw_state                        state;
+    jo_3d_light_context                     light;
+    jo_3d_clip_context                      clip;
+    int                                     window;
+    bool                                    ready;      // false: the meshes of this CPU go through the general entry
+}                                           jo_3d_batch;
+
+/** @brief The master CPU, the slave CPU */
+static jo_3d_batch                          __jo_3d_batches[2] JO_3D_HOT_DATA(00);
+
+/** @brief Check if a CPU draws the next object with something of its own, set around the call that draws it or by another
+ *  file: ranges of points, the parts of a skeleton, a front layer, a forced sort key, the tiles of a subdivided polygon,
+ *  gouraud tables of the frame, the pixel count of the profiler; or the fog or the light at the vertices is compiled (their
+ *  commands are finished after the loop)
+ */
+static  __jo_force_inline bool              jo_3d_draws_its_own_way(const jo_3d_cpu_context * const ctx)
+{
+#ifdef JO_3D_FINISH_COMMANDS
+    JO_UNUSED_ARG(ctx);
+    return (true);
+#else
+    if (ctx->point_ranges != JO_NULL || ctx->parts != JO_NULL || ctx->front_shift >= 0 || ctx->forced_key >= 0 || ctx->texture_words != 0 ||
+        __jo_3d_gouraud_frame_offset != JO_NULL)
+        return (true);
+# ifdef JO_COMPILE_WITH_PROFILER_SUPPORT
+    if (__jo_profile_pixels)
+        return (true);
+# endif
+    return (false);
+#endif
+}
+
+/** @brief Check if a setting makes a CPU draw its objects through the general entry: a tint, an environment map, vertex
+ *  indexes apart, the DSP
+ *  @remarks Each function that writes one of them sets __jo_vdp1_view_changed (the view kept by jo_3d_mesh_draw() reads them
+ *  only then, see jo_3d_kept_view_get())
+ */
+static  __jo_force_inline bool              jo_3d_is_set_its_own_way(const jo_3d_cpu_context * const ctx)
+{
+    return (__jo_3d_environment_count != 0 || __jo_3d_index_count != 0 || (ctx->slave ? __jo_3d_slave_tint : __jo_3d_tint) != 0 ||
+            __jo_3d_dsp_cpu == (ctx->slave ? 1 : 0));
+}
+
+/** @brief Check if a CPU draws with nothing that the general entry sets for each object (see jo_3d_draws_its_own_way() and
+ *  jo_3d_is_set_its_own_way()) */
+static  __jo_force_inline bool              jo_3d_batch_possible(const jo_3d_cpu_context * const ctx)
+{
+    return (!jo_3d_draws_its_own_way(ctx) && !jo_3d_is_set_its_own_way(ctx));
+}
+
+/** @brief Prepare the meshes of jo_3d_shared_begin() for a CPU (on this CPU)
+ *  @remarks Not ready when the CPU draws with something that the general entry sets for each object (see
+ *  jo_3d_batch_possible())
+ */
+static void                                 jo_3d_batch_begin(jo_3d_cpu_context * const ctx, jo_3d_batch * const batch, const int window)
+{
+#ifdef JO_3D_FINISH_COMMANDS
+    JO_UNUSED_ARG(ctx);
+    JO_UNUSED_ARG(window);
+    batch->ready = false;
+#else
+    jo_vdp1_window                          *w;
+    jo_fixed                                near_z;
+    int                                     right;
+    int                                     bottom;
+
+    batch->ready = false;
+    if (!jo_3d_batch_possible(ctx))
+        return;
+    w = &__jo_vdp1_windows[window];
+    ctx->clip_mode = w->clip_mode;
+    near_z = *ctx->near_z;
+    jo_3d_window_size(w, window, &right, &bottom);
+    jo_3d_set_transform_view(ctx, &batch->transform, near_z, JO_3D_WINDOW_CX(w), JO_3D_WINDOW_CY(w), right, bottom);
+    jo_3d_set_loop_view(ctx, w, near_z, right, bottom, &batch->state, &batch->loop, &batch->light, &batch->clip);
+    batch->window = window;
+    batch->ready = true;
+#endif
+}
+
+/** @brief Draw a mesh with what jo_3d_batch_begin() prepared: its points, then its polygons by the assembly loop (the same
+ *  loops as jo_3d_draw_polygons())
+ *  @return false if the command table is full
+ */
+JO_3D_HOT_CODE(07) static __attribute__((noinline)) bool       jo_3d_batch_mesh(jo_3d_cpu_context * const ctx, jo_3d_batch * const batch,
+                                                             const jo_3d_polygon_data * const pdata, jo_vdp1_command * const commands,
+                                                             unsigned short * const keys, const unsigned int reserved,
+                                                             unsigned int * const used)
+{
+    const unsigned int                      count = pdata->point_count;
+    bool                                    result;
+
+    *ctx->vertice_count += count;
+    *ctx->polygon_count += pdata->polygon_count;
+    ctx->points = pdata->points;
+    ctx->point_count = count;
+    jo_profile_begin(JO_PROFILE_3D_VERTICES);
+    if (count != 0)
+        jo_3d_transform_with(ctx, pdata->points, count, &batch->transform);
+    jo_profile_end(JO_PROFILE_3D_VERTICES);
+    jo_profile_count(JO_PROFILE_3D_VERTEX_COUNT, count);
+    jo_profile_count(JO_PROFILE_3D_POLYGON_COUNT, pdata->polygon_count);
+    jo_3d_set_loop_mesh(ctx, pdata, count, commands, keys, reserved, used, 0, &batch->state, &batch->loop, &batch->light, &batch->clip);
+    if (pdata->polygon_count >= JO_3D_MESH_REJECTION_POLYGONS && count != 0 && jo_3d_all_points_outside(ctx, count))
+        return (true);
+    jo_profile_begin(JO_PROFILE_3D_POLYGONS);
+    result = __jo_3d_polygon_loop(&batch->loop, jo_3d_set_loop_range(&batch->loop, pdata, JO_NULL, 0, pdata->polygon_count), pdata->attributes);
+    jo_profile_end(JO_PROFILE_3D_POLYGONS);
+    return (result);
+}
+
+/** @brief A window read word by word (see jo_3d_kept_view) */
+typedef int __attribute__((may_alias))      jo_3d_window_word;
+# define JO_3D_WINDOW_WORDS                 (sizeof(jo_vdp1_window) / sizeof(jo_3d_window_word))
+_Static_assert(sizeof(jo_vdp1_window) % sizeof(jo_3d_window_word) == 0, "jo_3d_kept_view: the window is compared word by word");
+
+/** @brief What the master CPU prepared for the meshes drawn one by one (jo_3d_mesh_draw()), kept from a mesh to the next
+ *  one while the window, the projection and the settings it was prepared with are the same: the mesh is then drawn as a
+ *  mesh of jo_3d_shared_begin() by the master CPU (jo_3d_batch_mesh()). Prepared for each mesh by the general entry
+ *  (jo_3d_draw_polygons()), the master CPU ran 149 lines of code and read 80 lines of data for a cube, in a cache of 256
+ *  lines: it reloaded 118 lines for each cube.
+ *  The window, the system clipping area, the size of the screen and the settings that send the objects through the general
+ *  entry (jo_3d_is_set_its_own_way()) are read when one of them was written (__jo_vdp1_view_changed) and at the first object
+ *  of each frame; the other settings, for each object */
+typedef struct
+{
+    jo_3d_batch                             batch;
+    jo_3d_window_word                       window[JO_3D_WINDOW_WORDS];     // (a copy of the window it was prepared with)
+    bool                                    blocked;    // A setting sends the objects through the general entry (until one changes)
+}                                           jo_3d_kept_view;
+
+static jo_3d_kept_view                      __jo_3d_kept_view JO_3D_HOT_DATA(06);
+
+/** @brief Check if the view kept by the master CPU was prepared with the settings of now: all that
+ *  jo_3d_set_transform_view() and jo_3d_set_loop_view() read, apart from the window (see jo_3d_kept_view_window_is_same())
+ *  @param window The current window
+ */
+static  __jo_force_inline bool              jo_3d_kept_view_settings_are_same(const jo_3d_kept_view * const kept, const int window)
+{
+    const jo_3d_batch * const               batch = &kept->batch;
+
+    return (batch->ready && batch->window == window && batch->state.near_z == *__jo_3d_master.near_z &&
+            batch->transform.pd == *__jo_3d_master.projection_distance && batch->transform.guard == *__jo_3d_master.guard_band &&
+            batch->loop.mirror == (__jo_3d_master.mirror ? JO_3D_LOOP_MIRRORED : 0) &&
+            batch->loop.palette_light_levels == __jo_3d_palette_light_levels && batch->loop.palette_light_stride == __jo_3d_palette_light_stride);
+}
+
+/** @brief Check if the view kept by the master CPU was prepared with the window of now: its rectangle, its area (the system
+ *  clipping, the off-screen window) and the resolution of the screen
+ *  @param w The window (window: its index)
+ */
+static  __jo_force_inline bool              jo_3d_kept_view_window_is_same(const jo_3d_kept_view * const kept, const jo_vdp1_window * const w,
+                                                                           const int window)
+{
+    const jo_3d_batch * const               batch = &kept->batch;
+    const jo_3d_window_word * const         words = (const jo_3d_window_word *)w;
+    jo_3d_window_word                       changed;
+    unsigned int                            i;
+
+    for (JO_ZERO(i), JO_ZERO(changed); i < JO_3D_WINDOW_WORDS; ++i)
+        changed |= words[i] ^ kept->window[i];
+    if (changed != 0 || batch->loop.hires != (__jo_screen.hires ? 1U : 0U))
+        return (false);
+    return (w->screen || (batch->transform.right == __jo_vdp1_window_area_right(window) &&
+                          batch->transform.bottom == __jo_vdp1_window_area_bottom(window)));
+}
+
+/** @brief Prepare the view kept by the master CPU if it is not the one of now (apart from the code run for each object)
+ *  @return false if the master CPU draws with something that the general entry sets for each object
+ */
+static __attribute__((noinline)) bool       jo_3d_kept_view_prepare(jo_3d_kept_view * const kept, const int window)
+{
+    const jo_3d_window_word * const         words = (const jo_3d_window_word *)&__jo_vdp1_windows[window];
+    unsigned int                            i;
+
+    __jo_vdp1_view_changed = false;
+    kept->blocked = jo_3d_is_set_its_own_way(&__jo_3d_master);
+    if (kept->blocked)
+        return (false);
+    if (jo_3d_kept_view_settings_are_same(kept, window) && jo_3d_kept_view_window_is_same(kept, &__jo_vdp1_windows[window], window))
+        return (true);
+    jo_3d_batch_begin(&__jo_3d_master, &kept->batch, window);
+    for (JO_ZERO(i); i < JO_3D_WINDOW_WORDS; ++i)
+        kept->window[i] = words[i];
+    return (kept->batch.ready);
+}
+
+#ifdef JO_DEBUG
+/** @brief JO_DEBUG: the view kept is checked for one object out of this number (for each object, the frame of 40 cubes took
+ *  9 % more time: a view out of date stays so for the objects that follow, the check finds it a few objects later) */
+# define JO_3D_KEPT_VIEW_CHECKED_EVERY      (8)
+static unsigned int                         __jo_3d_kept_view_draws = 0;
+
+/** @brief JO_DEBUG: check that the view kept by the master CPU is the one it would prepare now (a setting that
+ *  jo_3d_kept_view_get() doesn't compare; apart from the code run for each object) */
+static __attribute__((noinline)) void       jo_3d_kept_view_check(const jo_3d_kept_view * const kept, const int window)
+{
+    static jo_3d_batch                      now;
+    const jo_3d_batch * const               batch = &kept->batch;
+
+    jo_3d_batch_begin(&__jo_3d_master, &now, window);
+    if (!now.ready || now.transform.near_z != batch->transform.near_z || now.transform.pd != batch->transform.pd ||
+        now.transform.cx != batch->transform.cx || now.transform.cy != batch->transform.cy || now.transform.right != batch->transform.right ||
+        now.transform.bottom != batch->transform.bottom || now.transform.guard != batch->transform.guard ||
+        now.transform.view_delta != batch->transform.view_delta || now.state.ctx != batch->state.ctx || now.state.w != batch->state.w ||
+        now.state.right != batch->state.right || now.state.bottom != batch->state.bottom || now.light.direction != batch->light.direction ||
+        now.loop.vertices != batch->loop.vertices || now.loop.zlimit != batch->loop.zlimit || now.loop.clip_mode != batch->loop.clip_mode ||
+        now.loop.displayed != batch->loop.displayed || now.loop.previous_z != batch->loop.previous_z ||
+        now.loop.palette_light_levels != batch->loop.palette_light_levels || now.loop.palette_light_stride != batch->loop.palette_light_stride ||
+        now.loop.light_clamp != batch->loop.light_clamp || now.loop.hires != batch->loop.hires || now.loop.mirror != batch->loop.mirror ||
+# ifdef JO_COMPILE_WITH_3D_CEL_SHADING_SUPPORT
+        now.loop.light_bands != batch->loop.light_bands ||
+# endif
+        now.loop.window_left != batch->loop.window_left || now.loop.window_right != batch->loop.window_right ||
+        now.loop.window_top != batch->loop.window_top || now.loop.window_bottom != batch->loop.window_bottom ||
+        now.loop.pre_clipping != batch->loop.pre_clipping)
+        jo_core_error("3D: the view kept by jo_3d_mesh_draw() is out of date");
+}
+#endif
+
+/** @brief The view kept by the master CPU for an object drawn alone (see jo_3d_kept_view), prepared again when something it
+ *  depends on changed
+ *  @param point_count Number of points of the object
+ *  @return What jo_3d_batch_mesh() draws with, JO_NULL if the object must go through the general entry
+ */
+JO_3D_HOT_CODE(00) static __attribute__((noinline)) jo_3d_batch *jo_3d_kept_view_get(const unsigned int point_count)
+{
+    jo_3d_kept_view * const                 kept = &__jo_3d_kept_view;
+    const int                               window = __jo_vdp1_current_window;
+
+    if (point_count > __jo_3d_master.max_vertices || jo_3d_draws_its_own_way(&__jo_3d_master))
+        return (JO_NULL);
+    if (!__jo_vdp1_view_changed && kept->blocked)
+        return (JO_NULL);
+    if ((__jo_vdp1_view_changed || !jo_3d_kept_view_settings_are_same(kept, window)) && !jo_3d_kept_view_prepare(kept, window))
+        return (JO_NULL);
+#ifdef JO_DEBUG
+    if (++__jo_3d_kept_view_draws % JO_3D_KEPT_VIEW_CHECKED_EVERY == 0)
+        jo_3d_kept_view_check(kept, window);
+#endif
+    __jo_3d_master.clip_mode = (unsigned short)kept->batch.loop.clip_mode;
+    return (&kept->batch);
+}
+
+/** @brief Check if a mesh can be drawn by jo_3d_batch_mesh() (JO_DEBUG: what the CPU prepared is still what it draws with) */
+static  __jo_force_inline bool              jo_3d_batch_draws(const jo_3d_cpu_context * const ctx, const jo_3d_batch * const batch,
+                                                              const jo_3d_polygon_data * const pdata, const int window)
+{
+    if (!batch->ready || pdata->point_count > ctx->max_vertices)
+        return (false);
+#ifdef JO_DEBUG
+    if (batch->window != window || batch->state.near_z != *ctx->near_z || batch->transform.pd != *ctx->projection_distance ||
+        batch->transform.guard != *ctx->guard_band || (ctx->slave ? __jo_3d_slave_tint : __jo_3d_tint) != 0 ||
+        __jo_3d_environment_count != 0 || __jo_3d_index_count != 0)
+    {
+        jo_core_error("Window, projection, tint or environment changed before jo_3d_shared_end()");
+        return (false);
+    }
+#else
+    JO_UNUSED_ARG(window);
+#endif
+    return (true);
+}
+
+/** @brief A mesh of jo_3d_shared_begin() drawn by the master CPU with what it prepared, and a matrix (the current one, or the
+ *  one of a mesh given: read where it is)
+ *  @return false if the mesh can't be drawn this way (see jo_3d_batch_draws(), a polygon filter): nothing done
+ */
+JO_3D_HOT_CODE(11) static __attribute__((noinline)) bool       jo_3d_shared_draw_with(jo_3d_mesh * const mesh, jo_fixed (* const matrix)[3], const bool rotation)
+{
+    jo_vdp1_command                         *commands;
+    unsigned short                          *keys;
+    unsigned int                            reserved;
+    unsigned int                            used;
+    bool                                    result;
+
+    if (__jo_3d_master_polygon_filter != JO_NULL || !jo_3d_batch_draws(&__jo_3d_master, &__jo_3d_batches[0], &mesh->data, __jo_vdp1_current_window))
+        return (false);
+#ifdef JO_COMPILE_WITH_3D_CEL_SHADING_SUPPORT
+    __jo_3d_outline_last_drawn = &mesh->data;
+#endif
+    __jo_3d_master.matrix = matrix;
+    __jo_3d_master.previous_attribute = JO_NULL;
+    commands = __jo_vdp1_reserve_commands(JO_3D_RESERVE_ALL_COMMANDS, &keys, &reserved);
+    JO_ZERO(used);
+    __jo_3d_master.rotation = rotation;
+    result = jo_3d_batch_mesh(&__jo_3d_master, &__jo_3d_batches[0], &mesh->data, commands, keys, reserved, &used);
+    __jo_3d_master.rotation = false;
+    if (!result)
+        return (true);
+    if (used == 0)
+        jo_3d_not_drawn(&__jo_3d_master, &mesh->data);
+    __jo_vdp1_commit_commands(used);
+    return (true);
+}
+
+/** @brief A mesh of jo_3d_shared_begin() drawn by the master CPU: as jo_3d_mesh_draw(), with what the master CPU prepared */
+static void                                 jo_3d_shared_draw(jo_3d_mesh * const mesh)
+{
+    if (!jo_3d_shared_draw_with(mesh, JO_3D_CURRENT_MATRIX, JO_3D_CURRENT_ROTATION))
+        jo_3d_mesh_draw(mesh);
+}
+
+/** @brief A mesh of jo_3d_shared_begin() drawn by the slave CPU: as jo_3d_slave_mesh_draw(), with what the slave CPU prepared */
+static bool                                 jo_3d_shared_slave_draw(const jo_3d_mesh * const mesh)
+{
+    unsigned int                            used;
+    bool                                    result;
+
+    if (!jo_3d_batch_draws(&__jo_3d_slave, &__jo_3d_batches[1], &mesh->data, __jo_3d_slave_window))
+        return (jo_3d_slave_mesh_draw(mesh));
+    __jo_3d_slave.previous_attribute = JO_NULL;
+    used = __jo_3d_slave_command_count;
+    result = jo_3d_batch_mesh(&__jo_3d_slave, &__jo_3d_batches[1], &mesh->data, __jo_3d_slave_commands, __jo_3d_slave_keys, JO_3D_SLAVE_MAX_COMMANDS,
+                              &used);
+    if (used == __jo_3d_slave_command_count)
+        jo_3d_not_drawn(&__jo_3d_slave, &mesh->data);
+    __jo_3d_slave_command_count = used;
+    return (result);
+}
+
+/** @brief A mesh given to the slave CPU that it could not draw: by the master CPU, its matrix in place of the current one */
 static void                                 jo_3d_shared_draw_on_master(const jo_3d_shared_mesh * const item)
 {
     int                                     bias;
 
     jo_3d_push_matrix();
     jo_memcpy(JO_3D_CURRENT_MATRIX, item->matrix, sizeof(jo_3d_matrix));
+    JO_3D_CURRENT_ROTATION = item->rotation;
     bias = __jo_vdp1_depth_bias;
     jo_3d_set_depth_bias(item->depth_bias);
-    jo_3d_mesh_draw(item->mesh);
+    jo_3d_shared_draw(item->mesh);
     jo_3d_set_depth_bias(bias);
     jo_3d_pop_matrix();
 }
 
-/** @brief The meshes of a CPU (see jo_core_split_rows()): the master CPU the first ones, the slave CPU the last ones */
-static void                                 jo_3d_shared_rows(const int first_row, const int end_row, void *data)
+/** @brief The job of the slave CPU: the meshes given, in their order, until the master CPU closes the list */
+JO_3D_HOT_CODE(10) static void                                 jo_3d_shared_slave_job(void)
 {
     jo_3d_shared_mesh                       *item;
-    int                                     k;
+    jo_fixed                                (*matrix)[3];
+    unsigned int                            taken;
+    unsigned int                            given;
+    unsigned int                            line;
 
-    (void)data;
-    for (k = first_row, item = &__jo_3d_shared_meshes[first_row]; k < end_row; ++k, ++item)
+    JO_ZERO(taken);
+    jo_3d_batch_begin(&__jo_3d_slave, &__jo_3d_batches[1], __jo_3d_slave_window);
+    // (a mesh is drawn with its matrix where the master CPU wrote it: not copied in the matrix of the slave CPU)
+    matrix = __jo_3d_slave.matrix;
+    for (;;)
     {
-        if (!__jo_core_on_slave_cpu())
+        given = JO_SHARED(__jo_3d_shared_given);
+        // (not below the count: no mesh left, or the master CPU took back the meshes from the count while this CPU drew one of
+        // them, and it gives that one back, see jo_3d_shared_take_back())
+        if ((int)((given & ~JO_3D_SHARED_END) - taken) <= 0)
         {
-            jo_3d_shared_draw_on_master(item);
+            if (given & JO_3D_SHARED_END)
+                break;
+            jo_cpu_pause();
             continue;
         }
-        jo_memcpy(__jo_3d_slave.matrix, item->matrix, sizeof(jo_3d_matrix));
+        item = &__jo_3d_shared_meshes[taken & (JO_3D_SHARED_MAX - 1)];
+        for (JO_ZERO(line); line < JO_3D_SHARED_CACHE_LINES; ++line)
+            *(volatile unsigned int *)(JO_SH2_CACHE_PURGE_AREA | ((unsigned int)item + line * JO_SH2_CACHE_LINE_SIZE)) = 0;
+        __jo_3d_slave.matrix = item->matrix;
+        __jo_3d_slave.rotation = item->rotation;
         jo_3d_slave_set_depth_bias(item->depth_bias);
-        if (!jo_3d_slave_mesh_draw(item->mesh))
-            JO_SHARED(item->dropped) = 1;
+        if (!jo_3d_shared_slave_draw(item->mesh))
+        {
+            JO_SHARED(__jo_3d_shared_taken) = taken | JO_3D_SHARED_END;
+            break;
+        }
+        JO_SHARED(__jo_3d_shared_taken) = ++taken;
     }
+    __jo_3d_slave.matrix = matrix;
+    __jo_3d_slave.rotation = false;
 }
 
 void                                        jo_3d_shared_begin(void)
@@ -14832,12 +15777,100 @@ void                                        jo_3d_shared_begin(void)
         jo_core_error("jo_3d_shared_end() missing");
 #endif
     __jo_3d_shared_open = true;
-    JO_ZERO(__jo_3d_shared_count);
+    __jo_3d_shared_last_given = false;
+    __jo_3d_batches[0].ready = false;
+    __jo_3d_shared_prepared = false;
+}
+
+/** @brief Points of the meshes given that the slave CPU did not draw yet (the one it draws now included)
+ *  @param taken Meshes taken by the slave CPU
+ */
+static __jo_force_inline unsigned int       jo_3d_shared_waiting_points(const unsigned int taken)
+{
+    if (taken == __jo_3d_shared_given)
+        return (0);
+    return (__jo_3d_shared_points - __jo_3d_shared_meshes[taken & (JO_3D_SHARED_MAX - 1)].points_before);
+}
+
+/** @brief Meshes that wait for the slave CPU when the master CPU takes some back (kept from a frame to the next one) */
+static unsigned int                         __jo_3d_shared_backlog = JO_3D_SHARED_BACKLOG_MIN;
+
+/** @brief Check if a mesh is sorted with the one drawn before it (JO_3D_SORT_PREVIOUS: drawn by the same CPU, after it) */
+static __jo_force_inline bool               jo_3d_shared_follows(const jo_3d_mesh * const mesh)
+{
+    return (mesh->data.polygon_count > 0 && (mesh->data.attributes[0].sort & JO_3D_SORT_MASK) == JO_3D_SORT_PREVIOUS);
+}
+
+/** @brief The master CPU draws the last meshes given, that the slave CPU has not reached: about half of the points that
+ *  wait, in one go (the code and the data of the drawing stay in the cache of the CPU from a mesh to the next one: a mesh
+ *  drawn between 2 matrices reloaded about 30 lines of the cache)
+ *  @return true if it drew some
+ *  @remarks The slave CPU reads the count of the meshes given before each mesh: JO_3D_SHARED_MARGIN meshes are left
+ *           between the one it draws and the first one taken back (it can't reach it before it reads the new count)
+ */
+JO_3D_HOT_CODE(09) static bool                                 jo_3d_shared_take_back(const bool last)
+{
+    const jo_3d_shared_mesh                 *item;
+    unsigned int                            given;
+    unsigned int                            taken;
+    unsigned int                            first;
+    unsigned int                            wanted;
+    int                                     bias;
+
+    given = __jo_3d_shared_given;
+    taken = JO_SHARED(__jo_3d_shared_taken);
+    if (((given | taken) & JO_3D_SHARED_END) || (int)(given - taken) <= JO_3D_SHARED_MARGIN)
+        return (false);
+    // (the last meshes: half of the points for each CPU. Before: a few meshes, and the slave CPU keeps the other ones)
+    wanted = last ? JO_DIV_BY_2(jo_3d_shared_waiting_points(taken)) : JO_3D_SHARED_NO_POINT_LIMIT;
+    for (first = given; first - taken > JO_3D_SHARED_MARGIN && given - first < JO_3D_SHARED_BURST; --first)
+        if (__jo_3d_shared_points - __jo_3d_shared_meshes[first & (JO_3D_SHARED_MAX - 1)].points_before >= wanted && first != given)
+            break;
+    // (a mesh sorted with the one before it stays with it)
+    for (; first != given && jo_3d_shared_follows(__jo_3d_shared_meshes[first & (JO_3D_SHARED_MAX - 1)].mesh); ++first)
+        ;
+    if (first == given)
+        return (false);
+    __jo_3d_shared_given = first;
+    // (the slave CPU writes the mesh it takes, then reads the count of the meshes given: the mesh it takes now is below the
+    // new count, or it read the count before and it draws that mesh, which is given back to it with the ones before)
+    taken = JO_SHARED(__jo_3d_shared_taken);
+    if ((taken & JO_3D_SHARED_END) || (int)(taken - first) >= 0)
+    {
+        first = (taken & JO_3D_SHARED_END) || (int)(taken + 1 - given) >= 0 ? given : taken + 1;
+        __jo_3d_shared_given = first;
+        if (first == given)
+            return (false);
+    }
+    __jo_3d_shared_points = __jo_3d_shared_meshes[first & (JO_3D_SHARED_MAX - 1)].points_before;
+    bias = __jo_vdp1_depth_bias;
+    for (; first != given; ++first)
+    {
+        item = &__jo_3d_shared_meshes[first & (JO_3D_SHARED_MAX - 1)];
+        __jo_vdp1_depth_bias = item->depth_bias;
+        if (!jo_3d_shared_draw_with(item->mesh, (jo_fixed (*)[3])item->matrix, item->rotation))
+        {
+            __jo_vdp1_depth_bias = bias;
+            jo_3d_shared_draw_on_master(item);
+        }
+    }
+    __jo_vdp1_depth_bias = bias;
+    __jo_3d_shared_last_given = false;
+    if (last)
+        return (true);
+    // (the slave CPU waited for a mesh meanwhile: more of them are left to it the next time. It still has some: less)
+    wanted = __jo_3d_shared_given - JO_SHARED(__jo_3d_shared_taken);
+    if (wanted == 0 && __jo_3d_shared_backlog < JO_3D_SHARED_BACKLOG_MAX)
+        ++__jo_3d_shared_backlog;
+    else if (wanted > JO_3D_SHARED_MARGIN && __jo_3d_shared_backlog > JO_3D_SHARED_BACKLOG_MIN)
+        --__jo_3d_shared_backlog;
+    return (true);
 }
 
 void                                        jo_3d_shared_mesh_draw(jo_3d_mesh * const mesh)
 {
     jo_3d_shared_mesh                       *item;
+    unsigned int                            taken;
 
 #ifdef JO_DEBUG
     if (mesh == JO_NULL)
@@ -14846,41 +15879,124 @@ void                                        jo_3d_shared_mesh_draw(jo_3d_mesh * 
         return;
     }
 #endif
-    // (out of a list, a mesh too big for the slave CPU: drawn now)
-    if (!__jo_3d_shared_open || mesh->data.point_count > JO_3D_SLAVE_MAX_VERTICES)
+    // (out of a list, a mesh too big for the slave CPU, no slave CPU, its command table full: drawn now)
+    if (!__jo_3d_shared_open)
     {
         jo_3d_mesh_draw(mesh);
         return;
     }
-    // (the list full: its meshes drawn by the 2 CPUs, then the next ones)
-    if (__jo_3d_shared_count >= JO_3D_SHARED_MAX)
+    if (!__jo_3d_shared_prepared)
     {
-        jo_3d_shared_end();
-        __jo_3d_shared_open = true;
+        __jo_3d_shared_prepared = true;
+        __jo_3d_master.matrix = JO_3D_CURRENT_MATRIX;
+        jo_3d_batch_begin(&__jo_3d_master, &__jo_3d_batches[0], __jo_vdp1_current_window);
     }
-    item = &__jo_3d_shared_meshes[__jo_3d_shared_count++];
-    jo_memcpy(item->matrix, JO_3D_CURRENT_MATRIX, sizeof(jo_3d_matrix));
+    if (mesh->data.point_count > JO_3D_SLAVE_MAX_VERTICES || !__jo_core_is_slave_running() ||
+        (__jo_3d_shared_given & JO_3D_SHARED_END) || ((taken = JO_SHARED(__jo_3d_shared_taken)) & JO_3D_SHARED_END))
+    {
+        jo_3d_shared_draw(mesh);
+        __jo_3d_shared_last_given = false;
+        return;
+    }
+    // (a mesh sorted with the one before it, that the master CPU drew: by the master CPU too)
+    if (!__jo_3d_shared_last_given && jo_3d_shared_follows(mesh))
+    {
+        jo_3d_shared_draw(mesh);
+        __jo_3d_shared_last_given = false;
+        return;
+    }
+    // (the slave CPU never takes a mesh from the count of the meshes given, see jo_3d_shared_take_back(): that mesh would be
+    // drawn twice, and the counts would never meet again. No list for this mesh then, never a wait without end)
+    if ((int)(__jo_3d_shared_given - taken) < 0)
+    {
+#ifdef JO_DEBUG
+        jo_core_error("The slave CPU took %d meshes, %d given", (int)taken, (int)__jo_3d_shared_given);
+#endif
+        jo_3d_shared_draw(mesh);
+        __jo_3d_shared_last_given = false;
+        return;
+    }
+    // (the ring full, meshes that follow each other: until the slave CPU drew one, or can't draw any more)
+    while (__jo_3d_shared_given - taken >= JO_3D_SHARED_MAX)
+    {
+        jo_cpu_pause();
+        taken = JO_SHARED(__jo_3d_shared_taken);
+        if (taken & JO_3D_SHARED_END)
+        {
+            jo_3d_shared_draw(mesh);
+            __jo_3d_shared_last_given = false;
+            return;
+        }
+    }
+    item = &__jo_3d_shared_meshes[__jo_3d_shared_given & (JO_3D_SHARED_MAX - 1)];
+    jo_3d_copy_matrix(item->matrix, JO_3D_CURRENT_MATRIX);
     item->mesh = mesh;
     item->depth_bias = __jo_vdp1_depth_bias;
-    JO_ZERO(item->dropped);
+    item->points_before = __jo_3d_shared_points;
+    item->rotation = JO_3D_CURRENT_ROTATION;
+    __jo_3d_shared_points += mesh->data.point_count;
+    __jo_3d_shared_last_given = true;
+    if (!__jo_3d_shared_started)
+    {
+        __jo_3d_shared_started = true;
+        jo_3d_slave_begin();
+        ++__jo_3d_shared_given;
+        jo_core_exec_on_slave(jo_3d_shared_slave_job);
+        return;
+    }
+    ++__jo_3d_shared_given;
+    // (the slave CPU has enough meshes waiting: the master CPU draws the last ones)
+    if (__jo_3d_shared_given - taken >= __jo_3d_shared_backlog)
+        jo_3d_shared_take_back(false);
+}
+
+/** @brief The error screen is shown in a list of meshes shared with the slave CPU: no more mesh for the slave CPU, and its
+ *  job ends (it waits for the next mesh, and the frame of the error screen waits for it: the screen stayed black).
+ *  jo_3d_shared_end() draws the meshes left, the next ones are drawn by the master CPU (internal usage, see core.c)
+ */
+void                                        __jo_3d_shared_stop(void)
+{
+    if (!__jo_3d_shared_open || !__jo_3d_shared_started || (__jo_3d_shared_given & JO_3D_SHARED_END))
+        return;
+    __jo_3d_shared_given |= JO_3D_SHARED_END;
+    jo_core_wait_for_slave();
 }
 
 void                                        jo_3d_shared_end(void)
 {
-    int                                     k;
+    unsigned int                            k;
+    unsigned int                            taken;
 
     if (!__jo_3d_shared_open)
         return;
     __jo_3d_shared_open = false;
-    if (__jo_3d_shared_count == 0)
+    if (!__jo_3d_shared_started)
+    {
+        __jo_3d_batches[0].ready = false;
         return;
-    jo_3d_slave_begin();
-    jo_core_split_rows(&__jo_3d_shared_split, jo_3d_shared_rows, JO_NULL, __jo_3d_shared_count);
+    }
+    // (no more mesh: the master CPU draws its half of the ones that wait)
+    while (jo_3d_shared_take_back(true))
+        ;
+    k = __jo_3d_shared_given & ~JO_3D_SHARED_END;
+    __jo_3d_shared_given = k | JO_3D_SHARED_END;
+    jo_core_wait_for_slave();
     jo_3d_slave_end();
-    for (JO_ZERO(k); k < __jo_3d_shared_count; ++k)
-        if (JO_SHARED(__jo_3d_shared_meshes[k].dropped))
-            jo_3d_shared_draw_on_master(&__jo_3d_shared_meshes[k]);
-    JO_ZERO(__jo_3d_shared_count);
+    // (the meshes that the full command table of the slave CPU left)
+    taken = JO_SHARED(__jo_3d_shared_taken) & ~JO_3D_SHARED_END;
+#ifdef JO_DEBUG
+    // (the slave CPU never takes a mesh from the count of the meshes given, see jo_3d_shared_take_back(): it would be drawn
+    // twice, and the counts would never meet again)
+    if ((int)(k - taken) < 0)
+        jo_core_error("The slave CPU took %d meshes, %d given", (int)taken, (int)k);
+#endif
+    for (; (int)(k - taken) > 0; ++taken)
+        jo_3d_shared_draw_on_master(&__jo_3d_shared_meshes[taken & (JO_3D_SHARED_MAX - 1)]);
+    __jo_3d_batches[0].ready = false;
+    __jo_3d_shared_started = false;
+    JO_ZERO(__jo_3d_shared_given);
+    JO_ZERO(__jo_3d_shared_taken);
+    JO_ZERO(__jo_3d_shared_points);
 }
 
 int                                         jo_3d_slave_get_max_commands(void)
@@ -14903,6 +16019,7 @@ void                                        jo_3d_init(void)
     __jo_3d_matrix_level = 0;
     __jo_3d_matrix_overflow = 0;
     jo_3d_set_identity(JO_3D_CURRENT_MATRIX);
+    JO_3D_CURRENT_ROTATION = true;
     __jo_3d_set_perspective(JO_DEG_TO_ANGLE(JO_3D_DEFAULT_PERSPECTIVE_ANGLE));
     __jo_3d_light_direction.x = JO_FIXED_0;
     __jo_3d_light_direction.y = JO_FIXED_0;
@@ -15615,6 +16732,17 @@ void                        jo_3d_set_high_speed_shrink(const bool enabled)
     __jo_3d_high_speed_shrink = enabled ? JO_VDP1_HIGH_SPEED_SHRINK : 0;
 }
 
+/** @brief The sort of a polygon kept when its texture, its color or its wireframe mode changes: the sort it has (given by
+ *  jo_3d_set_mesh_polygon_sort() or by its model), JO_3D_SORT_CENTER for a polygon that never had a texture or a color (a
+ *  new mesh: its attributes are cleared, no command yet)
+ *  @param attribute Attribute of the polygon
+ *  @return JO_3D_SORT_xxx
+ */
+static  __jo_force_inline unsigned char     jo_3d_kept_sort(const jo_3d_polygon_attribute * const attribute)
+{
+    return ((unsigned char)(attribute->direction != 0 ? attribute->sort & JO_3D_SORT_MASK : JO_3D_SORT_CENTER));
+}
+
 /** @brief Draw mode options kept when the texture, the color or the wireframe mode of a polygon changes
  *  @param attribute Attribute of the polygon
  *  @param textured The new polygon is textured (the high speed shrink only applies to the textures)
@@ -15986,7 +17114,8 @@ void                        jo_3d_set_mesh_polygon_texture(jo_3d_mesh * const me
 #endif
     use_light = (mesh->data.attributes[index].sort & JO_3D_USE_LIGHT) != 0;
     kept = jo_3d_kept_draw_mode(&mesh->data.attributes[index], true);
-    mesh->data.attributes[index].sort = JO_3D_SORT_CENTER | JO_VDP1_DIRECTION_OPTIONS(JO_VDP1_SPRITE_NO_FLIP) | JO_3D_NO_OPTION;
+    mesh->data.attributes[index].sort = jo_3d_kept_sort(&mesh->data.attributes[index]) | JO_VDP1_DIRECTION_OPTIONS(JO_VDP1_SPRITE_NO_FLIP) |
+                                        JO_3D_NO_OPTION;
     if (use_light)
         JO_ADD_FLAG(mesh->data.attributes[index].sort, JO_3D_USE_LIGHT);
     mesh->data.attributes[index].texture_id = sprite_id;
@@ -16134,7 +17263,8 @@ void                        jo_3d_set_mesh_polygon_color_ex(jo_3d_mesh * const m
 #endif
     use_light = (mesh->data.attributes[index].sort & JO_3D_USE_LIGHT) != 0;
     kept = jo_3d_kept_draw_mode(&mesh->data.attributes[index], false);
-    mesh->data.attributes[index].sort = JO_3D_SORT_CENTER | JO_VDP1_DIRECTION_OPTIONS(wireframe ? JO_VDP1_POLYLINE : JO_VDP1_POLYGON) | JO_3D_NO_OPTION;
+    mesh->data.attributes[index].sort = jo_3d_kept_sort(&mesh->data.attributes[index]) |
+                                        JO_VDP1_DIRECTION_OPTIONS(wireframe ? JO_VDP1_POLYLINE : JO_VDP1_POLYGON) | JO_3D_NO_OPTION;
     if (use_light)
         JO_ADD_FLAG(mesh->data.attributes[index].sort, JO_3D_USE_LIGHT);
     mesh->data.attributes[index].texture_id = JO_3D_NO_TEXTURE;

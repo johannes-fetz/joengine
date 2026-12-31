@@ -1123,6 +1123,9 @@ static  __jo_force_inline jo_fixed     __jo_sin_index(const unsigned int index)
     return (-__jo_sin_table[4096 - index]);
 }
 
+/** @brief Steps of a quarter of a turn in __jo_sin_table (4096 steps per turn) */
+# define JO_SIN_QUARTER_STEPS           (1024)
+
 /** @brief Table index of an angle (Internal usage)
  *  @param angle jo_angle
  *  @return 0 to 4095 (4096 steps per turn, rounded to the nearest)
@@ -1184,11 +1187,30 @@ static  __jo_force_inline void         jo_sincos_angle(const jo_angle angle, jo_
     *sin_value = jo_sin_angle(angle);
     *cos_value = jo_cos_angle(angle);
 #else
-    unsigned int                        index;
+    const unsigned int                  index = __jo_angle_to_sin_index(angle);
+    const unsigned int                  step = index & (JO_SIN_QUARTER_STEPS - 1);
+    jo_fixed                            first;
+    jo_fixed                            second;
 
-    index = __jo_angle_to_sin_index(angle);
-    *sin_value = __jo_sin_index(index);
-    *cos_value = __jo_sin_index((index + 1024) & 0xfff);
+    // (the 2 values of the quarter of the table read once, then placed by the quarter of the angle: 0: sin = first,
+    // cos = second; 1: second, -first; 2: -first, -second; 3: -second, first)
+    first = __jo_sin_table[step];
+    second = __jo_sin_table[JO_SIN_QUARTER_STEPS - step];
+    if (index & JO_SIN_QUARTER_STEPS)
+    {
+        *sin_value = second;
+        *cos_value = -first;
+    }
+    else
+    {
+        *sin_value = first;
+        *cos_value = second;
+    }
+    if (index & (JO_SIN_QUARTER_STEPS << 1))
+    {
+        *sin_value = -*sin_value;
+        *cos_value = -*cos_value;
+    }
 #endif
 }
 

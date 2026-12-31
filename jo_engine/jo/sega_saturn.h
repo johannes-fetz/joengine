@@ -129,8 +129,28 @@ extern "C" {
 # define JO_VDP1_USER_AREA_SIZE             (JO_VDP1_USER_AREA_END_ADDR - (JO_VDP1_VRAM + JO_VDP1_TEXTURE_DEF_BASE_ADDRESS))
 /** @brief VDP1 user area end address */
 # define JO_VDP1_USER_AREA_END_ADDR         (0x25C7E4F8) // Before the gouraud tables of the sprites (jo_set_gouraud_shading_colors()), then of the 3D (JO_VDP1_CLIP_GOURAUD_TABLE_OFFSET)
-/** @brief VDP1 Sprite base address */
-# define JO_VDP1_TEXTURE_DEF_BASE_ADDRESS   (0x10000)
+/** @brief Bytes of a VDP1 command */
+# define JO_VDP1_COMMAND_SIZE               (32)
+/** @brief Smallest size of each of the 2 command tables of the VDP1 VRAM: 32 KB, enough for 1000 commands per frame */
+# define JO_VDP1_COMMAND_TABLE_MIN_SIZE     (0x8000)
+/** @brief Places of a command table kept for what the engine adds to a frame (the jump, the end command...) */
+# define JO_VDP1_COMMAND_TABLE_MARGIN       (24)
+/** @brief A command table is a multiple of 8 KB */
+# define JO_VDP1_COMMAND_TABLE_ROUNDING     (0x2000)
+/** @brief Size of each of the 2 command tables of the VDP1 VRAM (the table A then the table B, from the start of the VRAM):
+ *  32 KB up to JO_VDP1_MAX_COMMANDS = 1000 (the default), more for more commands per frame (64 KB each for 2000) */
+# define JO_VDP1_COMMAND_TABLE_SIZE         \
+    (((JO_VDP1_MAX_COMMANDS + JO_VDP1_COMMAND_TABLE_MARGIN) * JO_VDP1_COMMAND_SIZE + JO_VDP1_COMMAND_TABLE_ROUNDING - 1) / \
+     JO_VDP1_COMMAND_TABLE_ROUNDING * JO_VDP1_COMMAND_TABLE_ROUNDING <= JO_VDP1_COMMAND_TABLE_MIN_SIZE ? JO_VDP1_COMMAND_TABLE_MIN_SIZE : \
+     ((JO_VDP1_MAX_COMMANDS + JO_VDP1_COMMAND_TABLE_MARGIN) * JO_VDP1_COMMAND_SIZE + JO_VDP1_COMMAND_TABLE_ROUNDING - 1) / \
+     JO_VDP1_COMMAND_TABLE_ROUNDING * JO_VDP1_COMMAND_TABLE_ROUNDING)
+/** @brief VDP1 Sprite base address: after the 2 command tables (0x10000 up to 1000 commands per frame; the memory of the
+ *  textures shrinks by what bigger tables take) */
+# ifdef JO_PC
+#  define JO_VDP1_TEXTURE_DEF_BASE_ADDRESS  (JO_VDP1_COMMAND_TABLE_MIN_SIZE * 2)
+# else
+#  define JO_VDP1_TEXTURE_DEF_BASE_ADDRESS  (JO_VDP1_COMMAND_TABLE_SIZE * 2)
+# endif
 
 /*
 ██╗   ██╗██████╗ ██████╗ ██████╗

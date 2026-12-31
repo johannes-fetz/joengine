@@ -108,6 +108,8 @@ characters and of the props; the scenery is baked.
   without a step per polygon.
 - `jo_3d_set_light_bands()`: a few flat levels (cel shading), with `jo_3d_draw_outline()`.
 - `jo_3d_set_palette_light()`: the same light with palette colors, the only one in the 640 and 704 pixels modes.
+- The normals are unit vectors. The engine measures the normal of a polygon the first time it is lit; a game that writes
+  normals of another length in a mesh already drawn calls `jo_3d_mesh_normals_changed()`.
 
 ## The objects in the light of the lamps: a tint
 

@@ -80,19 +80,19 @@ static int                              jo_pc_game_width_2(void) { return (__jo_
 /** @brief VRAM offset of the command table A */
 # define JO_VDP1_TABLE_A_OFFSET             (0x00020)
 /** @brief VRAM offset of the command table B */
-# define JO_VDP1_TABLE_B_OFFSET             (0x08000)
+# define JO_VDP1_TABLE_B_OFFSET             (JO_VDP1_COMMAND_TABLE_SIZE)
 /** @brief End of the command table B */
 # define JO_VDP1_TABLE_B_END_OFFSET         (JO_VDP1_TEXTURE_DEF_BASE_ADDRESS)
-/** @brief The most commands a table can hold, with a margin */
-# define JO_VDP1_MOST_COMMANDS              (1000)
+/** @brief The most commands per frame: the indirect table of the SCU DMA (an entry per command) holds 32 KB at most */
+# define JO_VDP1_MOST_COMMANDS              (2500)
 /** @brief Command link: the VRAM address divided by 8 */
 # define JO_VDP1_LINK_SHIFT                 (3)
 #endif
-/* (JO_VDP1_MAX_COMMANDS: see jo/vdp1_command_pipeline.h. The command tables A and B of the VRAM hold 1023 commands) */
+/* (JO_VDP1_MAX_COMMANDS: see jo/vdp1_command_pipeline.h. The command tables A and B of the VRAM hold 1023 commands each
+** by default, JO_VDP1_COMMAND_TABLE_SIZE for more) */
 _Static_assert(JO_VDP1_MAX_COMMANDS >= 64 && JO_VDP1_MAX_COMMANDS <= JO_VDP1_MOST_COMMANDS, "JO_VDP1_MAX_COMMANDS: 64 to JO_VDP1_MOST_COMMANDS");
-/* (bigger tables (table B from 0x0A800 or 0x0C000, the textures after them, JO_VDP1_TEXTURE_DEF_BASE_ADDRESS): the
-** a big level fills the VDP1 VRAM, the textures moved by 32 KB don't fit any more ("Out of sprite memory"). The tables
-** stay in the first 64 KB) */
+/* (bigger tables by default: a big level fills the VDP1 VRAM, the textures moved by 32 KB don't fit any more ("Out of
+** sprite memory"). The tables stay in the first 64 KB unless the game asks for more than 1000 commands per frame) */
 /** @brief Commands written before each window: system clipping, user clipping and local coordinates */
 # define JO_VDP1_HEADER_COMMANDS            (3)
 /** @brief Command at a VRAM offset */
@@ -188,6 +188,10 @@ jo_vdp1_frame_pass                      __jo_vdp1_frame_pass = JO_NULL;
 short                                   __jo_vdp1_window_shift_x[JO_VDP1_WINDOW_COUNT];
 #endif
 int                                     __jo_vdp1_current_window = 0;
+/** @brief A window, the system clipping area, the size of the screen or a setting of the 3D changed since the 3D looked at
+ *  them: set by every function that writes one of them, cleared by the 3D (the view that jo_3d_mesh_draw() keeps from an
+ *  object to the next one, see jo_3d_kept_view in 3d.c) */
+bool                                    __jo_vdp1_view_changed = true;
 jo_fixed                                __jo_vdp1_projection_distance = JO_MULT_BY_65536(JO_TV_WIDTH_2);
 unsigned short                          __jo_vdp1_display_level = 1;
 jo_fixed                                __jo_vdp1_near_z = JO_MULT_BY_65536(JO_TV_WIDTH_2) >> 1;
@@ -262,6 +266,7 @@ short                                   __jo_vdp1_window_area_bottom(const int w
 
 void                                    __jo_vdp1_set_off_screen_window(const bool only)
 {
+    __jo_vdp1_view_changed = true;
     __jo_vdp1_off_screen_window_only = only;
     jo_vdp1_update_pre_clip_areas();
 }
@@ -775,6 +780,7 @@ void                                    __jo_vdp1_init(void)
     unsigned short                      g;
     volatile unsigned short             *table;
 
+    __jo_vdp1_view_changed = true;
     // Gouraud tables for lighting: level 0 (dark) to 31 (bright), 16 is neutral
     for (JO_ZERO(i); i < JO_VDP1_LIGHT_LEVEL_COUNT; ++i)
     {
@@ -861,6 +867,7 @@ void                                    __jo_vdp1_set_screen_mode(void)
 {
     int                                 i;
 
+    __jo_vdp1_view_changed = true;
     __jo_pc_widen();
     for (JO_ZERO(i); i < JO_VDP1_WINDOW_COUNT; ++i)
     {
@@ -887,6 +894,7 @@ void                                    __jo_vdp1_set_extra_width(const int pixe
     unsigned int                        sr;
     int                                 i;
 
+    __jo_vdp1_view_changed = true;
     if (pixels == __jo_vdp1_extra_width)
         return;
     sr = __jo_core_disable_interrupts();
@@ -1682,6 +1690,138 @@ __asm__(
 );
 #endif
 
+#ifndef JO_PC
+/** @brief Jump mode of a command (the bits 12 to 14 of its control word): to the command of its link */
+# define JO_VDP1_JUMP_MASK                  (0x7000)
+# define JO_VDP1_JUMP_ASSIGN                (0x1000)
+/** @brief Runs of commands of a window at most in a frame whose commands are linked (a header each, see
+ *  jo_vdp1_link_commands()): within the margin of the command tables (JO_VDP1_COMMAND_TABLE_MARGIN) */
+# define JO_VDP1_LINK_RUNS                  (4)
+/** @brief The headers of the runs of a linked frame (copied before its commands) */
+static jo_vdp1_command                  __jo_vdp1_link_headers[JO_VDP1_LINK_RUNS * JO_VDP1_HEADER_COMMANDS] __attribute__((aligned(16))) JO_WORK_RAM_ENGINE_WORK_SECTION;
+
+/** @brief The next command drawn after a command: the one at a VRAM offset */
+static  __jo_force_inline void          jo_vdp1_link_to(jo_vdp1_command * const cmd, const unsigned int offset)
+{
+    cmd->ctrl = (unsigned short)((cmd->ctrl & ~JO_VDP1_JUMP_MASK) | JO_VDP1_JUMP_ASSIGN);
+    cmd->link = (unsigned short)JO_VDP1_LINK(offset);
+}
+
+/** @brief Parameters of __jo_vdp1_link_run() (the offsets are used by the assembly) */
+typedef struct
+{
+    const unsigned short                *windows;       // 0
+    jo_vdp1_command                     *commands;      // 4
+    unsigned int                        link;           // 8: jump mode of a linked command and link of the first command
+    int                                 window;         // 12: window of the run
+    jo_vdp1_command                     *tail;          // 16: last command linked (input and output): it jumps to the next one
+}                                       jo_vdp1_link_run;
+
+/** @brief Link the commands of a run of one window in the order of the sort: each one jumps to the next one
+ *  @param order Command indexes in the order of the sort (the first one of the run)
+ *  @param end End of the indexes
+ *  @param run Parameters
+ *  @return The first index of another window, or end
+ */
+extern const unsigned short             *__jo_vdp1_link_run(const unsigned short *order, const unsigned short *end, jo_vdp1_link_run * const run);
+
+__asm__(
+"    .text\n"
+"    .align 2\n"
+"    .global ___jo_vdp1_link_run\n"
+"___jo_vdp1_link_run:\n"
+"    mov.l r8, @-r15\n"
+"    mov.l r9, @-r15\n"
+"    mov.l r10, @-r15\n"
+"    mov.l r11, @-r15\n"
+"    mov.l @(0, r6), r7\n"
+"    mov.l @(4, r6), r3\n"
+"    mov.l @(8, r6), r8\n"
+"    mov.l @(12, r6), r9\n"
+"    mov.l @(16, r6), r10\n"
+"    mov.l 4f, r11\n"
+"1:  mov.w @r4+, r0\n"                   /* command index */
+"    extu.w r0, r0\n"
+"    add r0, r0\n"
+"    mov.w @(r0, r7), r1\n"               /* its window */
+"    cmp/eq r1, r9\n"
+"    bf 2f\n"
+"    mov.l @r10, r2\n"                   /* the control word and the link of the last command linked */
+"    mov r0, r1\n"
+"    and r11, r2\n"
+"    add r1, r1\n"                       /* link: 4 for each command of 32 bytes */
+"    add r8, r1\n"
+"    or r1, r2\n"
+"    mov.l r2, @r10\n"
+"    shll2 r0\n"
+"    shll2 r0\n"
+"    mov r3, r10\n"
+"    cmp/hs r5, r4\n"
+"    bf.s 1b\n"
+"    add r0, r10\n"
+"    bra 3f\n"
+"    nop\n"
+"2:  add #-2, r4\n"
+"3:  mov.l r10, @(16, r6)\n"
+"    mov r4, r0\n"
+"    mov.l @r15+, r11\n"
+"    mov.l @r15+, r10\n"
+"    mov.l @r15+, r9\n"
+"    rts\n"
+"    mov.l @r15+, r8\n"
+"    .align 2\n"
+"4:  .long 0x8FFF0000\n"                 /* the control word without its jump mode */
+);
+
+/** @brief Send the commands of a frame as they are in its buffer, in one transfer, and give their order to the VDP1 by their
+ *  links: each command jumps to the next one of the sort (the header of a window before its first command)
+ *  @param frame Frame
+ *  @param order Command indexes in the order of the sort
+ *  @param n Number of commands (at least one)
+ *  @param runs Runs of commands of a window in this order (JO_VDP1_LINK_RUNS at most)
+ *  @param table Indirect table of the SCU DMA
+ *  @param entries Entries of the table (updated)
+ *  @param offset VRAM offset of the headers
+ *  @return VRAM offset after the commands (the end command)
+ *  @remarks One transfer of all the commands instead of one per command: a list of the SCU DMA costs a console about 2 us
+ *  per entry on top of its bytes
+ */
+static unsigned int                     jo_vdp1_link_commands(jo_vdp1_frame * const frame, const unsigned short * const order,
+                                                              const unsigned int n, const unsigned int runs, unsigned int * const table,
+                                                              unsigned int * const entries, const unsigned int offset)
+{
+    const unsigned int                  commands = offset + runs * JO_VDP1_HEADER_COMMANDS * sizeof(jo_vdp1_command);
+    const unsigned int                  end = commands + frame->count * sizeof(jo_vdp1_command);
+    const unsigned short                *next;
+    const unsigned short * const        last = order + n;
+    jo_vdp1_link_run                    run;
+    jo_vdp1_command                     *header;
+    unsigned int                        blocks;
+
+    run.windows = frame->window;
+    // (a command is read and written once, far from the one before: without the cache, a read of the bus instead of the
+    // 4 of a line of the cache)
+    run.commands = (jo_vdp1_command *)JO_CACHE_THROUGH(frame->commands);
+    run.link = ((unsigned int)JO_VDP1_JUMP_ASSIGN << 16) + JO_VDP1_LINK(commands);
+    run.tail = JO_NULL;
+    // (more runs than counted: their commands are not drawn)
+    for (next = order, blocks = 0; next < last && blocks < runs; ++blocks)
+    {
+        run.window = (short)frame->window[*next];
+        header = &__jo_vdp1_link_headers[blocks * JO_VDP1_HEADER_COMMANDS];
+        jo_memcpy(header, &__jo_vdp1_dma_commands[frame->window[*next] * JO_VDP1_HEADER_COMMANDS], JO_VDP1_HEADER_COMMANDS * sizeof(jo_vdp1_command));
+        if (run.tail != JO_NULL)
+            jo_vdp1_link_to(run.tail, offset + blocks * JO_VDP1_HEADER_COMMANDS * sizeof(jo_vdp1_command));
+        run.tail = &header[JO_VDP1_HEADER_COMMANDS - 1];
+        next = __jo_vdp1_link_run(next, last, &run);
+    }
+    jo_vdp1_link_to(run.tail, end);
+    jo_vdp1_dma_add(table, entries, __jo_vdp1_link_headers, offset, runs * JO_VDP1_HEADER_COMMANDS * sizeof(jo_vdp1_command));
+    jo_vdp1_dma_add(table, entries, frame->commands, commands, frame->count * sizeof(jo_vdp1_command));
+    return (end);
+}
+#endif
+
 /** @brief The first command that fits in the table with the headers of its window changes (the commands sorted far to
  *  near: the farthest ones are dropped first)
  *  @param frame Frame (the windows of its commands)
@@ -1857,6 +1997,24 @@ static void                             jo_vdp1_send_frame(void *argument)
                 order[i] = (unsigned short)i;
         }
     }
+#ifndef JO_PC
+    // The commands sent as they are and drawn in the order of the sort by their links (see jo_vdp1_link_commands()): one
+    // window, or the commands grouped by window
+    if (n > 0)
+    {
+        const unsigned int                  runs = windows != 0 ? windows : (jo_vdp1_all_equal(frame->window, frame->count) ? 1 : 0);
+
+        if (runs != 0 && runs <= JO_VDP1_LINK_RUNS &&
+            offset + (runs * JO_VDP1_HEADER_COMMANDS + frame->count) * sizeof(jo_vdp1_command) <= limit)
+        {
+            // (the commands of the slave CPU are in the buffer: its copy is finished before a link is written)
+            jo_dma_wait();
+            offset = jo_vdp1_link_commands((jo_vdp1_frame *)argument, order, n, runs, dma, &entries, offset);
+            JO_ZERO(current_window);
+            JO_ZERO(n);
+        }
+    }
+#endif
     // Drop the farthest commands first if the commands and interleaved window headers could overflow the table.
     if (n > 0 && n * (JO_VDP1_HEADER_COMMANDS + 1) > (limit - offset) / sizeof(jo_vdp1_command))
     {
@@ -1989,6 +2147,7 @@ static void                             jo_vdp1_update_auto_zlimit(const int cou
     const int                           max = jo_vdp1_command_max();
     int                                 i;
 
+    __jo_vdp1_view_changed = true;
     if (__jo_vdp1_auto_zlimit == JO_VDP1_NO_Z_LIMIT)
         return;
     if (__jo_core_late_frames != __jo_vdp1_auto_zlimit_late || count > max - (int)((unsigned int)max >> JO_VDP1_AUTO_ZLIMIT_HIGH_SHIFT))
@@ -2009,6 +2168,7 @@ void                                    jo_3d_set_auto_depth_limit(const int min
 {
     int                                 i;
 
+    __jo_vdp1_view_changed = true;
     if (max <= 0 || max >= 0x7fff)
         __jo_vdp1_auto_zlimit = JO_VDP1_NO_Z_LIMIT;
     else
@@ -3079,6 +3239,7 @@ bool                                    __jo_vdp1_draw_sprite_3d(const jo_vdp1_s
 
 void                                    jo_sprite_set_system_clipping_area(const unsigned int width, const unsigned int height)
 {
+    __jo_vdp1_view_changed = true;
 #ifdef JO_DEBUG
     if (width == 0 || height == 0)
     {
@@ -3148,6 +3309,7 @@ void                                    __jo_pc_widen_again(void)
     short                               more;
     int                                 i;
 
+    __jo_vdp1_view_changed = true;
     __jo_pc_widen();
     more = (short)(__jo_screen.width_2 - was);
     if (more == 0)
@@ -3178,6 +3340,7 @@ void                                    __jo_vdp1_set_window(const short left, c
 {
     jo_vdp1_window                      *w;
 
+    __jo_vdp1_view_changed = true;
     w = &__jo_vdp1_windows[__jo_vdp1_current_window];
     // (the header of the window changes: the commands before keep the window as it was)
     if (w->left != left || w->top != top || w->right != right || w->bottom != bottom)
@@ -3212,6 +3375,7 @@ void                                    __jo_vdp1_set_window(const short left, c
 
 void                                    jo_3d_set_depth_limit(const int z)
 {
+    __jo_vdp1_view_changed = true;
     __jo_vdp1_set_zlimits[__jo_vdp1_current_window] = z < 0 || z >= 0x7fff ? JO_VDP1_NO_Z_LIMIT : JO_INT_TO_FIXED((jo_fixed)z);
     __jo_vdp1_windows[__jo_vdp1_current_window].zlimit = jo_vdp1_window_zlimit(__jo_vdp1_current_window, __jo_vdp1_set_zlimits[__jo_vdp1_current_window]);
 }
@@ -3220,6 +3384,7 @@ void                                    __jo_vdp1_set_window_clip(const bool cli
 {
     jo_vdp1_window                      *w;
 
+    __jo_vdp1_view_changed = true;
     w = &__jo_vdp1_windows[__jo_vdp1_current_window];
     // (the origin of the header changes with a screen of its own)
     if ((clip && jo_vdp1_is_window_a_screen()) != w->screen)

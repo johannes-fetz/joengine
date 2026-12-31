@@ -44,8 +44,8 @@ extern "C" {
 **
 ** 0x00000 : jump command to the table to draw
 ** 0x00020 : command table A
-** 0x08000 : command table B
-** 0x10000 : textures (JO_VDP1_TEXTURE_DEF_BASE_ADDRESS)
+** 0x08000 : command table B (JO_VDP1_COMMAND_TABLE_SIZE: farther with more than 1000 commands per frame)
+** 0x10000 : textures (JO_VDP1_TEXTURE_DEF_BASE_ADDRESS: after the table B)
 ** 0x7E4F8 : gouraud tables of the sprites, 2 sets of 32 (JO_VDP1_USER_AREA_END_ADDR, jo_set_gouraud_shading_colors())
 ** 0x7E700 : gouraud tables of the clipped and subdivided 3D polygons
 ** 0x7FF00 : gouraud tables used for 3D lighting
@@ -54,8 +54,10 @@ extern "C" {
 /** @brief Maximum commands per frame (sprites, polygons, the headers of the windows). Each one costs 36 bytes of
  *  RAM per command buffer (2 buffers with the second CPU) + 4 bytes for the sort; the 3D of the slave CPU can write
  *  JO_VDP1_MAX_COMMANDS - 40 commands
- *  @remarks Smaller in the makefile to save RAM (JO_VDP1_MAX_COMMANDS = 256: 30 KB less per buffer). 1000 at most (the
- *  command tables of the VRAM)
+ *  @remarks Smaller in the makefile to save RAM (JO_VDP1_MAX_COMMANDS = 256: 30 KB less per buffer)
+ *  @remarks Bigger in the makefile for more sprites and polygons per frame, 2500 at most (JO_VDP1_MAX_COMMANDS = 2000):
+ *  the 2 command tables of the VDP1 VRAM grow from 32 KB to 64 KB each, the textures start after them
+ *  (JO_VDP1_TEXTURE_DEF_BASE_ADDRESS) and have 64 KB less; about 110 bytes of the high work RAM more per command
  */
 #ifndef JO_VDP1_MAX_COMMANDS
 # define JO_VDP1_MAX_COMMANDS               (1000)
@@ -294,6 +296,10 @@ typedef struct
 
 /** @brief Current 3D window (internal usage) */
 extern int                  __jo_vdp1_current_window;
+
+/** @brief A window, the system clipping area, the size of the screen or a setting of the 3D changed (internal usage: set by
+ *  the functions that write them, cleared by the 3D) */
+extern bool                 __jo_vdp1_view_changed;
 
 /** @brief Projection distance in Q16.16 (internal usage, see jo_3d_perspective_angle()) */
 extern jo_fixed                __jo_vdp1_projection_distance;

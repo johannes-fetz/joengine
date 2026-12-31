@@ -14,8 +14,63 @@ SECTIONS {
         ___Start = .;
         KEEP(*(JO_START))
     }
-    .text ALIGN(0x20) :
+    /* The code run for each object drawn (.text.jo_hot.NN, see JO_3D_HOT_CODE in 3d.c): each section at the offset that the
+       engine gives (___jo_hot_offset_NN) from an address aligned on a way of the cache of the SH-2 (1 KB), or after the
+       one before it when that one is longer (___jo_hot_moved - ___jo_hot counts the sections pushed away from their offset:
+       the program runs the same, a little slower). Nothing moves in a program without these sections */
+    .text ALIGN(DEFINED(___jo_hot_offset_00) ? 0x400 : 0x20) :
     {
+        ___jo_hot = .;
+        ___jo_hot_moved = .;
+        ___jo_hot_moved += (DEFINED(___jo_hot_offset_00) ? (. > ___jo_hot + ___jo_hot_offset_00 ? 1 : 0) : 0);
+        . = MAX(., ___jo_hot + (DEFINED(___jo_hot_offset_00) ? ___jo_hot_offset_00 : 0));
+        *(.text.jo_hot.00)
+        ___jo_hot_moved += (DEFINED(___jo_hot_offset_01) ? (. > ___jo_hot + ___jo_hot_offset_01 ? 1 : 0) : 0);
+        . = MAX(., ___jo_hot + (DEFINED(___jo_hot_offset_01) ? ___jo_hot_offset_01 : 0));
+        *(.text.jo_hot.01)
+        ___jo_hot_moved += (DEFINED(___jo_hot_offset_02) ? (. > ___jo_hot + ___jo_hot_offset_02 ? 1 : 0) : 0);
+        . = MAX(., ___jo_hot + (DEFINED(___jo_hot_offset_02) ? ___jo_hot_offset_02 : 0));
+        *(.text.jo_hot.02)
+        ___jo_hot_moved += (DEFINED(___jo_hot_offset_03) ? (. > ___jo_hot + ___jo_hot_offset_03 ? 1 : 0) : 0);
+        . = MAX(., ___jo_hot + (DEFINED(___jo_hot_offset_03) ? ___jo_hot_offset_03 : 0));
+        *(.text.jo_hot.03)
+        ___jo_hot_moved += (DEFINED(___jo_hot_offset_04) ? (. > ___jo_hot + ___jo_hot_offset_04 ? 1 : 0) : 0);
+        . = MAX(., ___jo_hot + (DEFINED(___jo_hot_offset_04) ? ___jo_hot_offset_04 : 0));
+        *(.text.jo_hot.04)
+        ___jo_hot_moved += (DEFINED(___jo_hot_offset_05) ? (. > ___jo_hot + ___jo_hot_offset_05 ? 1 : 0) : 0);
+        . = MAX(., ___jo_hot + (DEFINED(___jo_hot_offset_05) ? ___jo_hot_offset_05 : 0));
+        *(.text.jo_hot.05)
+        ___jo_hot_moved += (DEFINED(___jo_hot_offset_06) ? (. > ___jo_hot + ___jo_hot_offset_06 ? 1 : 0) : 0);
+        . = MAX(., ___jo_hot + (DEFINED(___jo_hot_offset_06) ? ___jo_hot_offset_06 : 0));
+        *(.text.jo_hot.06)
+        ___jo_hot_moved += (DEFINED(___jo_hot_offset_07) ? (. > ___jo_hot + ___jo_hot_offset_07 ? 1 : 0) : 0);
+        . = MAX(., ___jo_hot + (DEFINED(___jo_hot_offset_07) ? ___jo_hot_offset_07 : 0));
+        *(.text.jo_hot.07)
+        ___jo_hot_moved += (DEFINED(___jo_hot_offset_08) ? (. > ___jo_hot + ___jo_hot_offset_08 ? 1 : 0) : 0);
+        . = MAX(., ___jo_hot + (DEFINED(___jo_hot_offset_08) ? ___jo_hot_offset_08 : 0));
+        *(.text.jo_hot.08)
+        ___jo_hot_moved += (DEFINED(___jo_hot_offset_09) ? (. > ___jo_hot + ___jo_hot_offset_09 ? 1 : 0) : 0);
+        . = MAX(., ___jo_hot + (DEFINED(___jo_hot_offset_09) ? ___jo_hot_offset_09 : 0));
+        *(.text.jo_hot.09)
+        ___jo_hot_moved += (DEFINED(___jo_hot_offset_10) ? (. > ___jo_hot + ___jo_hot_offset_10 ? 1 : 0) : 0);
+        . = MAX(., ___jo_hot + (DEFINED(___jo_hot_offset_10) ? ___jo_hot_offset_10 : 0));
+        *(.text.jo_hot.10)
+        ___jo_hot_moved += (DEFINED(___jo_hot_offset_11) ? (. > ___jo_hot + ___jo_hot_offset_11 ? 1 : 0) : 0);
+        . = MAX(., ___jo_hot + (DEFINED(___jo_hot_offset_11) ? ___jo_hot_offset_11 : 0));
+        *(.text.jo_hot.11)
+        ___jo_hot_moved += (DEFINED(___jo_hot_offset_12) ? (. > ___jo_hot + ___jo_hot_offset_12 ? 1 : 0) : 0);
+        . = MAX(., ___jo_hot + (DEFINED(___jo_hot_offset_12) ? ___jo_hot_offset_12 : 0));
+        *(.text.jo_hot.12)
+        ___jo_hot_moved += (DEFINED(___jo_hot_offset_13) ? (. > ___jo_hot + ___jo_hot_offset_13 ? 1 : 0) : 0);
+        . = MAX(., ___jo_hot + (DEFINED(___jo_hot_offset_13) ? ___jo_hot_offset_13 : 0));
+        *(.text.jo_hot.13)
+        ___jo_hot_moved += (DEFINED(___jo_hot_offset_14) ? (. > ___jo_hot + ___jo_hot_offset_14 ? 1 : 0) : 0);
+        . = MAX(., ___jo_hot + (DEFINED(___jo_hot_offset_14) ? ___jo_hot_offset_14 : 0));
+        *(.text.jo_hot.14)
+        ___jo_hot_moved += (DEFINED(___jo_hot_offset_15) ? (. > ___jo_hot + ___jo_hot_offset_15 ? 1 : 0) : 0);
+        . = MAX(., ___jo_hot + (DEFINED(___jo_hot_offset_15) ? ___jo_hot_offset_15 : 0));
+        *(.text.jo_hot.15)
+        *(.text.jo_hot.*)
         *(.text)
         *(.text.*)
         *(.strings)
@@ -42,8 +97,14 @@ SECTIONS {
         *(.dtors)
         ___dtors_end = . ;
     }
-    .data ALIGN(0x10) :
+    /* (the contexts of the CPUs of the 3D, read for each object: at a fixed place of the cache, see JO_3D_HOT_CONTEXT in
+       3d.c; nothing moves in a program without them) */
+    .data ALIGN(DEFINED(___jo_hot_data_offset_context) ? 0x400 : 0x10) :
     {
+        . = DEFINED(___jo_hot_data_offset_context) ? . + ___jo_hot_data_offset_context : .;
+        ___jo_hot_context = .;
+        *(SORT(.data.jo_hot.*))
+        ___jo_hot_context_end = .;
         *(.data)
         *(.data.*)
         __edata = . ;
@@ -78,6 +139,26 @@ SECTIONS {
         /* (the buffers with a big alignment first: no hole between the others; the high work RAM between the end of
            the program and this area is given to jo_malloc()) */
         *(JO_WORK_ALIGNED)
+        /* (the data read for each object, see JO_3D_HOT_DATA in 3d.c: each section at the next address that is its
+           offset after a multiple of 1 KB) */
+        ___jo_hot_data = .;
+        . = DEFINED(___jo_hot_data_offset_00) ? ((. - ___jo_hot_data_offset_00 + 0x3FF) & ~0x3FF) + ___jo_hot_data_offset_00 : .;
+        *(JO_WORK_HOT.00)
+        . = DEFINED(___jo_hot_data_offset_01) ? ((. - ___jo_hot_data_offset_01 + 0x3FF) & ~0x3FF) + ___jo_hot_data_offset_01 : .;
+        *(JO_WORK_HOT.01)
+        . = DEFINED(___jo_hot_data_offset_02) ? ((. - ___jo_hot_data_offset_02 + 0x3FF) & ~0x3FF) + ___jo_hot_data_offset_02 : .;
+        *(JO_WORK_HOT.02)
+        . = DEFINED(___jo_hot_data_offset_03) ? ((. - ___jo_hot_data_offset_03 + 0x3FF) & ~0x3FF) + ___jo_hot_data_offset_03 : .;
+        *(JO_WORK_HOT.03)
+        . = DEFINED(___jo_hot_data_offset_04) ? ((. - ___jo_hot_data_offset_04 + 0x3FF) & ~0x3FF) + ___jo_hot_data_offset_04 : .;
+        *(JO_WORK_HOT.04)
+        . = DEFINED(___jo_hot_data_offset_05) ? ((. - ___jo_hot_data_offset_05 + 0x3FF) & ~0x3FF) + ___jo_hot_data_offset_05 : .;
+        *(JO_WORK_HOT.05)
+        . = DEFINED(___jo_hot_data_offset_06) ? ((. - ___jo_hot_data_offset_06 + 0x3FF) & ~0x3FF) + ___jo_hot_data_offset_06 : .;
+        *(JO_WORK_HOT.06)
+        . = DEFINED(___jo_hot_data_offset_07) ? ((. - ___jo_hot_data_offset_07 + 0x3FF) & ~0x3FF) + ___jo_hot_data_offset_07 : .;
+        *(JO_WORK_HOT.07)
+        ___jo_hot_data_end = .;
         *(SORT_BY_ALIGNMENT(JO_WORK))
         . = ALIGN(4);
         __jo_work_end = . ;

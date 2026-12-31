@@ -66,7 +66,7 @@ a game that draws less can make them smaller in its makefile (before the include
 
 | Setting | Default | Bytes each | Default size | What it limits |
 |---|---|---|---|---|
-| `JO_VDP1_MAX_COMMANDS` | 1000 | about 110 with the slave CPU, 40 without | about 110 KB / 40 KB | sprites and polygons drawn in a frame (`jo_vdp1_command_count()` tells how many the last frame had) |
+| `JO_VDP1_MAX_COMMANDS` | 1000 | about 110 with the slave CPU, 40 without | about 110 KB / 40 KB | sprites and polygons drawn in a frame (`jo_vdp1_command_count()` tells how many the last frame had). Up to 2500: over 1000 the command tables take the start of the memory of the textures (64 KB less for 2000) |
 | `JO_3D_MAX_VERTICES` | 2048 | 16 | 32 KB | points of a mesh drawn by the master CPU (an error in `JO_DEBUG` beyond) |
 | `JO_3D_SLAVE_MAX_VERTICES` | 1024 | 16 | 16 KB | points of a mesh drawn by the slave CPU |
 | `JO_3D_SLAVE_MAX_COMMANDS` | `JO_VDP1_MAX_COMMANDS` - 40 | 34 | 32 KB | commands drawn by the slave CPU in a frame (`jo_3d_slave_get_command_count()`) |

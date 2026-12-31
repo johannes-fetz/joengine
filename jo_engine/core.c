@@ -120,6 +120,9 @@ void                                        __jo_time_vblank(void);
 void                                        __jo_vdp2_set_tv_display(const bool on);
 #ifdef JO_COMPILE_WITH_3D_SUPPORT
 void                                        __jo_3d_end_frame(void);
+# ifdef JO_COMPILE_WITH_DUAL_CPU_SUPPORT
+void                                        __jo_3d_shared_stop(void);
+# endif
 void                                        __jo_3d_reset_matrix(void);
 #endif
 
@@ -1134,6 +1137,10 @@ void            __jo_core_error(char *message, const char *function)
         __jo_core_error_handler(message, function);
         return;
     }
+#if defined(JO_COMPILE_WITH_3D_SUPPORT) && defined(JO_COMPILE_WITH_DUAL_CPU_SUPPORT)
+    // (an error in a list of meshes shared with the slave CPU: its job ends, the frames of this screen wait for it)
+    __jo_3d_shared_stop();
+#endif
     // (the text and the bitmap of NBG1 are in the VRAM of the frame buffer: hidden by it)
     jo_vdp2_stop_framebuffer();
     // (no text with RBG0 and RBG1, nor when RBG0 reads the 4 banks)

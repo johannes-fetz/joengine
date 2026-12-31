@@ -278,7 +278,8 @@ else
 endif
 
 # Maximum VDP1 commands per frame (1000 by default, see jo/vdp1_command_pipeline.h): smaller to save RAM (about 110 bytes
-# of the high work RAM per command with the slave CPU, 40 without, see Documentation/memory.md)
+# of the high work RAM per command with the slave CPU, 40 without, see Documentation/memory.md). Bigger (2500 at most) for
+# more sprites and polygons per frame: the command tables take the start of the memory of the textures (64 KB for 2000)
 ifneq (${JO_VDP1_MAX_COMMANDS},)
 	CCFLAGS += -DJO_VDP1_MAX_COMMANDS=${JO_VDP1_MAX_COMMANDS}
 endif
@@ -698,11 +699,12 @@ $(ISO_TO_BIN_EXE): $(CMNDIR)/JoEngineIsoToBin.c
 	cc -O2 -o "$(ISO_TO_BIN_EXE)" "$(CMNDIR)/JoEngineIsoToBin.c"
 endif
 
-# The files of the engine are compiled for their size (-Os: 10 to 15 % smaller, about 2 % slower on the 3D), except the
-# files of the loops on each pixel or sample (with -Os a line of a bitmap of the VDP2 takes 3 times longer, printf 15 %
-# longer). A game sets JO_ENGINE_SIZE_OPTIMIZE to nothing in its makefile for -O2 in every file
+# The files of the engine are compiled for their size (-Os: 10 to 15 % smaller), except the files of the loops on each
+# pixel or sample (with -Os a line of a bitmap of the VDP2 takes 3 times longer, printf 15 % longer) and the 3D (3d.c with
+# -Os: 3 % fewer objects per frame, for 12 to 40 KB less). A game sets JO_ENGINE_SIZE_OPTIMIZE to nothing in its makefile
+# for -O2 in every file; a game short of memory sets JO_ENGINE_SPEED_FILES without 3d
 JO_ENGINE_SIZE_OPTIMIZE ?= -Os
-JO_ENGINE_SPEED_FILES = vdp2 tools math software_renderer voxel maze ray_tracing mode7 video audio
+JO_ENGINE_SPEED_FILES ?= vdp2 tools math software_renderer voxel maze ray_tracing mode7 video audio 3d
 $(JO_ENGINE_SRC_DIR)/%.o: JO_ENGINE_OPTIMIZE = $(JO_ENGINE_SIZE_OPTIMIZE)
 $(foreach f,$(JO_ENGINE_SPEED_FILES),$(JO_ENGINE_SRC_DIR)/$(f).o): JO_ENGINE_OPTIMIZE =
 

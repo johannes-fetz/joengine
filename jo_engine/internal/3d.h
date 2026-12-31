@@ -71,6 +71,9 @@ extern unsigned short               (*__jo_3d_gouraud_frame_offset)(const jo_3d_
 # define JO_3D_LIGHT_DETAIL_GRID            (JO_3D_LIGHT_DETAIL_POINTS + 1)
 /** @brief A flag of the sort options of a polygon (jo_3d_polygon_attribute.sort): lit in detail (set by the point lights) */
 # define JO_3D_LIGHT_IN_DETAIL              (1 << 6)
+/** @brief A flag of the sort options of a polygon (jo_3d_polygon_attribute.sort): its normal was measured, a unit vector (set
+ *  when the polygon is lit, see jo_3d_mesh_normals_changed()) */
+# define JO_3D_UNIT_NORMAL                  (1 << 7)
 /** @brief Pixels: a polygon lit in detail smaller than this on the screen is drawn as one, in 2 x 2 parts up to 4 times that */
 # define JO_3D_LIGHT_DETAIL_PIXELS          (32)
 

@@ -177,7 +177,7 @@ void                                jo_3d_turn_quads_inside_out(jo_vertice * con
 /** @brief Polygon (quadrilateral, a triangle repeats the last vertex) */
 typedef struct
 {
-    JO_3D_SGL_MEMBER(jo_pos3D_fixed normal, jo_fixed norm[3]);              // Normal vector (unit vector) used for lighting
+    JO_3D_SGL_MEMBER(jo_pos3D_fixed normal, jo_fixed norm[3]);              // Normal vector (unit vector) used for lighting (see jo_3d_mesh_normals_changed())
     JO_3D_SGL_MEMBER(unsigned short vertices[4], unsigned short Vertices[4]);   // Vertex indexes
 }                       jo_3d_polygon;
 
@@ -689,6 +689,14 @@ jo_3d_mesh       *jo_3d_create_mesh_from_vertices_and_normals(const unsigned int
  */
 void             jo_3d_compute_mesh_normals(jo_3d_mesh * const mesh);
 
+/** @brief Tell the engine that the game wrote the normals of the polygons of a mesh (jo_3d_polygon.normal) after it was drawn
+ *  @param mesh The mesh
+ *  @remarks The light measures the normal of a polygon the first time it is lit, then takes it as a unit vector. Without
+ *  this call, normals rewritten with another length are lit lighter or darker than they should be. Not needed for normals
+ *  that stay unit vectors (a normal mirrored, turned), nor after jo_3d_compute_mesh_normals()
+ */
+void             jo_3d_mesh_normals_changed(jo_3d_mesh * const mesh);
+
 /** @brief Create a mesh programmatically from vertices
  *  @param quad_count Quad count (Quad count == Polygon count)
  *  @param vertices An array of jo_vertice (4 * quad_count)
@@ -887,6 +895,8 @@ void                                    jo_3d_free_sprite_quad(const int sprite_
  *  @param mesh Address to a jo_3d_mesh allocated struct
  *  @param sprite_id Sprite ID
  *  @param index polygon index on the mesh
+ *  @remarks The sort of the polygon is kept (see jo_3d_set_mesh_polygon_sort(): the one chosen by the converter of a
+ *  model, a decal sorted with the face under it); a polygon that never had a texture or a color: JO_3D_SORT_CENTER
  */
 void                                jo_3d_set_mesh_polygon_texture(jo_3d_mesh * const mesh, const int sprite_id, const unsigned int index);
 
@@ -1230,7 +1240,7 @@ static  __jo_force_inline void      jo_3d_set_attribute_sort(jo_3d_polygon_attri
  *  @remarks Near the camera a big textured polygon is drawn in parts: with JO_3D_SORT_CENTER each part is sorted on its
  *  own center, with JO_3D_SORT_MIN and JO_3D_SORT_MAX all the parts take the key of the whole polygon. A floor that must
  *  stay behind the objects on it: JO_3D_SORT_MAX
- *  @warning Call it after jo_3d_set_mesh_polygon_texture() and jo_3d_set_mesh_polygon_color(): they set JO_3D_SORT_CENTER
+ *  @remarks jo_3d_set_mesh_polygon_texture() and jo_3d_set_mesh_polygon_color() keep the sort of the polygon
  */
 void                                jo_3d_set_mesh_polygon_sort(jo_3d_mesh * const mesh, const unsigned char sort, const unsigned int index);
 
@@ -1416,6 +1426,7 @@ unsigned int                        jo_3d_get_fog_polygon_count(void);
  *  @param color Color
  *  @param index polygon index on the mesh
  *  @param wireframe True to display only the edge of polygons
+ *  @remarks The sort of the polygon is kept (see jo_3d_set_mesh_polygon_texture())
  */
 void                                jo_3d_set_mesh_polygon_color_ex(jo_3d_mesh * const mesh, const jo_color color, const unsigned int index, bool wireframe);
 
@@ -2846,28 +2857,36 @@ int                                 jo_3d_slave_get_max_vertices(void);
  */
 void                                jo_3d_slave_end(void);
 
-/** @brief Start a list of meshes drawn by the 2 CPUs: each jo_3d_shared_mesh_draw() until jo_3d_shared_end() adds a mesh to
- *  the list instead of drawing it
+/** @brief Start the drawing of meshes by the 2 CPUs: each jo_3d_shared_mesh_draw() until jo_3d_shared_end() is drawn by
+ *  the master CPU or by the slave CPU
  *  @remarks The simple way to use the second CPU for many objects (the cars of a race, the enemies of a level, the pieces
- *  of a scene): the same calls as with jo_3d_mesh_draw(), no function for the slave CPU to write. The 2 CPUs draw about
- *  twice as many objects per frame
- *  @remarks Not between jo_3d_slave_begin() and jo_3d_slave_end() (the list uses them)
+ *  of a scene): the same calls as with jo_3d_mesh_draw(), no function for the slave CPU to write
+ *  @remarks The slave CPU draws with the window, the light, the fog and the fade of the first jo_3d_shared_mesh_draw(): don't
+ *  change them before jo_3d_shared_end() (the matrix and the depth bias are those of each call)
+ *  @remarks Each CPU prepares once what comes from the window and from the settings, then a mesh costs only what depends on
+ *  it: less time per object than jo_3d_mesh_draw(), which prepares them for each one (the gain counts for small objects).
+ *  A mesh goes through the general way by itself when the CPU draws with a tint, an environment map, the parts of a
+ *  skeleton, vertex indexes apart, the DSP, or when the fog or the light at the vertices is compiled
+ *  @remarks Not between jo_3d_slave_begin() and jo_3d_slave_end(), no jo_core_exec_on_slave() before jo_3d_shared_end()
+ *  (the drawing uses them)
  */
 void                                jo_3d_shared_begin(void);
 
-/** @brief Add a mesh to the list of jo_3d_shared_begin(), with the current matrix and the current depth bias: drawn by
- *  jo_3d_shared_end()
- *  @param mesh Mesh (it must not change before jo_3d_shared_end())
- *  @remarks Drawn at once, as by jo_3d_mesh_draw(): out of a list, or a mesh of more points than the slave CPU can draw (see
- *  jo_3d_slave_get_max_vertices()). The list holds JO_3D_SHARED_MAX meshes (128 by default): full, its meshes are drawn by
- *  the 2 CPUs and it is filled again
+/** @brief Draw a mesh with the current matrix and the current depth bias, by the CPU that has the least work: given to the
+ *  slave CPU (it starts at once, while the master CPU goes on with the game); when enough meshes wait for it, the master
+ *  CPU takes the last ones back and draws them in a row, as by jo_3d_mesh_draw() (a few meshes drawn one after the other
+ *  cost less than each one drawn between the matrices of two objects). So a mesh can be drawn after the call returns,
+ *  before jo_3d_shared_end() at the latest
+ *  @param mesh Mesh (given to the slave CPU: it must not change before jo_3d_shared_end())
+ *  @remarks Always drawn by the master CPU: out of jo_3d_shared_begin(), or a mesh of more points than the slave CPU can
+ *  draw (see jo_3d_slave_get_max_vertices()). A mesh sorted with the one before it (JO_3D_SORT_PREVIOUS) is drawn by the
+ *  same CPU, after it. JO_3D_SHARED_MAX meshes (128 by default) can wait for the slave CPU
  */
 void                                jo_3d_shared_mesh_draw(jo_3d_mesh * const mesh);
 
-/** @brief Draw the meshes of the list of jo_3d_shared_begin(): the master CPU the first ones, the slave CPU the last ones
- *  at the same time; the split moves at each frame to give the same time to the 2 CPUs (see jo_core_split_rows())
- *  @remarks Returns when both CPUs are done. The meshes that the command table of the slave CPU could not hold
- *  (JO_3D_SLAVE_MAX_COMMANDS) are drawn by the master CPU
+/** @brief End of the drawing of jo_3d_shared_begin(): waits until the slave CPU drew the meshes it was given
+ *  @remarks The meshes that the command table of the slave CPU could not hold (JO_3D_SLAVE_MAX_COMMANDS) are drawn by the
+ *  master CPU
  */
 void                                jo_3d_shared_end(void);
 

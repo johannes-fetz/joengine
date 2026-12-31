@@ -414,6 +414,7 @@ bool                                        jo_3d_stereo_enable(const jo_3d_ster
         __jo_stereo_saved_windows[i - JO_3D_STEREO_LEFT_WINDOW] = __jo_vdp1_windows[i];
         __jo_vdp1_windows[i] = __jo_vdp1_windows[JO_3D_STEREO_RIGHT_WINDOW];
     }
+    __jo_vdp1_view_changed = true;
     __jo_stereo_saved_apart = __jo_vdp1_windows_apart;
     jo_3d_set_windows_apart(true);
     __jo_stereo_on = true;
@@ -435,6 +436,7 @@ void                                        jo_3d_stereo_disable(void)
         JO_ZERO(__jo_vdp1_window_shift_x[i]);
     for (i = JO_3D_STEREO_LEFT_WINDOW; i <= JO_3D_STEREO_SCREEN_WINDOW; ++i)
         __jo_vdp1_windows[i] = __jo_stereo_saved_windows[i - JO_3D_STEREO_LEFT_WINDOW];
+    __jo_vdp1_view_changed = true;
     jo_3d_set_windows_apart(__jo_stereo_saved_apart);
     jo_3d_select_window(JO_3D_NEAR_WINDOW);
     if (__jo_stereo_reserve_id == jo_get_last_sprite_id())
