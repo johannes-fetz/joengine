@@ -547,7 +547,7 @@ static const char       join_fragment[] = VERSION GROUND
     "}\n"
          // the text of jo_printf(): its letters are kept as how far each dot is from their outline, then the cells of the screen
     "uniform sampler2D letters; uniform int text_on; uniform float text_priority; uniform vec4 text_place;\n"
-    "const int side = 40, em = 32, in_a_row = 16, first_letter = 32, cells_from = 240, text_lines = 66; const float baseline = 31.0, reach = 3.0, tall = 9.6, foot = 7.0, bold = 0.35;\n"
+    "const int side = 40, em = 32, in_a_row = 16, first_letter = 32, cells_from = 240, text_lines = 66; const float baseline = 31.0, reach = 3.0, tall = 9.0, foot = 7.0, bold = 0.35;\n"
     "float outline(int letter, vec2 p) {\n"
     "  if (any(lessThan(p, vec2(0.5))) || any(greaterThan(p, vec2(float(side) - 0.5)))) return -reach;\n"
     "  ivec2 at = ivec2((letter - first_letter) % in_a_row, (letter - first_letter) / in_a_row) * side; vec2 q = p - 0.5, f = fract(q); ivec2 b = at + ivec2(floor(q));\n"
@@ -555,9 +555,9 @@ static const char       join_fragment[] = VERSION GROUND
     "}\n"
     "vec4 text_at(vec2 p) {\n"
     "  vec4 found = vec4(0.0); vec2 cell = (p - text_place.xy) / text_place.zw; ivec2 c = ivec2(floor(cell)); float dot_size = float(em) / tall, fine_dot = dot_size * 8.0 / (text_place.w * float(dots));\n"
-         // (the foot of a letter goes under its cell)
-    "  for (int up = 0; up < 2; ++up) {\n"
-    "    ivec2 k = c - ivec2(0, up); if (k.x < 0 || k.y < 0) continue; vec4 own = texelFetch(letters, ivec2(k.x, k.y + cells_from), 0); int letter = int(own.a * 255.0 + 0.5); if (letter == 0) continue;\n"
+         // (the foot of a letter goes under its cell, the top of a tall one over it)
+    "  for (int up = -1; up < 2; ++up) {\n"
+    "    ivec2 k = c - ivec2(0, up); if (k.x < 0 || k.y < 0 || k.y >= text_lines) continue; vec4 own = texelFetch(letters, ivec2(k.x, k.y + cells_from), 0); int letter = int(own.a * 255.0 + 0.5); if (letter == 0) continue;\n"
     "    vec2 inside_it = (cell - vec2(k)) * 8.0; ivec2 at = ivec2((letter - first_letter) % in_a_row, (letter - first_letter) / in_a_row) * side; float wide = texelFetch(letters, at, 0).g * 255.0, narrow = min(1.2, 7.7 * dot_size / wide);\n"
     "    vec2 q = vec2(4.0 + wide * 0.5 + (inside_it.x - 4.0) * dot_size / narrow, baseline + (inside_it.y - foot) * dot_size);\n"
     "    float d = outline(letter, q) + bold, covers = clamp(d / fine_dot + 0.5, 0.0, 1.0); vec4 border = texelFetch(letters, ivec2(k.x, k.y + cells_from + text_lines), 0);\n"
