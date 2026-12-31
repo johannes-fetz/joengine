@@ -53,6 +53,9 @@ WALL_ROWS = 3
 PILLAR_DISTANCE = cm(200)
 PILLAR_HALF = cm(50)
 PILLAR_ROWS = 5
+# Distortion of the texture of the pillars (pixels on the screen) over which their quads are drawn in parts: its flutes
+# are straight lines, they bend with the default of the engine when the camera stands against a pillar
+PILLAR_SUBDIVISION_ERROR = 4
 PLINTH_HALF = cm(70)
 PLINTH_HEIGHT = cm(40)
 WALL_THICKNESS = cm(100)
@@ -232,7 +235,8 @@ def write(name, piece, images, embedded, lit=True):
     out += jo_model.quads_chunk([([c * FIXED for c in normal], corners) for corners, normal, _, _ in piece.quads])
     out += jo_model.values_chunk("QMAT", [materials.index((texture, sort)) for _, _, texture, sort in piece.quads])
     out += jo_model.records_chunk("MATL", [jo_model.material_record("%s%d" % (texture, sort), (255, 255, 255),
-                                                                    textures.index(texture), flags | sort)
+                                                                    textures.index(texture), flags | sort,
+                                                                    subdivision_error=PILLAR_SUBDIVISION_ERROR if texture == PILLAR else 0)
                                            for texture, sort in materials])
     out += jo_model.records_chunk("TEXT", [jo_model.name16(t) for t in textures])
     if lit:
@@ -299,6 +303,9 @@ def main():
         write(name, piece, images, embedded, lit=name != "MASKS.JOM")
     write_level([name for name, _ in pieces])
     jo_pixel_light.write(os.path.join(OUT, "HALL.JPX"), list(images.values()))
+    no_tiles = jo_model.folder_no_tiles(OUT)
+    if no_tiles:
+        raise SystemExit("\n".join(no_tiles))
 
 
 if __name__ == "__main__":

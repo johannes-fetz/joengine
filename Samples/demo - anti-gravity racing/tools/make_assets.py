@@ -288,8 +288,11 @@ class Materials:
         speed = np.hstack([T.pad_indexes()] * 2)
         self.speed = jo_mesh.Material('speed', texture=bank_texture('PADS', speed, [(0, 0, 0)] + SPEED_RAMP),
                                       flags=jo_mesh.SORT_MAX | jo_mesh.SUBDIVISION | jo_mesh.SUBDIVISION_FINE, slide_ok=True)
-        self.wall = [jo_mesh.Material('roadwall', texture=tex['WALL'], flags=lit, slide_ok=True),
-                     jo_mesh.Material('roadwallr', texture=tex['WALLR'], flags=lit, slide_ok=True)]
+        # (the walls drawn in their tiles near the camera, like the road: a ship against a wall, the camera beside it, saw the
+        # panel of the wall stretched over the part of its quad left by the near plane)
+        flags_wall = lit | jo_mesh.SUBDIVISION | jo_mesh.SUBDIVISION_FINE
+        self.wall = [jo_mesh.Material('roadwall', texture=tex['WALL'], flags=flags_wall, slide_ok=True),
+                     jo_mesh.Material('roadwallr', texture=tex['WALLR'], flags=flags_wall, slide_ok=True)]
         self.sign = jo_mesh.Material('sign', texture=tex['SIGN'], flags=lit, slide_ok=True)
         self.neon = [jo_mesh.Material('neonl', color=NEON_LEFT, flags=0), jo_mesh.Material('neonr', color=NEON_RIGHT, flags=0)]
         # (the pylons under the road: sorted on their farthest corner as the road, drawn before it; sorted on their center,

@@ -80,8 +80,12 @@ def start_line():
     return np.broadcast_to(img, (LANE_H, LANE_W, 3)).copy()
 
 
-# --- the wall along the road (5 m along: 40 texels; 1.2 m high: 16 texels) ---
-WALL_W, WALL_H = 40, 16
+# --- the wall along the road (5 m along: 64 texels; 1.2 m high: 16 texels). Its width a multiple of 32 texels: the engine
+# draws it in its tiles near the camera (a width of 40 texels had none: the chevrons stretched along the camera) ---
+WALL_W, WALL_H = 64, 16
+WALL_CHEVRONS = 2                           # Along a panel
+WALL_CHEVRON_BANDS = 4                      # A chevron: one band out of 4 of its period
+WALL_CHEVRON_SLOPE = 2                      # Texels along the panel for each line away from the middle line
 
 
 def wall_panel(seed):
@@ -91,7 +95,8 @@ def wall_panel(seed):
     img = shade((150, 156, 172), v, 0.1)
     y = np.arange(WALL_H)[:, None]
     x = np.arange(WALL_W)[None, :]
-    chevron = ((x + np.abs(y - (WALL_H - 1) / 2) * 1.2) // 5) % 4 == 0
+    band_width = WALL_W // (WALL_CHEVRONS * WALL_CHEVRON_BANDS)
+    chevron = ((x + np.abs(y - (WALL_H - 1) / 2) * WALL_CHEVRON_SLOPE) // band_width) % WALL_CHEVRON_BANDS == 0
     band = (y >= 3) & (y < WALL_H - 3)
     sel = np.broadcast_to(chevron & band, img.shape[:2])
     img[sel] = img[sel] * 0.42
