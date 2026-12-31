@@ -1,0 +1,34 @@
+{
+ "animations": [
+  {
+   "name": "ball",
+   "frames": [
+    "shapes/ball.obj"
+   ]
+  },
+  {
+   "name": "star",
+   "frames": [
+    "shapes/star.obj"
+   ]
+  },
+  {
+   "name": "vase",
+   "frames": [
+    "shapes/vase.obj"
+   ]
+  },
+  {
+   "name": "wave0",
+   "frames": [
+    "shapes/wave0.obj"
+   ]
+  },
+  {
+   "name": "wave1",
+   "frames": [
+    "shapes/wave1.obj"
+   ]
+  }
+ ]
+}

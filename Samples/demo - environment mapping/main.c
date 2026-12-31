@@ -27,117 +27,216 @@
 */
 
 #include <jo/jo.h>
-
 /*
-** This demo shows:
-**  - jo_3d_set_mesh_environment(): an environment map (a "matcap"), the reflection of the surroundings on a mesh. Each
-**    polygon shows the tile of the picture of the direction of its normal in the view: the reflection moves on the
-**    object when it turns
-**  - The picture (ENV.TGA, 192 x 192, 6 x 6 tiles) is a chrome ball seen from the front with the Jo Engine logo
-**  - The same mesh drawn twice (the environment map is set once per mesh)
+** Environment mapping: a liquid metal reflects the sky and the floor of marble around it. It turns from a shape into another
+** one and a wave runs on it: the reflection flows with the surface.
 **
-** D-PAD        : Turn the sphere
-** A / B        : Move the camera closer / farther
-** START        : Stop / restart the automatic rotation
+** - jo_3d_set_mesh_environment(): each polygon shows the part of the picture of a mirror ball (cd/CHROME.TGA...) that its
+**   normal reflects. The material is only the picture: gold costs the same as chrome
+** - jo_3d_set_mesh_environment_smooth(): the colors of the picture at the points, no facets but less detail
+** - jo_3d_mix_mesh_shapes(): the shapes of cd/LIQUID.JOM (models/make_liquid.py) mixed at each frame, the normals too
+**
+** A: next shape, B: wave, C: next material, X: smooth on / off, START: demonstration on / off, D-pad: turn, L / R: zoom
 */
 
-# define SPHERE_RADIUS          (50)
-# define SPHERE_SLICES          (16)
-# define SPHERE_STACKS          (12)
-# define ENVIRONMENT_TILES      (6)
-# define MIN_DISTANCE           (110)
-# define MAX_DISTANCE           (400)
+#include <jo/jo.h>
 
-static jo_camera                cam;
-static jo_3d_mesh               *sphere;
-static int                      logo_id;
-static int                      angle_x = 0;
-static int                      angle_y = 0;
-static int                      orbit = 0;
-static int                      camera_distance = 180;
-static bool                     auto_rotation = true;
+#define ENVIRONMENT_TILES   (12)
+#define SHAPE_COUNT         (3)
+#define WAVE_SHAPES         (2)
+#define MATERIAL_COUNT      (4)
+#define MIXED_COUNT         (2 + WAVE_SHAPES)
+#define CHANGE_TICKS        (100)
+#define CHANGE_SWING        (JO_ANGLE_TURN + JO_ANGLE_TURN / 4)
+#define WAVE_TICKS          (180)
+#define WAVE_SPEED          (JO_DEG_TO_ANGLE(7))
+#define DEMO_TICKS          (360)
+#define DEMO_WAVE_TICK      (200)
+#define SWAY_SPEED          (JO_DEG_TO_ANGLE(0.6))
+#define SWAY                (JO_DEG_TO_ANGLE(35))
+#define TURN_SPEED          (JO_DEG_TO_ANGLE(1.5))
+#define ZOOM_SPEED          (2)
+#define START_DISTANCE      (165)
+#define MIN_DISTANCE        (120)
+#define MAX_DISTANCE        (400)
+#define BACK_HEIGHT         (256)
 
-void                            my_draw(void)
+static const char           *shape_names[SHAPE_COUNT] = {"ball", "star", "vase"};
+static const char           *wave_names[WAVE_SHAPES] = {"wave0", "wave1"};
+static const char           *material_files[MATERIAL_COUNT] = {"CHROME.TGA", "GOLD.TGA", "COPPER.TGA", "GLASS.TGA"};
+static const char           *material_names[MATERIAL_COUNT] = {"chrome", "gold  ", "copper", "glass "};
+static jo_3d_mesh_shape     *shapes[SHAPE_COUNT];
+static jo_3d_mesh_shape     *waves[WAVE_SHAPES];
+static int                  materials[MATERIAL_COUNT];
+static jo_3d_mesh           *liquid;
+static jo_camera            camera;
+static int                  distance = START_DISTANCE;
+static jo_angle             turn_x = 0;
+static jo_angle             turn_y = 0;
+static jo_angle             sway = 0;
+static jo_angle             wave_phase = 0;
+static int                  shape = 0;
+static int                  last_shape = 0;
+static int                  material = 0;
+static int                  change_time = CHANGE_TICKS;
+static int                  wave_time = WAVE_TICKS;
+static int                  demo_time = 0;
+static bool                 smooth = false;
+static bool                 demo = true;
+
+static void                 next_shape(void)
 {
-    jo_printf(9, 1, "*Environment mapping demo*");
-    jo_printf(1, 26, "D-PAD: turn  A/B: zoom  START: spin");
-
-    jo_3d_camera_set_viewpoint(&cam, 0, 0, -camera_distance);
-    jo_3d_camera_look_at(&cam);
-
-    // The big sphere: the reflection of the logo moves when it turns
-    jo_3d_push_matrix();
-    {
-        jo_3d_rotate_matrix_x(angle_x);
-        jo_3d_rotate_matrix_y(angle_y);
-        jo_3d_mesh_draw(sphere);
-    }
-    jo_3d_pop_matrix();
-
-    // The same mesh, smaller, turning around the big one: it has its own reflection (the direction of its normals in the view)
-    jo_3d_push_matrix();
-    {
-        jo_3d_translate_matrix(jo_sin_mult(95, orbit), jo_cos_mult(25, orbit), jo_cos_mult(95, orbit));
-        jo_3d_set_scale_fixed(JO_FIXED_1_DIV_2 - (JO_FIXED_1 >> 3), JO_FIXED_1_DIV_2 - (JO_FIXED_1 >> 3), JO_FIXED_1_DIV_2 - (JO_FIXED_1 >> 3));
-        jo_3d_rotate_matrix_y(-2 * orbit);
-        jo_3d_mesh_draw(sphere);
-    }
-    jo_3d_pop_matrix();
-
-    // The logo in the corner (2D sprite, in front of the 3D)
-    jo_sprite_draw3D(logo_id, -92, -60, 100);
-
-    if (auto_rotation)
-    {
-        angle_y = (angle_y + 2) % 360;
-        angle_x = (angle_x + 358) % 360;
-    }
-    orbit = (orbit + 4) % 360;
-    jo_printf(1, 28, "Polygons: %d / %d  ", jo_3d_get_displayed_polygon_count(), jo_3d_get_polygon_count());
+    if (change_time < CHANGE_TICKS)
+        return;
+    last_shape = shape;
+    shape = (shape + 1) % SHAPE_COUNT;
+    change_time = 0;
 }
 
-void                            my_gamepad(void)
+static void                 start_wave(void)
 {
-    if (!jo_is_pad1_available())
-        return ;
-    if (jo_is_pad1_key_pressed(JO_KEY_LEFT))
-        angle_y = (angle_y + 358) % 360;
-    if (jo_is_pad1_key_pressed(JO_KEY_RIGHT))
-        angle_y = (angle_y + 2) % 360;
-    if (jo_is_pad1_key_pressed(JO_KEY_UP))
-        angle_x = (angle_x + 2) % 360;
-    if (jo_is_pad1_key_pressed(JO_KEY_DOWN))
-        angle_x = (angle_x + 358) % 360;
-    if (jo_is_pad1_key_pressed(JO_KEY_A) && camera_distance > MIN_DISTANCE)
-        camera_distance -= 2;
-    if (jo_is_pad1_key_pressed(JO_KEY_B) && camera_distance < MAX_DISTANCE)
-        camera_distance += 2;
+    wave_time = 0;
+    wave_phase = 0;
+}
+
+static bool                 set_material(const int index)
+{
+    jo_3d_set_mesh_environment_smooth(liquid, false);
+    if (!jo_3d_set_mesh_environment(liquid, materials[index], ENVIRONMENT_TILES) || !jo_3d_set_mesh_all_polygons_environment(liquid))
+        return (false);
+    if (smooth)
+        smooth = jo_3d_set_mesh_environment_smooth(liquid, true);
+    material = index;
+    return (true);
+}
+
+static void                 read_pad(const int ticks)
+{
+    if (jo_is_pad1_key_down(JO_KEY_A))
+        next_shape();
+    if (jo_is_pad1_key_down(JO_KEY_B))
+        start_wave();
+    if (jo_is_pad1_key_down(JO_KEY_C))
+        set_material((material + 1) % MATERIAL_COUNT);
+    if (jo_is_pad1_key_down(JO_KEY_X))
+        smooth = jo_3d_set_mesh_environment_smooth(liquid, !smooth) && !smooth;
     if (jo_is_pad1_key_down(JO_KEY_START))
-        auto_rotation = !auto_rotation;
+        demo = !demo;
+    if (jo_is_pad1_key_pressed(JO_KEY_LEFT))
+        turn_y -= ticks * TURN_SPEED;
+    if (jo_is_pad1_key_pressed(JO_KEY_RIGHT))
+        turn_y += ticks * TURN_SPEED;
+    if (jo_is_pad1_key_pressed(JO_KEY_UP))
+        turn_x += ticks * TURN_SPEED;
+    if (jo_is_pad1_key_pressed(JO_KEY_DOWN))
+        turn_x -= ticks * TURN_SPEED;
+    if (jo_is_pad1_key_pressed(JO_KEY_L))
+        distance = JO_MIN(distance + ticks * ZOOM_SPEED, MAX_DISTANCE);
+    if (jo_is_pad1_key_pressed(JO_KEY_R))
+        distance = JO_MAX(distance - ticks * ZOOM_SPEED, MIN_DISTANCE);
 }
 
-void                            jo_main(void)
+static void                 play_demo(const int ticks)
 {
-    unsigned int                i;
-    int                         env_id;
+    const int               before = demo_time;
 
-    jo_core_init(JO_COLOR_RGB(16, 16, 32));
-    jo_3d_camera_init(&cam);
+    demo_time += ticks;
+    sway += ticks * SWAY_SPEED;
+    if (before < DEMO_WAVE_TICK && demo_time >= DEMO_WAVE_TICK)
+        start_wave();
+    if (demo_time < DEMO_TICKS)
+        return;
+    demo_time = 0;
+    next_shape();
+}
 
-    logo_id = jo_sprite_add_tga(JO_ROOT_DIR, "LOGO.TGA", JO_COLOR_Transparent);
-    // The picture of the surroundings (RGB, its width / tiles a multiple of 8 pixels: 192 / 6 = 32)
-    env_id = jo_sprite_add_tga(JO_ROOT_DIR, "ENV.TGA", JO_COLOR_Transparent);
-    sphere = jo_3d_create_sphere(SPHERE_RADIUS, SPHERE_SLICES, SPHERE_STACKS);
-    if (logo_id < 0 || env_id < 0 || sphere == JO_NULL)
-        return ;
-    // The picture cut in 6 x 6 tiles (the normals of the polygons are computed), then each polygon shows its tile
-    if (!jo_3d_set_mesh_environment(sphere, env_id, ENVIRONMENT_TILES))
-        return ;
-    for (i = 0; i < sphere->data.polygon_count; ++i)
-        jo_3d_set_mesh_polygon_environment(sphere, i);
+/* What is left of a movement, 1 to 0, slower and slower */
+static jo_fixed             fading(const int time, const int length)
+{
+    const jo_fixed          left = JO_FIXED_1 - jo_int_div(JO_INT_TO_FIXED(time), length);
 
-    jo_core_add_callback(my_gamepad);
-    jo_core_add_callback(my_draw);
+    return (jo_fixed_mult(jo_fixed_mult(left, left), left));
+}
+
+/* The new shape goes too far then comes back, like a drop. The wave: 2 shapes a quarter of a turn apart */
+static void                 move_liquid(const int ticks)
+{
+    const jo_3d_mesh_shape  *mixed[MIXED_COUNT] = {shapes[last_shape], shapes[shape], waves[0], waves[1]};
+    jo_fixed                weights[MIXED_COUNT] = {0, JO_FIXED_1, 0, 0};
+    jo_fixed                height;
+
+    if (change_time == CHANGE_TICKS && wave_time == WAVE_TICKS)
+        return;
+    change_time = JO_MIN(change_time + ticks, CHANGE_TICKS);
+    wave_time = JO_MIN(wave_time + ticks, WAVE_TICKS);
+    wave_phase += ticks * WAVE_SPEED;
+    if (change_time < CHANGE_TICKS)
+    {
+        weights[0] = jo_fixed_mult(fading(change_time, CHANGE_TICKS), jo_cos_angle((jo_angle)jo_int_div(CHANGE_SWING * change_time, CHANGE_TICKS)));
+        weights[1] = JO_FIXED_1 - weights[0];
+    }
+    if (wave_time < WAVE_TICKS)
+    {
+        height = fading(wave_time, WAVE_TICKS);
+        weights[2] = jo_fixed_mult(height, jo_cos_angle(wave_phase));
+        weights[3] = jo_fixed_mult(height, jo_sin_angle(wave_phase));
+    }
+    jo_3d_mix_mesh_shapes(liquid, mixed, weights, JO_COUNT_OF(mixed));
+}
+
+static void                 my_draw(void)
+{
+    const int               ticks = jo_core_get_frame_ticks();
+
+    read_pad(ticks);
+    if (demo)
+        play_demo(ticks);
+    move_liquid(ticks);
+    jo_3d_camera_set_viewpoint(&camera, 0, 0, -distance);
+    jo_3d_camera_look_at(&camera);
+    jo_3d_push_matrix();
+    {
+        jo_3d_rotate_matrix_angle_x(turn_x);
+        jo_3d_rotate_matrix_angle_y((jo_angle)(turn_y + jo_fixed2int(SWAY * jo_sin_angle(sway))));
+        jo_3d_mesh_draw(liquid);
+    }
+    jo_3d_pop_matrix();
+    jo_printf(9, 1, "*Environment mapping*");
+    jo_printf(1, 25, "A: shape  B: wave  C: %s", material_names[material]);
+    jo_printf(1, 26, "X: smooth %s  START: demo %s", smooth ? "on " : "off", demo ? "on " : "off");
+}
+
+static bool                 load_liquid(void)
+{
+    jo_3d_model             *model;
+    int                     i;
+
+    model = jo_3d_load_model("LIQUID.JOM");
+    if (model == JO_NULL)
+        return (false);
+    liquid = model->mesh;
+    for (i = 0; i < SHAPE_COUNT; ++i)
+        if ((shapes[i] = jo_3d_model_create_shape(model, jo_3d_model_find_morph(model, shape_names[i]), 0)) == JO_NULL)
+            return (false);
+    for (i = 0; i < WAVE_SHAPES; ++i)
+        if ((waves[i] = jo_3d_model_create_shape(model, jo_3d_model_find_morph(model, wave_names[i]), 0)) == JO_NULL || !jo_3d_make_mesh_shape_difference(waves[i], shapes[0]))
+            return (false);
+    for (i = 0; i < MATERIAL_COUNT; ++i)
+        if ((materials[i] = jo_sprite_add_tga(JO_ROOT_DIR, material_files[i], JO_COLOR_Transparent)) < 0)
+            return (false);
+    return (set_material(0));
+}
+
+void                        jo_main(void)
+{
+    jo_core_init(JO_COLOR_Black);
+    jo_3d_camera_init(&camera);
+    jo_set_background_tga(JO_ROOT_DIR, "BACK.TGA", JO_COLOR_Transparent);
+    jo_vdp2_move_nbg1(0, JO_DIV_BY_2(BACK_HEIGHT - JO_TV_HEIGHT));
+    if (load_liquid())
+        jo_core_add_callback(my_draw);
+    else
+        jo_printf(1, 1, "LIQUID.JOM or a picture not loaded");
     jo_core_run();
 }
 
