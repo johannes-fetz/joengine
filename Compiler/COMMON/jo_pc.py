@@ -466,6 +466,33 @@ def for_saturn(path, engine):
     return path == engine or SATURN_LIBRARY in path.replace(os.sep, '/').split('/')
 
 
+INCLUDE = re.compile(rb'^[ \t]*#[ \t]*(?:include|include_next|embed)[ \t]*(?:"([^"\r\n]+)"|<([^>\r\n]+)>|\w)', re.M)
+
+
+def included(folder, source, options, known):
+    """The files that a file of the game includes, and the ones that these include... The engine's are not looked at. known: what
+    was read already"""
+    places = [os.path.join(folder, x[2:]) for x in options if x.startswith('-I')]
+    files, todo = {}, [os.path.normpath(os.path.join(folder, source))]
+    while todo:
+        path = todo.pop()
+        if path in files:
+            continue
+        if path not in known:
+            with open(path, 'rb') as f:
+                text = f.read()
+            known[path] = hashlib.sha256(text).hexdigest(), [(a or b).decode(errors='replace') for a, b in INCLUDE.findall(text)]
+        files[path], names = known[path]
+        for name in names:
+            if not name:                # (the name is a macro: any header of the game)
+                found = [x for x in glob.glob(os.path.join(glob.escape(folder), '**', '*.h'), recursive=True)
+                         if not x.startswith(os.path.join(folder, 'build_pc'))]
+            else:
+                found = [x for x in (os.path.join(place, name) for place in [os.path.dirname(path)] + places) if os.path.isfile(x)][:1]
+            todo += [os.path.normpath(x) for x in found]
+    return sorted(files.items())
+
+
 def compile_for_saturn(target, folder, source, flags, path):
     """The code of the game or of the engine: its memory in the order of the Saturn (jo_pc_saturn.py)"""
     middle, plain = path + '.ll', path + ('.ii' if source.endswith('.cpp') else '.i')
@@ -506,11 +533,12 @@ def compile_all(target, folder, jobs, options, engine, headers):
     compiled twice"""
     objects, todo = [], []
     os.makedirs(os.path.join(folder, 'build_pc', 'objects'), exist_ok=True)
+    known = {}
     converter = hashlib.sha256((read(jo_pc_saturn.__file__) + read(jo_pc_sh2.__file__)).encode()).hexdigest()
     for source, more, saturn in jobs:
         flags = FLAGS + (CPP_FLAGS if source.endswith('.cpp') else ['-std=gnu99']) + (SATURN_FLAGS if saturn else target.flags) + options + ['-I' + engine] + more
-        with open(os.path.join(folder, source), 'rb') as f:
-            key = hashlib.sha256(repr((target.saturn + [converter] if saturn else target.compiler, flags, headers)).encode() + f.read()).hexdigest()[:24]
+        files = [digest for _, digest in included(folder, source, options + more, known)]
+        key = hashlib.sha256(repr((target.saturn + [converter] if saturn else target.compiler, flags, headers, files)).encode()).hexdigest()[:24]
         path = 'build_pc/objects/%s-%s.o' % (os.path.basename(source), key)
         objects.append(path)
         if not os.path.exists(os.path.join(folder, path)):
@@ -844,7 +872,7 @@ def export(project, system=None, options=()):
     seen = {}
     sources = [seen.setdefault(job[0], job) for job in sources if job[0] not in seen]
     headers = hashlib.sha256()
-    for path in sorted(glob.glob(os.path.join(glob.escape(engine), '**', '*.h'), recursive=True) + glob.glob(os.path.join(glob.escape(folder), '*.h'))):
+    for path in sorted(glob.glob(os.path.join(glob.escape(engine), '**', '*.h'), recursive=True)):
         with open(path, 'rb') as f:
             headers.update(f.read())
     flags = [x for x in game_options(values['OPTIONS']) if not (x.startswith('-I') and for_saturn(os.path.normpath(os.path.join(folder, x[2:])), pristine))]
