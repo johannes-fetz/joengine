@@ -115,6 +115,8 @@ static const smoothed   *smoothed_of(const mesh_data *m)
 
 _Bool                   __jo_pc_shine(const void *mesh, unsigned int index, const int axes[2][3], const void *const corners[4], unsigned int address, int tiles, unsigned int step, unsigned int size)
 {
+    static const void   *last_mesh = NULL;
+    static unsigned int last_index = 0;
     const mesh_data * const m = mesh;
     const smoothed      *s;
     float               ways[2][3];
@@ -122,8 +124,9 @@ _Bool                   __jo_pc_shine(const void *mesh, unsigned int index, cons
     shines = false;
     if (!pc_set.reflections || !pc_set.precise_3d || !pc_card_there() || pc_get32(&m->point_count) == 0 || index >= pc_get32(&m->polygon_count))
         return false;
-    if (index == 0 || uses == 0)        // (the mesh is drawn again: it can have changed)
-        ++uses;
+    if (mesh != last_mesh || index <= last_index || uses == 0)  // (the mesh is drawn again: it can have changed. Its first
+        ++uses;                                                 // polygons can be back faces, not seen here)
+    last_mesh = mesh, last_index = index;
     s = smoothed_of(m);
     for (int i = 0; i < 2; ++i)
         numbers_of((const unsigned char *)axes[i], ways[i]);
