@@ -404,6 +404,9 @@ static void                 prepare_objects(const jo_water * const w)
     }
 }
 
+/** @brief The depth bias of the game around jo_water_draw_with(): added to all the sort keys of the frame */
+static int                  frame_bias;
+
 /** @brief Draw the objects under the water (the slave CPU, after the water) */
 static void                 draw_objects_on_slave(const jo_water * const w)
 {
@@ -457,13 +460,13 @@ static void                 draw_objects_on_slave(const jo_water * const w)
             jo_3d_slave_translate_matrix_fixed(jo_int2fixed(o->x), jo_int2fixed(o->y), jo_int2fixed(o->z));
         if (o->heading != 0)
             jo_3d_slave_rotate(JO_3D_AXIS_Y, o->heading);
-        jo_3d_slave_set_depth_bias(pass == 0 ? in_view[i >> 1].free_bias : in_view[i >> 1].bias);
+        jo_3d_slave_set_depth_bias(frame_bias + (pass == 0 ? in_view[i >> 1].free_bias : in_view[i >> 1].bias));
         __jo_pc_under_water(true);
         jo_3d_slave_mesh_draw_ranges(o->mesh, o->mesh->data.point_count, ranges, n);
         __jo_pc_under_water(false);
         jo_3d_slave_pop_matrix();
     }
-    jo_3d_slave_set_depth_bias(0);
+    jo_3d_slave_set_depth_bias(frame_bias);
 }
 
 /** @brief A color lookup table seen through the water (VRAM / 8), 0 if there is no more room
@@ -626,7 +629,10 @@ static void                 objects_frame(const jo_water * const w, const __jo_w
     {
     case __JO_WATER_OBJECTS_VIEW:
         if (under_count > 0)
+        {
+            frame_bias = jo_3d_get_depth_bias();
             read_view();
+        }
         break;
     case __JO_WATER_OBJECTS_DRAW_ON_SLAVE:
         if (under_count > 0)

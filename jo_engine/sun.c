@@ -133,22 +133,24 @@ void                        jo_sun_update(jo_sun * const sun, const jo_angle hea
 
 void                        jo_sun_draw(const jo_sun * const sun)
 {
+    const int               bias = jo_3d_get_depth_bias();
     int                     k;
 
     if (!sun->seen)
         return;
-    jo_3d_set_depth_bias(sun->bias);
+    jo_3d_set_depth_bias(bias + sun->bias);
     // (the halo in strips (their colors made for the sky behind them), then the core over its middle: the same key, drawn
     // in this order)
     for (JO_ZERO(k); k < sun->halo_strips; ++k)
         jo_sprite_draw3D2(sun->halo[k], sun->x - sun->halo_half, sun->y - sun->halo_half + k * sun->strip_height, sun->z);
     if (sun->core >= 0)
         jo_sprite_draw3D2(sun->core, sun->x - sun->core_half, sun->y - sun->core_half, sun->z);
-    jo_3d_set_depth_bias(0);
+    jo_3d_set_depth_bias(bias);
 }
 
 void                        jo_sun_draw_flare(const jo_sun * const sun)
 {
+    const int               bias = jo_3d_get_depth_bias();
     const jo_sun_flare      *f;
     jo_fixed                s;
     int                     dx;
@@ -161,7 +163,7 @@ void                        jo_sun_draw_flare(const jo_sun * const sun)
         return;
     dx = sun->x - jo_core_get_screen_width() / 2;
     dy = sun->y - jo_core_get_screen_height() / 2;
-    jo_3d_set_depth_bias(sun->flare_bias);
+    jo_3d_set_depth_bias(bias + sun->flare_bias);
     for (JO_ZERO(k); k < sun->flare_count; ++k)
     {
         f = &sun->flares[k];
@@ -182,7 +184,7 @@ void                        jo_sun_draw_flare(const jo_sun * const sun)
         }
     }
     jo_sprite_restore_sprite_scale();
-    jo_3d_set_depth_bias(0);
+    jo_3d_set_depth_bias(bias);
 }
 
 #endif /* JO_COMPILE_WITH_3D_SUPPORT */
