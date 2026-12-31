@@ -85,6 +85,43 @@ static int                                  __jo_bump_diffuse = 224;
 static int                                  __jo_bump_specular = 96;
 static int                                  __jo_bump_shininess = 4;
 
+/** @brief The most meshes lit in a frame whose colors wait for the VBLANK (the next ones are written at once) */
+# define JO_BUMP_LIT_MAX                    (16)
+/** @brief The meshes lit since the last VBLANK: their colors are written in the color RAM at the VBLANK. Written by
+ *  jo_bump_mesh_light() while the screen is displayed, the lines already displayed kept the colors of the frame before: a
+ *  band of the object lit as in that frame, at a line that moved with the time the game took */
+static const jo_bump_mesh                   *__jo_bump_lit[JO_BUMP_LIT_MAX];
+static volatile int                         __jo_bump_lit_count = 0;
+static bool                                 __jo_bump_vblank_added = false;
+
+/** @brief Write the colors of the polygons of a mesh (computed by jo_bump_mesh_light()) in the color RAM */
+static void                                 jo_bump_write_colors(const jo_bump_mesh * const bump)
+{
+    const jo_bump_material * const          material = bump->material;
+    const unsigned short                    *from = bump->colors;
+    volatile unsigned short                 *to;
+    int                                     polygon;
+    int                                     i;
+
+    for (JO_ZERO(polygon); polygon < (int)bump->mesh->data.polygon_count; ++polygon)
+    {
+        to = (volatile unsigned short *)JO_VDP2_CRAM + bump->first_palette * JO_BUMP_PALETTE_COLORS + polygon * material->bank_colors + 1;
+        for (JO_ZERO(i); i < material->count; ++i)
+            *to++ = *from++;
+    }
+}
+
+/** @brief VBLANK: the colors of the meshes lit in the frame */
+static void                                 jo_bump_vblank(void)
+{
+    const int                               count = __jo_bump_lit_count;
+    int                                     i;
+
+    for (JO_ZERO(i); i < count; ++i)
+        jo_bump_write_colors(__jo_bump_lit[i]);
+    JO_ZERO(__jo_bump_lit_count);
+}
+
 static  __jo_force_inline unsigned int      jo_bump_u16(const unsigned char * const p)
 {
     return (((unsigned int)p[0] << 8) | p[1]);
@@ -244,10 +281,17 @@ bool                                        jo_bump_mesh_create(jo_bump_mesh * c
     bump->palette_count = 0;
     bump->first_palette = -1;
     count = (int)mesh->data.polygon_count;
-    bump->axes = (jo_fixed (*)[3][3])jo_malloc(count * (int)(sizeof(*bump->axes) + sizeof(*bump->centers)));
+    bump->axes = (jo_fixed (*)[3][3])jo_malloc(count * (int)(sizeof(*bump->axes) + sizeof(*bump->centers) +
+                                                             material->count * sizeof(*bump->colors)));
     if (bump->axes == JO_NULL)
         return (false);
     bump->centers = (jo_fixed (*)[3])(bump->axes + count);
+    bump->colors = (unsigned short *)(bump->centers + count);
+    if (!__jo_bump_vblank_added)
+    {
+        jo_core_add_vblank_callback(jo_bump_vblank);
+        __jo_bump_vblank_added = true;
+    }
     // (the palettes one after the other: the bank of the polygon i is the palette first + i / 4)
     for (JO_ZERO(i); i < count; i += JO_BUMP_PALETTE_COLORS / material->bank_colors)
     {
@@ -276,10 +320,13 @@ bool                                        jo_bump_mesh_create(jo_bump_mesh * c
 
 void                                        jo_bump_mesh_free(jo_bump_mesh * const bump)
 {
+    // (its colors may wait for the VBLANK: the meshes lit in this frame are lit again in the next one)
+    JO_ZERO(__jo_bump_lit_count);
     if (bump->axes != JO_NULL)
         jo_free(bump->axes);
     bump->axes = JO_NULL;
     bump->centers = JO_NULL;
+    bump->colors = JO_NULL;
 }
 
 /** @brief A vector in the axes of a polygon, in Q14
@@ -311,7 +358,7 @@ static  __jo_force_inline int               jo_bump_normal_product(const int x)
 void                                        jo_bump_mesh_light(const jo_bump_mesh * const bump)
 {
     const jo_bump_material                  *material;
-    volatile unsigned short                 *colors;
+    unsigned short                          *colors;
     jo_vector_fixed                         light;
     jo_vector_fixed                         eye;
     jo_vector_fixed                         view;
@@ -352,7 +399,7 @@ void                                        jo_bump_mesh_light(const jo_bump_mes
         half.z = light.z + view.z;
         jo_vector_fixed_normalize(&half, &half);
         jo_bump_in_polygon(bump->axes[polygon], &half, to_half);
-        colors = (volatile unsigned short *)JO_VDP2_CRAM + bump->first_palette * JO_BUMP_PALETTE_COLORS + polygon * material->bank_colors + 1;
+        colors = bump->colors + polygon * material->count;
         for (JO_ZERO(i); i < material->count; ++i)
         {
             const short *n = material->normal[i];
@@ -370,6 +417,18 @@ void                                        jo_bump_mesh_light(const jo_bump_mes
                                      jo_bump_component(material->color[i][2], brightness, highlight));
         }
     }
+    // (the colors are written at the VBLANK, see __jo_bump_lit; a mesh lit twice in a frame waits once)
+    count = __jo_bump_lit_count;
+    if (count >= JO_BUMP_LIT_MAX)
+    {
+        jo_bump_write_colors(bump);
+        return;
+    }
+    for (JO_ZERO(i); i < count; ++i)
+        if (__jo_bump_lit[i] == bump)
+            return;
+    __jo_bump_lit[count] = bump;
+    __jo_bump_lit_count = count + 1;
 }
 
 #endif /* !JO_COMPILE_WITH_3D_SUPPORT */

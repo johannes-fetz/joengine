@@ -85,6 +85,7 @@ typedef struct
     int                         palette_count;
     jo_fixed                    (*axes)[3][3];  // Each polygon: its axes in the object (to the right, down, out)
     jo_fixed                    (*centers)[3];  // Each polygon: its center in the object
+    unsigned short              *colors;        // Each polygon: its colors (jo_bump_mesh_light()), written at the VBLANK
 }                               jo_bump_mesh;
 
 /** @brief Load a material (.JBM made by jo_bump.py)
@@ -131,6 +132,7 @@ void            jo_bump_mesh_free(jo_bump_mesh * const bump);
  *  @param bump Mesh with a material
  *  @remarks After the translate and rotate of the object (the current matrix), before jo_3d_mesh_draw(). About 20
  *  multiplications per entry and per polygon (6 polygons of 127 entries: 1 ms)
+ *  The colors are written in the color RAM at the next VBLANK (16 meshes in a frame at most, the next ones at once)
  */
 void            jo_bump_mesh_light(const jo_bump_mesh * const bump);
 
