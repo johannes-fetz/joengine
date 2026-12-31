@@ -140,6 +140,17 @@ static  __jo_force_inline void        jo_draw_background_line(int x0, int y0, in
     jo_vdp2_draw_bitmap_nbg1_line(x0, y0, x1, y1, color);
 }
 
+/** @brief Draw a circle on the background
+ *  @param x horizontal location of its center
+ *  @param y vertical location of its center
+ *  @param radius Radius (pixels)
+ *  @param color Color (ex: JO_COLOR_Red)
+ */
+static  __jo_force_inline void        jo_draw_background_circle(const int x, const int y, const int radius, const jo_color color)
+{
+    jo_vdp2_draw_bitmap_nbg1_circle(x, y, radius, color);
+}
+
 /** @brief Draw a square on the background
  *  @param x Square horizontal location
  *  @param y Square vertical location

@@ -31,6 +31,8 @@ static int cursor_sprite_id = 0;
 static int cursor_pos_x = 50;
 static int cursor_pos_y = 50;
 
+#define CIRCLE_RADIUS   (40)
+
 void                    draw_bezier_curve(void)
 {
     jo_vector_fixed     p0;
@@ -74,16 +76,6 @@ void			my_draw(void)
     jo_sprite_draw3D2(cursor_sprite_id, cursor_pos_x, cursor_pos_y, 490);
 }
 
-void            draw_circle_at_cursor_pos(const int radius)
-{
-    int         angle;
-
-    for (angle = 0; angle < 360; ++angle)
-        jo_put_pixel_in_background(cursor_pos_x + jo_cos_mult(radius, angle),
-                                   cursor_pos_y + jo_sin_mult(radius, angle),
-                                   JO_COLOR_Blue);
-}
-
 void			my_gamepad(void)
 {
 	if (!jo_is_pad1_available())
@@ -99,7 +91,7 @@ void			my_gamepad(void)
     if (jo_is_pad1_key_pressed(JO_KEY_A))
         jo_put_pixel_in_background(cursor_pos_x, cursor_pos_y, JO_COLOR_Red);
     if (jo_is_pad1_key_down(JO_KEY_B))
-        draw_circle_at_cursor_pos(40);
+        jo_draw_background_circle(cursor_pos_x, cursor_pos_y, CIRCLE_RADIUS, JO_COLOR_Blue);
     if (jo_is_pad1_key_down(JO_KEY_C))
         draw_bezier_curve();
     if (jo_is_pad1_key_pressed(JO_KEY_START))

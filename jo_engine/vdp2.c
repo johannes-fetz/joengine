@@ -3853,9 +3853,16 @@ int                             *jo_vdp2_enable_nbg0_line_scroll(void)
 ╚═╝  ╚═══╝╚═════╝  ╚═════╝  ╚═╝
 */
 
-void                            jo_vdp2_draw_bitmap_nbg1_line(int x0, int y0, int x1, int y1, const jo_color color)
+/** @brief Draw a line in a bitmap, without its pixels outside of it
+ *  @param bitmap Its first pixel
+ *  @param width Pixels of a line of the bitmap
+ *  @param height Lines of the bitmap
+ *  @param color A jo_color, or an index
+ *  @param indexed A pixel is an index (1 byte)
+ */
+static __jo_force_inline void   jo_vdp2_draw_line(void * const bitmap, const int width, const int height, int x0, int y0, const int x1, const int y1,
+                                                  const unsigned int color, const bool indexed)
 {
-    jo_color                    *bitmap;
     int                         dx;
     int                         sx;
     int                         dy;
@@ -3864,19 +3871,12 @@ void                            jo_vdp2_draw_bitmap_nbg1_line(int x0, int y0, in
     int                         e2;
     bool                        inside;
 
-    if (!jo_vdp2_nbg1_bitmap_ready())
-        return;
     // The pixels outside the bitmap are skipped (they were written in the other banks of the VRAM, or before the VRAM): a
     // line all on one side of it is not walked
-    inside = (unsigned int)x0 < JO_VDP2_WIDTH && (unsigned int)x1 < JO_VDP2_WIDTH &&
-             (unsigned int)y0 < JO_VDP2_HEIGHT && (unsigned int)y1 < JO_VDP2_HEIGHT;
-    if (!inside && ((x0 < 0 && x1 < 0) || (y0 < 0 && y1 < 0) || (x0 >= JO_VDP2_WIDTH && x1 >= JO_VDP2_WIDTH) ||
-                    (y0 >= JO_VDP2_HEIGHT && y1 >= JO_VDP2_HEIGHT)))
-    {
-        jo_vdp2_display_nbg1();
+    inside = (unsigned int)x0 < (unsigned int)width && (unsigned int)x1 < (unsigned int)width &&
+             (unsigned int)y0 < (unsigned int)height && (unsigned int)y1 < (unsigned int)height;
+    if (!inside && ((x0 < 0 && x1 < 0) || (y0 < 0 && y1 < 0) || (x0 >= width && x1 >= width) || (y0 >= height && y1 >= height)))
         return;
-    }
-    bitmap = __jo_vdp2_nbg1_bitmap;
     dx = JO_ABS(x1 - x0);
     sx = x0 < x1 ? 1 : -1;
     dy = JO_ABS(y1 - y0);
@@ -3887,8 +3887,13 @@ void                            jo_vdp2_draw_bitmap_nbg1_line(int x0, int y0, in
         err = JO_DIV_BY_2(dx > dy ? dx : -dy);
     for (;;)
     {
-        if (inside || ((unsigned int)x0 < JO_VDP2_WIDTH && (unsigned int)y0 < JO_VDP2_HEIGHT))
-            bitmap[x0 + y0 * JO_VDP2_WIDTH] = color;
+        if (inside || ((unsigned int)x0 < (unsigned int)width && (unsigned int)y0 < (unsigned int)height))
+        {
+            if (indexed)
+                ((unsigned char *)bitmap)[x0 + y0 * width] = (unsigned char)color;
+            else
+                ((jo_color *)bitmap)[x0 + y0 * width] = (jo_color)color;
+        }
         if (x0 == x1 && y0 == y1)
             break;
         e2 = err;
@@ -3903,7 +3908,89 @@ void                            jo_vdp2_draw_bitmap_nbg1_line(int x0, int y0, in
             y0 += sy;
         }
     }
+}
+
+void                            jo_vdp2_draw_bitmap_nbg1_line(int x0, int y0, int x1, int y1, const jo_color color)
+{
+    if (!jo_vdp2_nbg1_bitmap_ready())
+        return;
+    jo_vdp2_draw_line(__jo_vdp2_nbg1_bitmap, JO_VDP2_WIDTH, JO_VDP2_HEIGHT, x0, y0, x1, y1, color, false);
     jo_vdp2_display_nbg1();
+}
+
+/** @brief Draw the 8 pixels of a circle at the same angle from its axes, or the 4 rows of its disc
+ *  @param a Distance from its center on an axis, b on the other one
+ *  @param both The rows at the distance a too (once for each a)
+ */
+static void                     jo_vdp2_draw_circle_step(const int x, const int y, const int a, const int b, const unsigned int color,
+                                                         const bool indexed, const bool filled, const bool both)
+{
+    int                         i;
+    int                         far;
+    int                         near;
+
+    for (JO_ZERO(i); i < 2; ++i)
+    {
+        far = i ? -a : a;
+        near = i ? -b : b;
+        if (filled)
+        {
+            if (indexed)
+                jo_vdp2_fill_bitmap_nbg1_8bits_rect(x - a, y + near, 2 * a + 1, 1, (unsigned char)color);
+            else
+                jo_vdp2_fill_bitmap_nbg1_rect(x - a, y + near, 2 * a + 1, 1, (jo_color)color);
+            if (both && indexed)
+                jo_vdp2_fill_bitmap_nbg1_8bits_rect(x - b, y + far, 2 * b + 1, 1, (unsigned char)color);
+            else if (both)
+                jo_vdp2_fill_bitmap_nbg1_rect(x - b, y + far, 2 * b + 1, 1, (jo_color)color);
+        }
+        else if (indexed)
+        {
+            jo_vdp2_put_pixel_bitmap_nbg1_8bits(x + a, y + near, (unsigned char)color);
+            jo_vdp2_put_pixel_bitmap_nbg1_8bits(x - a, y + near, (unsigned char)color);
+            jo_vdp2_put_pixel_bitmap_nbg1_8bits(x + b, y + far, (unsigned char)color);
+            jo_vdp2_put_pixel_bitmap_nbg1_8bits(x - b, y + far, (unsigned char)color);
+        }
+        else
+        {
+            jo_vdp2_put_pixel_bitmap_nbg1(x + a, y + near, (jo_color)color);
+            jo_vdp2_put_pixel_bitmap_nbg1(x - a, y + near, (jo_color)color);
+            jo_vdp2_put_pixel_bitmap_nbg1(x + b, y + far, (jo_color)color);
+            jo_vdp2_put_pixel_bitmap_nbg1(x - b, y + far, (jo_color)color);
+        }
+    }
+}
+
+/** @brief Draw a circle or its disc: an eighth of it walked with integers, the other ones by symmetry */
+static void                     jo_vdp2_draw_circle(const int x, const int y, const int radius, const unsigned int color, const bool indexed,
+                                                    const bool filled)
+{
+    int                         a = radius;
+    int                         b;
+    int                         error = 1 - radius;
+    bool                        nearer;
+
+    for (JO_ZERO(b); b <= a; ++b)
+    {
+        nearer = error >= 0;
+        jo_vdp2_draw_circle_step(x, y, a, b, color, indexed, filled, nearer || b + 1 > a);
+        if (nearer)
+            error -= 2 * --a;
+        error += 2 * b + 3;
+    }
+}
+
+void                            jo_vdp2_draw_bitmap_nbg1_circle(const int x, const int y, const int radius, const jo_color color)
+{
+    if (!jo_vdp2_nbg1_bitmap_ready())
+        return;
+    jo_vdp2_draw_circle(x, y, radius, color, false, false);
+    jo_vdp2_display_nbg1();
+}
+
+void                            jo_vdp2_fill_bitmap_nbg1_circle(const int x, const int y, const int radius, const jo_color color)
+{
+    jo_vdp2_draw_circle(x, y, radius, color, false, true);
 }
 
 void                            jo_vdp2_fill_bitmap_nbg1_rect(const int x, const int y, const int width, const int height,
@@ -4076,6 +4163,63 @@ void                            jo_vdp2_draw_bitmap_nbg1_8bits_image(const jo_im
         for (JO_ZERO(i); i < w; ++i)
             dst[i] = src[i];
     }
+}
+
+void                            jo_vdp2_draw_bitmap_nbg1_8bits_line(const int x0, const int y0, const int x1, const int y1, const unsigned char index)
+{
+    if (!__jo_vdp2_nbg1_native)
+        return;
+    if (__jo_vdp2_nbg1_swapping)
+        __jo_vdp2_wait_nbg1_swap();
+    jo_vdp2_draw_line(__jo_vdp2_nbg1_bitmap, jo_vdp2_get_nbg1_8bits_bitmap_width(), jo_vdp2_get_nbg1_8bits_bitmap_height(), x0, y0, x1, y1, index, true);
+}
+
+void                            jo_vdp2_fill_bitmap_nbg1_8bits_rect(const int x, const int y, const int width, const int height, const unsigned char index)
+{
+    const int                   line = jo_vdp2_get_nbg1_8bits_bitmap_width();
+    const int                   left = JO_MAX(x, 0);
+    const int                   right = JO_MIN(x + width, line);
+    const int                   bottom = JO_MIN(y + height, jo_vdp2_get_nbg1_8bits_bitmap_height());
+    const unsigned int          four = index * 0x01010101u;
+    unsigned char               *pixel;
+    int                         top;
+    int                         count;
+
+    if (!__jo_vdp2_nbg1_native || left >= right)
+        return;
+    if (__jo_vdp2_nbg1_swapping)
+        __jo_vdp2_wait_nbg1_swap();
+    for (top = JO_MAX(y, 0); top < bottom; ++top)
+    {
+        pixel = (unsigned char *)__jo_vdp2_nbg1_bitmap + top * line + left;
+        // (4 pixels per write from a 4 bytes boundary)
+        for (count = right - left; count > 0 && ((unsigned int)(__SIZE_TYPE__)pixel & (sizeof(four) - 1)) != 0; --count)
+            *pixel++ = index;
+        for (; count >= (int)sizeof(four); count -= (int)sizeof(four), pixel += sizeof(four))
+            *(unsigned int *)pixel = four;
+        for (; count > 0; --count)
+            *pixel++ = index;
+    }
+}
+
+void                            jo_vdp2_draw_bitmap_nbg1_8bits_rect(const int x, const int y, const int width, const int height, const unsigned char index)
+{
+    if (width <= 0 || height <= 0)
+        return;
+    jo_vdp2_fill_bitmap_nbg1_8bits_rect(x, y, width, 1, index);
+    jo_vdp2_fill_bitmap_nbg1_8bits_rect(x, y + height - 1, width, 1, index);
+    jo_vdp2_fill_bitmap_nbg1_8bits_rect(x, y, 1, height, index);
+    jo_vdp2_fill_bitmap_nbg1_8bits_rect(x + width - 1, y, 1, height, index);
+}
+
+void                            jo_vdp2_draw_bitmap_nbg1_8bits_circle(const int x, const int y, const int radius, const unsigned char index)
+{
+    jo_vdp2_draw_circle(x, y, radius, index, true, false);
+}
+
+void                            jo_vdp2_fill_bitmap_nbg1_8bits_circle(const int x, const int y, const int radius, const unsigned char index)
+{
+    jo_vdp2_draw_circle(x, y, radius, index, true, true);
 }
 
 bool                            __jo_vdp2_reserve_nbg1_bitmap(void)

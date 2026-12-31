@@ -272,6 +272,52 @@ void    jo_vdp2_put_pixel_bitmap_nbg1_8bits(const int x, const int y, const unsi
  */
 void    jo_vdp2_draw_bitmap_nbg1_8bits_image(const jo_img_8bits * const img, const int x, const int y);
 
+/** @brief Draw a line in the 256 colors NBG1 bitmap (see jo_vdp2_set_nbg1_8bits_bitmap())
+ *  @param x0 Horizontal position of its beginning
+ *  @param y0 Vertical position of its beginning
+ *  @param x1 Horizontal position of its end (drawn too)
+ *  @param y1 Vertical position of its end
+ *  @param index Color index (0 = transparent)
+ *  @remarks The pixels outside the bitmap are not drawn
+ */
+void    jo_vdp2_draw_bitmap_nbg1_8bits_line(const int x0, const int y0, const int x1, const int y1, const unsigned char index);
+
+/** @brief Fill a rectangle of the 256 colors NBG1 bitmap (a gauge, a panel; see jo_vdp2_set_nbg1_8bits_bitmap())
+ *  @param x Left
+ *  @param y Top
+ *  @param width Width (pixels)
+ *  @param height Height (pixels)
+ *  @param index Color index (0 = transparent)
+ *  @remarks The pixels outside the bitmap are not drawn. 4 pixels in each write: far faster than pixel by pixel
+ */
+void    jo_vdp2_fill_bitmap_nbg1_8bits_rect(const int x, const int y, const int width, const int height, const unsigned char index);
+
+/** @brief Draw the outline of a rectangle in the 256 colors NBG1 bitmap (see jo_vdp2_fill_bitmap_nbg1_8bits_rect())
+ *  @param x Left
+ *  @param y Top
+ *  @param width Width (pixels, its 2 sides in it)
+ *  @param height Height (pixels, its 2 sides in it)
+ *  @param index Color index (0 = transparent)
+ */
+void    jo_vdp2_draw_bitmap_nbg1_8bits_rect(const int x, const int y, const int width, const int height, const unsigned char index);
+
+/** @brief Draw a circle in the 256 colors NBG1 bitmap (a radar, a sight; see jo_vdp2_set_nbg1_8bits_bitmap())
+ *  @param x Horizontal position of its center
+ *  @param y Vertical position of its center
+ *  @param radius Radius (pixels, 0: a dot)
+ *  @param index Color index (0 = transparent)
+ *  @remarks The pixels outside the bitmap are not drawn
+ */
+void    jo_vdp2_draw_bitmap_nbg1_8bits_circle(const int x, const int y, const int radius, const unsigned char index);
+
+/** @brief Fill a disc of the 256 colors NBG1 bitmap (see jo_vdp2_draw_bitmap_nbg1_8bits_circle(): the circle is its edge)
+ *  @param x Horizontal position of its center
+ *  @param y Vertical position of its center
+ *  @param radius Radius (pixels, 0: a dot)
+ *  @param index Color index (0 = transparent)
+ */
+void    jo_vdp2_fill_bitmap_nbg1_8bits_circle(const int x, const int y, const int radius, const unsigned char index);
+
 /** @brief Set NBG1 bitmap image
  *  @param img Pointer to an image struct
  *  @param left Left location
@@ -475,6 +521,23 @@ void        jo_vdp2_draw_bitmap_nbg1_line(int x0, int y0, int x1, int y1, const 
  *  @remarks The pixels outside the bitmap (JO_VDP2_WIDTH x JO_VDP2_HEIGHT) are not drawn
  */
 void        jo_vdp2_fill_bitmap_nbg1_rect(const int x, const int y, const int width, const int height, const jo_color color);
+
+/** @brief Draw a circle on NBG1
+ *  @param x Horizontal position of its center
+ *  @param y Vertical position of its center
+ *  @param radius Radius (pixels, 0: a dot)
+ *  @param color Color (ex: JO_COLOR_Red)
+ *  @remarks The pixels outside the bitmap (JO_VDP2_WIDTH x JO_VDP2_HEIGHT) are not drawn
+ */
+void        jo_vdp2_draw_bitmap_nbg1_circle(const int x, const int y, const int radius, const jo_color color);
+
+/** @brief Fill a disc on NBG1 (see jo_vdp2_draw_bitmap_nbg1_circle(): the circle is its edge)
+ *  @param x Horizontal position of its center
+ *  @param y Vertical position of its center
+ *  @param radius Radius (pixels, 0: a dot)
+ *  @param color Color (ex: JO_COLOR_Red)
+ */
+void        jo_vdp2_fill_bitmap_nbg1_circle(const int x, const int y, const int radius, const jo_color color);
 
 /** @brief Draw a square on NBG1 (its outline, see jo_vdp2_fill_bitmap_nbg1_rect())
  *  @param x Square horizontal location
