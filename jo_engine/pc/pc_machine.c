@@ -141,7 +141,7 @@ static void             read_options(int argc, char **argv, const char **disc_na
         else if (strcmp(option, "--frames") == 0)
             last_vblank = (unsigned int)atoi(value);
         else if (strcmp(option, "--refresh") == 0)
-            pc_frame_pictures = pc_frame_pictures_of(atoi(value));
+            pc_frame_refresh = pc_frame_refresh_of(atoi(value));
         else if (strcmp(option, "--wav") == 0)
         {
             if (!pc_wav_open(value))
@@ -373,31 +373,53 @@ static int              shown = 0;
 
 static int              since_change = 0, vblanks_shown = 1;     // of the frame on the screen; of the one before it
 
+#define A_LITTLE        0.001       // of a VBLANK
 #define MOST_VBLANKS    4           // for a frame: slower, nothing is made between them
 
-/* What is shown until the next frame: this one, then the pictures between them (pc_between.c) */
-static int              between_parts = 1;      // of 1/60 s, each with its picture
+/* What is shown until the next frame: this one, then the pictures between them (pc_between.c), one for each refresh of the screen, or for
+   one in 2, in 3... when they would be too many */
+static double           between_times[PC_MOST_BETWEEN];     // in VBLANKs, from the first one of the frame
 
 static int              between_for(int vblanks)
 {
+    int                 count, refresh;
+
     if (!pc_set.smooth_motion || vblanks < 1 || vblanks > MOST_VBLANKS)
         return 0;
-    for (between_parts = pc_frame_pictures; between_parts > 1; --between_parts)
-        if (pc_frame_pictures % between_parts == 0 && vblanks * between_parts - 1 <= PC_MOST_BETWEEN)
-            break;
-    return vblanks * between_parts - 1;
+    for (int one_in = 1; ; ++one_in)
+    {
+        count = refresh = 0;
+        for (int i = 0; i < vblanks; ++i)
+            for (int k = 0; k < pc_frame_pictures(pc_vblanks + (unsigned int)i); ++k, ++refresh)
+            {
+                const double time = i + pc_frame_picture_time(pc_vblanks + (unsigned int)i, k);
+
+                if (time <= 0 || refresh % one_in != 0)
+                    continue;
+                if (count < PC_MOST_BETWEEN)
+                {
+                    between_times[count] = time;
+                    pc_between_parts[count] = (float)(time / vblanks);
+                }
+                ++count;
+            }
+        if (count <= PC_MOST_BETWEEN)
+            return count;
+    }
 }
 
-static const pc_vdp1_frame *shown_now(const pc_vdp1_frame *frame, int picture_of_frame, float *part)
+static const pc_vdp1_frame *shown_now(const pc_vdp1_frame *frame, int picture_of_vblank, float *part)
 {
     static pc_vdp1_frame between;
     const pc_vdp1_frame *next = &buffers[shown ^ 1];
-    const int           way = since_change * between_parts + picture_of_frame * between_parts / pc_frame_pictures;
-    const int           n = way <= pc_between_count ? way : pc_between_count;
+    const double        time = since_change + pc_frame_picture_time(pc_vblanks, picture_of_vblank) + A_LITTLE;
+    int                 n = 0;
 
+    while (n < pc_between_count && between_times[n] <= time)
+        ++n;
     if (n == 0 || !frame->on_card || !next->on_card || pc_menu_open || frame->width != next->width || frame->height != next->height)
         return frame;
-    *part = (float)n / (float)(pc_between_count + 1);
+    *part = pc_between_parts[n - 1];
     between = *next;
     between.number = PC_FIRST_BETWEEN + n - 1;
     return &between;
@@ -518,7 +540,7 @@ static void             show_more(const pc_vdp1_frame *sprites, int shown_number
 {
     int                 samples, scale, number = shown_number;
 
-    for (int i = 1; i < pc_frame_pictures && !pc_menu_open; ++i)
+    for (int i = 1; i < pc_frame_pictures(pc_vblanks) && !pc_menu_open; ++i)
     {
         const double    started = pc_milliseconds();
         float           part = 0;

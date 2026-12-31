@@ -27,7 +27,7 @@ player can change them in the menu, Escape):
     JO_PC_SOFT_SHADOWS = 0          a shadow in the corners of the 3D
     JO_PC_GLOW = 0                  a halo around what is bright
     JO_PC_LIGHTS = 0                the lamps and the sun of the 3D light it and make shadows (OpenGL)
-    JO_PC_SMOOTH_MOTION = 0         a game of 30 images a second seen at 60, or 120 on a screen that has them (OpenGL)
+    JO_PC_SMOOTH_MOTION = 0         a game of 30 images a second seen at 60, or 100, 144... on a screen that has them (OpenGL)
     JO_PC_DETAILED_TEXTURES = 0     the textures of the 3D seen from near without blur, with a fine grain (OpenGL)
     JO_PC_FINE_2D = 0               the sprites and the pictures behind them without squares (OpenGL)
     JO_PC_WIDE = 1                  the 3D on a whole wide screen, 16 / 9 (OpenGL)

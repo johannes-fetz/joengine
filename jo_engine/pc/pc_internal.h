@@ -186,11 +186,12 @@ _Bool                   pc_between_stays(unsigned int number);          // an ob
 _Bool                   pc_between_sways(unsigned int number);
 void                    pc_between_map(float part, float map[3][4]);
 /* The pictures between the last frame given to the card and the one before: how many there are, their numbers for the card */
-#define PC_MOST_BETWEEN 5
+#define PC_MOST_BETWEEN 7
 #define PC_CARD_COMMANDS 16384         // in a frame, at most
 extern int              pc_between_count;
 #define PC_FIRST_BETWEEN 2              // (0 and 1: the 2 frame buffers)
 extern int              pc_between_wanted;              // for the next one
+extern float            pc_between_parts[PC_MOST_BETWEEN];      // where each is on the way from the one before to the last
 void                    pc_card_begin(_Bool bytes);     // bytes: the frame buffer of the fine modes, without any color of RGB
 void                    pc_card_add(const pc_vdp1_command *c, const int q[4][2], pc_rectangle in, pc_rectangle user, int origin_x, int origin_y, _Bool layer);
 void                    pc_card_end(int frame);
@@ -413,9 +414,11 @@ _Bool                   pc_enter_is_start(_Bool enter, _Bool alt, _Bool *used);
 
 /* pc_frames.c */
 void                    pc_frame_wait(void);            // until the next one, 60 a second
-#define PC_MOST_PICTURES 4
-int                     pc_frame_pictures_of(int refresh);
-extern int              pc_frame_pictures;              // for each frame: 2 on a screen of 120 or 144 Hz
+#define PC_MOST_REFRESH 240
+int                     pc_frame_refresh_of(int refresh);
+extern int              pc_frame_refresh;                       // of the screen, in Hz: 60 to PC_MOST_REFRESH
+int                     pc_frame_pictures(unsigned int vblank); // how many refreshes it has in this VBLANK, 1 or more: 2, 2, 1, 2, 2, 1... at 100 Hz
+double                  pc_frame_picture_time(unsigned int vblank, int number);  // when, from the start of the VBLANK (0 to 1)
 void                    pc_frame_picture(int number);   // (from 1) this one of the same frame can be drawn: the one before is on the screen
 /* The transparency layer of transparency.c: a small picture beside the screen in the frame buffer, that a screen of the VDP2 shows
    bigger. The card draws it as fine as the rest. screen: 0, 1 or -1 (none); a dot (x, y) of it: ((x, y) - (x0, y0)) * bigger */
@@ -496,8 +499,8 @@ int                     pc_window_language(void);   // of the computer, as jo_la
 const char              *pc_window_locale(void);    // of the computer: "fr_FR", "pt_BR"; "": not known
 void                    pc_window_show_more(const unsigned int *picture, int width, int height);  // of the same frame, at the next pc_window_present(). NULL: the same picture
 void                    pc_window_present(void);
-_Bool                   pc_window_follows(int most, int *pictures);     // its screen: about 60 Hz, or so many times 60. pictures: how many it can show in 1/60 s, up to most
-void                    pc_window_wait_screen(void);                    // until the screen is refreshed
+_Bool                   pc_window_follows(_Bool fast, int *refresh);    // the rhythm of its screen, more than 60 Hz only when fast. refresh: what it has, 60 when it isn't used
+void                    pc_window_wait_screen(double expected);              // until the screen is refreshed
 void                    pc_window_events(void);     // the controls as they are now, and the menu
 void                    pc_window_quit(void);       // as if it was closed
 

@@ -21,36 +21,57 @@ static void             wait_until(double when)
 static float            gaps[TIMED], work[TIMED];
 static int              timed = 0;
 
-/* The next frame. On a screen of about 60 Hz (or 120, 180, 240: a whole number of pictures for a frame), when the screen has just been
-   refreshed: each picture is then shown once. With a clock of our own, however exact, the two drift apart, and now and then a picture is
-   shown twice or never (a judder). On another screen (144 Hz...), our clock: the game must run at 60 */
-#define FRAME           (1000.0 / 60)   // ms
+/* The next frame. A screen of 60 Hz or more gives its rhythm: each picture is shown at one of its refreshes. With a clock of our own,
+   however exact, the two drift apart, and now and then a picture is shown twice or never (a judder). The game runs at 60: on a screen of
+   100 Hz, its frames have 2, 2 and 1 refreshes, each with what moves where it is at that time (pc_between.c). A slower screen, or one
+   that gives no rhythm: our clock */
+#define VBLANKS         60              // a second
+#define FRAME           (1000.0 / VBLANKS)      // ms
 static double           last = 0;       // when the last one started
 static _Bool            follow = false, held = false;       // held: a picture waits to be shown
-int                     pc_frame_pictures = 1;
+int                     pc_frame_refresh = VBLANKS;
 
-int                     pc_frame_pictures_of(int refresh)
+/* The number that a system gives can be cut: 59 for 59.94, 143 for 143.86 */
+int                     pc_frame_refresh_of(int refresh)
 {
-    const int           pictures = (refresh + 1) / 60;      // (59.94 Hz and its multiples are often given as 59, 119...)
+    static const short  usual[] = {60, 75, 90, 100, 120, 144, 165, 180, 200, PC_MOST_REFRESH};
 
-    return pictures < 1 ? 1 : pictures > PC_MOST_PICTURES ? PC_MOST_PICTURES : pictures;
+    for (size_t i = 0; i < sizeof(usual) / sizeof(*usual); ++i)
+        if (refresh >= usual[i] - 1 && refresh <= usual[i] + 1)
+            return usual[i];
+    return refresh < VBLANKS ? VBLANKS : refresh > PC_MOST_REFRESH ? PC_MOST_REFRESH : refresh;
+}
+
+static unsigned long long first_refresh(unsigned int vblank)
+{
+    return ((unsigned long long)vblank * (unsigned int)pc_frame_refresh + VBLANKS - 1) / VBLANKS;
+}
+
+int                     pc_frame_pictures(unsigned int vblank) { return (int)(first_refresh(vblank + 1) - first_refresh(vblank)); }
+
+double                  pc_frame_picture_time(unsigned int vblank, int number)
+{
+    return (double)((first_refresh(vblank) + (unsigned int)number) * VBLANKS) / pc_frame_refresh - vblank;
 }
 
 /* More pictures than frames is only a comfort: when this computer hasn't the time, one for each, for a while, twice longer each time */
-#define SLOW            20.0    // ms
-#define SOME_LATE       8
-#define TOO_LATE        80
+#define FORGIVEN        1.05
+#define MOST_LAG        100.0   // ms
+#define MOST_AT_ONCE    30.0    // (a loading)
 #define FIRST_REST      120     // frames
 #define LONGEST_REST    100000
 
-static _Bool            has_time(double gap)
+static _Bool            has_time(double gap, double expected)
 {
-    static int          late = 0;
+    static double       lag = 0;
+    const double        more = gap - expected * FORGIVEN;
 
-    late = gap > SLOW ? late + SOME_LATE : late > 0 ? late - 1 : 0;
-    if (late < TOO_LATE)
+    lag += more > MOST_AT_ONCE ? MOST_AT_ONCE : more;
+    if (lag < 0)
+        lag = 0;
+    if (lag < MOST_LAG)
         return true;
-    late = 0;
+    lag = 0;
     return false;
 }
 
@@ -60,7 +81,7 @@ void                    pc_frame_picture(int number)
         pc_window_present();
     else if (held)
     {
-        wait_until(last + FRAME * (number - 1) / pc_frame_pictures);
+        wait_until(last + FRAME * pc_frame_picture_time(pc_vblanks, number - 1));
         pc_window_present();
     }
     held = true;
@@ -71,32 +92,38 @@ double                  pc_frame_started(void)
     return last;
 }
 
+#define UNEVEN          3.7             // ms
+#define DIDNT_WAIT      0.78            // (of the time that it should take)
+static int              uneven = 0;
+
 void                    pc_frame_wait(void)
 {
     static _Bool        asked_screen = false, synced = false;
     static int          rest = 0, next_rest = FIRST_REST;
     const double        asked = pc_milliseconds();
-    double              now;
+    const unsigned int  ended = pc_vblanks - 1;
+    double              now, expected = FRAME;
 
     if (!asked_screen || synced != pc_set.vsync)
     {
         asked_screen = true;
         synced = pc_set.vsync;
-        follow = pc_window_follows(rest > 0 ? 1 : PC_MOST_PICTURES, &pc_frame_pictures);
+        follow = pc_window_follows(rest == 0, &pc_frame_refresh);
         last = asked;
     }
     if (held && !follow && asked < last + FRAME)
     {
-        wait_until(last + FRAME * (pc_frame_pictures - 1) / pc_frame_pictures);
+        wait_until(last + FRAME * pc_frame_picture_time(ended, pc_frame_pictures(ended) - 1));
         pc_window_present();
     }
     held = false;
     if (follow)
     {
-        pc_window_wait_screen();
+        expected = 1000.0 * pc_frame_pictures(ended) / pc_frame_refresh;
+        pc_window_wait_screen(expected);
         now = pc_milliseconds();
-        if (now - last < 13)    // (it didn't wait: another way of showing windows)
-            wait_until(last + FRAME);
+        if (now - last < expected * DIDNT_WAIT)    // (another way of showing windows)
+            wait_until(last + expected);
         now = pc_milliseconds();
     }
     else
@@ -106,7 +133,7 @@ void                    pc_frame_wait(void)
         if (now - (last + FRAME) < 4)     // (a little late: the next one is on time all the same)
             now = last + FRAME;
     }
-    if (pc_frame_pictures > 1 && !has_time(now - last))
+    if (pc_frame_refresh > VBLANKS && !has_time(now - last, expected))
     {
         rest = next_rest;
         next_rest = next_rest < LONGEST_REST ? next_rest * 2 : next_rest;
@@ -116,6 +143,7 @@ void                    pc_frame_wait(void)
         asked_screen = false;
     if (timed < TIMED)
     {
+        uneven += now - last < expected - UNEVEN || now - last > expected + UNEVEN;
         gaps[timed] = (float)(now - last);
         work[timed++] = (float)(asked - last);
     }
@@ -148,23 +176,20 @@ const char              *pc_part_times(void)
     return text;
 }
 
-/* --timing. Uneven: a frame shown for more or less than one turn of a screen of 60 Hz */
+/* --timing. Uneven: a frame shown for more or less than the refreshes that it should have */
 void                    pc_frame_timing(void)
 {
     const char * const  card = pc_card_times();
-    int                 uneven = 0;
 
     if (*card != 0)
         fprintf(stderr, "PC: the card, for a picture (ms): %s\n", card);
     fprintf(stderr, "PC: the processor, each time (ms): %s\n", pc_part_times());
     if (timed < 100)
         return;
-    for (int i = 0; i < timed; ++i)
-        uneven += gaps[i] < 13 || gaps[i] > 20;
     qsort(gaps, (size_t)timed, sizeof(*gaps), by_size);
     qsort(work, (size_t)timed, sizeof(*work), by_size);
-    fprintf(stderr, "PC: %d frames, %d uneven (under 13 or over 20 ms). From one to the next: %.2f ms, 1 in 100 over %.2f, "
-            "longest %.2f. Work: %.2f, 1 in 100 over %.2f, longest %.2f\n", timed, uneven, gaps[timed / 2],
+    fprintf(stderr, "PC: %d frames, %d uneven, on a screen of %d Hz. From one to the next: %.2f ms, 1 in 100 over %.2f, "
+            "longest %.2f. Work: %.2f, 1 in 100 over %.2f, longest %.2f\n", timed, uneven, pc_frame_refresh, gaps[timed / 2],
             gaps[timed - 1 - timed / 100], gaps[timed - 1], work[timed / 2], work[timed - 1 - timed / 100], work[timed - 1]);
 }
 

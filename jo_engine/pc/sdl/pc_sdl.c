@@ -159,17 +159,17 @@ void                    pc_window_open(void)
 }
 
 #define LEAST_REFRESH   59      // Hz
-#define MOST_REFRESH    61
+#define MOST_REFRESH    61      // (of a screen of 60 Hz)
 
-_Bool                   pc_window_follows(int most, int *pictures)
+_Bool                   pc_window_follows(_Bool fast, int *refresh)
 {
     SDL_DisplayMode     mode;
     SDL_RendererInfo    info;
     const bool          known = SDL_GetCurrentDisplayMode(SDL_GetWindowDisplayIndex(window), &mode) == 0;
 
     SDL_RenderSetVSync(pc_renderer, pc_set.vsync);
-    *pictures = known ? SDL_min(pc_frame_pictures_of(mode.refresh_rate), most) : 1;
-    follow = pc_set.vsync && known && mode.refresh_rate >= LEAST_REFRESH * *pictures && mode.refresh_rate <= MOST_REFRESH * *pictures && SDL_GetRendererInfo(pc_renderer, &info) == 0 && (info.flags & SDL_RENDERER_PRESENTVSYNC);
+    *refresh = pc_frame_refresh_of(known && fast ? mode.refresh_rate : 0);
+    follow = pc_set.vsync && known && mode.refresh_rate >= LEAST_REFRESH && mode.refresh_rate <= (fast ? PC_MOST_REFRESH : MOST_REFRESH) && SDL_GetRendererInfo(pc_renderer, &info) == 0 && (info.flags & SDL_RENDERER_PRESENTVSYNC);
     if (!follow)
         SDL_RenderSetVSync(pc_renderer, pc_set.vsync && known && mode.refresh_rate > MOST_REFRESH);    // (a faster one: its next refresh is near)
     return follow;
@@ -179,17 +179,17 @@ _Bool                   pc_window_follows(int most, int *pictures)
    next frame is waited for, and not when the picture is drawn: the pad is read after the wait, as late as can be */
 /* OpenGL doesn't wait by itself: it keeps some pictures to show, and the game would answer the gamepad late. When the pictures don't
    come in time, better let the processor go on while the card draws */
-#define ON_TIME         20.0    // ms
+#define ON_TIME         1.2     // of the time that it should take
 #define SOME_LATE       8       // pictures
 #define VERY_LATE       200
 
-void                    pc_window_wait_screen(void)
+void                    pc_window_wait_screen(double expected)
 {
     static double       last = 0;
     static int          late = 0;
     const double        now = pc_milliseconds();
 
-    late = now - last > ON_TIME ? SDL_min(late + SOME_LATE, VERY_LATE) : SDL_max(late - 1, 0);
+    late = now - last > expected * ON_TIME ? SDL_min(late + SOME_LATE, VERY_LATE) : SDL_max(late - 1, 0);
     last = now;
     SDL_RenderPresent(pc_renderer);
     if (late < 2 * SOME_LATE)

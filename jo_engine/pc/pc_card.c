@@ -629,6 +629,7 @@ static void             choose_lights(void)
 }
 
 int                     pc_between_count = 0, pc_between_wanted = 0;
+float                   pc_between_parts[PC_MOST_BETWEEN];
 
 /* The windows of the 3D, each with its camera: see pc_between_look() */
 typedef struct { bool drawn; float left, top, right, bottom, middle[2]; int polygons, all; } view;      // polygons: more than the other places it is said to have. all: with these
@@ -2082,7 +2083,7 @@ void                    pc_card_end(int frame)
     }
     for (int i = 0; i < pc_between_count; ++i)
     {
-        const float     part = 1 - (float)(i + 1) / (float)(pc_between_count + 1);
+        const float     part = 1 - pc_between_parts[i];
 
         draw_between(PC_FIRST_BETWEEN + i, part);
         note_pose(PC_FIRST_BETWEEN + i, part);
