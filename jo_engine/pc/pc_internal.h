@@ -51,7 +51,7 @@ extern const char       pc_program[], pc_choices[];
 typedef enum { PC_BY_AUTO, PC_BY_CARD, PC_BY_PROCESSOR, PC_DRAWINGS } pc_drawn_by;
 typedef enum { PC_SHARP, PC_SMOOTH, PC_SCANLINES, PC_TUBE, PC_SCREENS } pc_screen_look;
 /* resolution, antialiasing: 1 to PC_MOST_SCALE. screen: pc_screen_look */
-typedef struct { _Bool full_screen, smooth_mesh, smooth_colors, full_models, precise_3d, smooth_textures, smooth_motion, wide, soft_shadows, glow, lights, sunlight, water, air, reflections, sharp_details, smooth_text, vsync, light_antialiasing, show_key; int colors, draw_distance, resolution, antialiasing, screen, volume, menu_language, drawing; } pc_settings;
+typedef struct { _Bool full_screen, smooth_mesh, smooth_colors, full_models, precise_3d, smooth_textures, smooth_motion, wide, soft_shadows, glow, lights, sunlight, water, air, reflections, sharp_details, smooth_text, fine_2d, detailed_textures, vsync, light_antialiasing, show_key; int colors, draw_distance, resolution, antialiasing, screen, volume, menu_language, drawing; } pc_settings;
 #define PC_FULL_VOLUME  100
 extern pc_settings      pc_set;
 void                    pc_config_open(const char *asked, _Bool none);  // asked: --config, or NULL. none: no file (a hidden run)
@@ -186,7 +186,7 @@ _Bool                   pc_between_stays(unsigned int number);          // an ob
 _Bool                   pc_between_sways(unsigned int number);
 void                    pc_between_map(float part, float map[3][4]);
 /* The pictures between the last frame given to the card and the one before: how many there are, their numbers for the card */
-#define PC_MOST_BETWEEN 3
+#define PC_MOST_BETWEEN 5
 #define PC_CARD_COMMANDS 16384         // in a frame, at most
 extern int              pc_between_count;
 #define PC_FIRST_BETWEEN 2              // (0 and 1: the 2 frame buffers)
@@ -413,6 +413,10 @@ _Bool                   pc_enter_is_start(_Bool enter, _Bool alt, _Bool *used);
 
 /* pc_frames.c */
 void                    pc_frame_wait(void);            // until the next one, 60 a second
+#define PC_MOST_PICTURES 4
+int                     pc_frame_pictures_of(int refresh);
+extern int              pc_frame_pictures;              // for each frame: 2 on a screen of 120 or 144 Hz
+void                    pc_frame_picture(int number);   // (from 1) this one of the same frame can be drawn: the one before is on the screen
 /* The transparency layer of transparency.c: a small picture beside the screen in the frame buffer, that a screen of the VDP2 shows
    bigger. The card draws it as fine as the rest. screen: 0, 1 or -1 (none); a dot (x, y) of it: ((x, y) - (x0, y0)) * bigger */
 typedef struct { int screen, left; float x0, y0, bigger; } pc_layer_place;
@@ -490,7 +494,9 @@ _Bool                   pc_window_is_full(void);
 _Bool                   pc_window_show(const unsigned int *picture, int width, int height);
 int                     pc_window_language(void);   // of the computer, as jo_language
 const char              *pc_window_locale(void);    // of the computer: "fr_FR", "pt_BR"; "": not known
-_Bool                   pc_window_is_60hz(void);    // its screen: about 60
+void                    pc_window_show_more(const unsigned int *picture, int width, int height);  // of the same frame, at the next pc_window_present(). NULL: the same picture
+void                    pc_window_present(void);
+_Bool                   pc_window_follows(int most, int *pictures);     // its screen: about 60 Hz, or so many times 60. pictures: how many it can show in 1/60 s, up to most
 void                    pc_window_wait_screen(void);                    // until the screen is refreshed
 void                    pc_window_events(void);     // the controls as they are now, and the menu
 void                    pc_window_quit(void);       // as if it was closed

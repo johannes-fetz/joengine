@@ -11,6 +11,7 @@
  *    --shot V:FILE.bmp  the picture of the VBLANK V, written in FILE
  *    --trace V          the VDP1 commands and the VDP2 registers of the VBLANK V, on the console
  *    --wav FILE         the sound written in FILE (and not heard)
+ *    --refresh N        with --hidden, as if the screen had N Hz: the other pictures of a VBLANK are FILE.bmp.1.bmp, .2.bmp...
  *    --timing           how even the frames were, on the console at the end
  *    --only SCREENS     draw only these screens: S (the sprites, VDP1), R (RBG0), 0 1 2 3 (NBG0 to 3)
  *    --frames N         stop after N VBLANKs
@@ -139,6 +140,8 @@ static void             read_options(int argc, char **argv, const char **disc_na
             ;   // (read before the others)
         else if (strcmp(option, "--frames") == 0)
             last_vblank = (unsigned int)atoi(value);
+        else if (strcmp(option, "--refresh") == 0)
+            pc_frame_pictures = pc_frame_pictures_of(atoi(value));
         else if (strcmp(option, "--wav") == 0)
         {
             if (!pc_wav_open(value))
@@ -370,12 +373,27 @@ static int              shown = 0;
 
 static int              since_change = 0, vblanks_shown = 1;     // of the frame on the screen; of the one before it
 
+#define MOST_VBLANKS    4           // for a frame: slower, nothing is made between them
+
 /* What is shown until the next frame: this one, then the pictures between them (pc_between.c) */
-static const pc_vdp1_frame *shown_now(const pc_vdp1_frame *frame, float *part)
+static int              between_parts = 1;      // of 1/60 s, each with its picture
+
+static int              between_for(int vblanks)
+{
+    if (!pc_set.smooth_motion || vblanks < 1 || vblanks > MOST_VBLANKS)
+        return 0;
+    for (between_parts = pc_frame_pictures; between_parts > 1; --between_parts)
+        if (pc_frame_pictures % between_parts == 0 && vblanks * between_parts - 1 <= PC_MOST_BETWEEN)
+            break;
+    return vblanks * between_parts - 1;
+}
+
+static const pc_vdp1_frame *shown_now(const pc_vdp1_frame *frame, int picture_of_frame, float *part)
 {
     static pc_vdp1_frame between;
     const pc_vdp1_frame *next = &buffers[shown ^ 1];
-    const int           n = since_change <= pc_between_count ? since_change : pc_between_count;
+    const int           way = since_change * between_parts + picture_of_frame * between_parts / pc_frame_pictures;
+    const int           n = way <= pc_between_count ? way : pc_between_count;
 
     if (n == 0 || !frame->on_card || !next->on_card || pc_menu_open || frame->width != next->width || frame->height != next->height)
         return frame;
@@ -451,7 +469,7 @@ static const pc_vdp1_frame *vdp1_frame(void)
         shown ^= 1;
         vblanks_shown = since_change;
         since_change = 0;
-        pc_between_wanted = pc_set.smooth_motion && vblanks_shown > 1 && vblanks_shown <= PC_MOST_BETWEEN + 1 ? vblanks_shown - 1 : 0;
+        pc_between_wanted = between_for(vblanks_shown);
         keep(kept_sprites[shown ^ 1], of_sprites);
         pc_vdp1_draw(&buffers[shown ^ 1], is_looked_at());
         if (buffers[shown ^ 1].whole && !buffers[shown ^ 1].bytes && !buffers[shown ^ 1].dense)
@@ -481,11 +499,52 @@ const unsigned int      *pc_picture_again(int *width, int *height)
     return picture;
 }
 
+static void             write_shots(int number, int scale)
+{
+    char                name[1024];
+
+    for (int i = 0; i < shot_count; ++i)
+        if (shots[i].at == pc_vblanks)
+        {
+            snprintf(name, sizeof(name), number > 0 ? "%s.%d.bmp" : "%s", shots[i].file, number);
+            pc_card_bring(picture);
+            pc_write_bmp(name, picture, pc_mode.width * scale, pc_mode.height * scale);
+            fprintf(stderr, "PC: VBLANK %u: %s, %s\n", pc_vblanks, name, pc_vdp1_report());
+        }
+}
+
+/* A screen faster than 60 Hz: the other pictures of this 1/60 s, for what moves. The game knows nothing of it */
+static void             show_more(const pc_vdp1_frame *sprites, int shown_number)
+{
+    int                 samples, scale, number = shown_number;
+
+    for (int i = 1; i < pc_frame_pictures && !pc_menu_open; ++i)
+    {
+        const double    started = pc_milliseconds();
+        float           part = 0;
+        const pc_vdp1_frame *next = shown_now(sprites, i, &part);
+        const bool      moves = next->number != number;
+
+        if (!hidden)
+            pc_frame_picture(i);
+        number = next->number;
+        if (moves)
+            pc_vdp2_draw(next, part, picture, only);
+        scale = pc_vdp2_scale(&samples);
+        if (!hidden)
+            pc_window_show_more(moves ? picture : NULL, pc_mode.width * scale, pc_mode.height * scale);
+        else
+            write_shots(i, scale);
+        pc_drawing_time += pc_milliseconds() - started;
+    }
+}
+
 /* All that happens in 1/60 s, in the Saturn's order: the interrupts (the game's work is given to the VDP1), the VDP1's drawing,
    then the picture. jo comes here from each loop that waits for the hardware: nothing moves in between */
 void                    __jo_pc_wait_vblank(void)
 {
-    const pc_vdp1_frame *sprites;
+    const pc_vdp1_frame *frame, *sprites;
+    int                 number;
     int                 scale, samples;
     double              started, drawn;
     float               part = 0;       // of the way to the next frame
@@ -503,11 +562,11 @@ void                    __jo_pc_wait_vblank(void)
     pc_vdp1_trace = trace_vblank != 0 && pc_vblanks == trace_vblank;
     pc_vdp2_mode();
     started = pc_milliseconds();
-    sprites = vdp1_frame();
-    if (sprites->drawn && !sprites->whole && pc_vdp2_needs_dots(sprites))
+    frame = vdp1_frame();
+    if (frame->drawn && !frame->whole && pc_vdp2_needs_dots(frame))
         draw_again(shown);
-    sprites = shown_now(sprites, &part);
-    ++since_change;
+    sprites = shown_now(frame, 0, &part);
+    number = sprites->number;
     drawn = pc_milliseconds() - started;
     if (pc_vdp1_trace)
         pc_vdp2_trace();
@@ -524,13 +583,9 @@ void                    __jo_pc_wait_vblank(void)
     hardware_status();
     if (!hidden && !pc_window_show(picture, pc_mode.width * scale, pc_mode.height * scale))
         exit(0);
-    for (int i = 0; i < shot_count; ++i)
-        if (shots[i].at == pc_vblanks)
-        {
-            pc_card_bring(picture);
-            pc_write_bmp(shots[i].file, picture, pc_mode.width * scale, pc_mode.height * scale);
-            fprintf(stderr, "PC: VBLANK %u: %s, %s\n", pc_vblanks, shots[i].file, pc_vdp1_report());
-        }
+    write_shots(0, scale);
+    show_more(frame, number);
+    ++since_change;
     if (last_vblank != 0 && pc_vblanks >= last_vblank)
         exit(0);
 }

@@ -79,6 +79,8 @@ static const struct { const char *english, *others[TRANSLATED]; } texts[] = {
     {"Smooth reflections", {"Reflets lisses", "Glatte Spiegelungen", "Reflejos suaves", "Riflessi lisci", "Reflexos suaves", "Reflexos suaves", "なめらかな反射", "平滑反射"}},
     {"Haze and rays", {"Brume et rayons", "Dunst und Strahlen", "Bruma y rayos", "Foschia e raggi", "Névoa e raios", "Névoa e raios", "かすみと光の線", "薄雾与光线"}},
     {"Real water", {"Eau réaliste", "Echtes Wasser", "Agua realista", "Acqua realistica", "Água realista", "Água realista", "きれいな水", "自然水面"}},
+    {"Detailed textures", {"Textures détaillées", "Detaillierte Texturen", "Texturas detalladas", "Texture dettagliate", "Texturas detalhadas", "Texturas detalhadas", "詳細な質感", "精细贴图"}},
+    {"Fine 2D pictures", {"Images 2D fines", "Feine 2D-Bilder", "Imágenes 2D finas", "Immagini 2D fini", "Imagens 2D finas", "Imagens 2D finas", "なめらかな2D画面", "精细2D画面"}},
     {"Smooth text", {"Texte lissé", "Glatter Text", "Texto suave", "Testo liscio", "Texto suave", "Texto suave", "文字をなめらかに", "文字平滑"}},
     {"Vertical sync", {"Synchro verticale", "V-Sync", "V-Sync", "V-Sync", "V-Sync", "V-Sync", "垂直同期", "垂直同步"}},
     {"Light anti-aliasing", {"Anticrénelage léger", "Leichte Glättung", "Antialiasing ligero", "Antialiasing leggero", "Antialiasing leve", "Antisserrilhado leve", "軽いアンチエイリアス", "轻量抗锯齿"}},

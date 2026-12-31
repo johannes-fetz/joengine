@@ -127,11 +127,34 @@ static const char       lamp_vertex[] = VERSION
     "  return best;\n" \
     "}\n"
 
+/* Between the dots of a picture made for big ones: a curve through 16 of them, longer the way that its outlines go. Never a color that the
+   nearest ones don't have between them, no halo beside an edge. The alpha: how much there is of something. A dot alone has no way: the
+   ways of the 4 nearest ones count nearly the same */
+#define FINER(DOT) \
+    "vec4 around[16];\n" /* (the dots that finer() has read) */ \
+    "vec4 finer(vec2 p) {\n" \
+    "  vec2 q = p - 0.5, f = fract(q); ivec2 b = ivec2(floor(q)); float l[16]; bool even = true; const int inner[4] = int[4](5, 6, 9, 10);\n" \
+    "  for (int n = 0; n < 16; ++n) { around[n] = " DOT "(b + ivec2(n & 3, n >> 2) - 1); l[n] = around[n].a > 0.0 ? dot(around[n].rgb, vec3(0.299, 0.587, 0.114)) : -0.5; even = even && around[n] == around[0]; }\n" \
+    "  if (even) return around[0];\n" \
+    "  float xx = 0.0, xy = 0.0, yy = 0.0; vec3 low = vec3(1.0), high = vec3(0.0);\n" \
+    "  for (int k = 0; k < 4; ++k) {\n" \
+    "    int n = inner[k]; float w = mix(((k & 1) == 0 ? 1.0 - f.x : f.x) * (k < 2 ? 1.0 - f.y : f.y), 0.25, 0.8); vec2 g = vec2(l[n + 1] - l[n - 1], l[n + 4] - l[n - 4]) * 0.5;\n" \
+    "    xx += w * g.x * g.x; xy += w * g.x * g.y; yy += w * g.y * g.y; if (around[n].a > 0.0) { low = min(low, around[n].rgb); high = max(high, around[n].rgb); }\n" \
+    "  }\n" \
+    "  vec2 twice = vec2(xx - yy, 2.0 * xy); float one_way = clamp(length(twice) / (xx + yy + 0.0002), 0.0, 1.0), turn = twice == vec2(0.0) ? 0.0 : 0.5 * atan(twice.y, twice.x), all = 0.0; vec2 a = vec2(cos(turn), sin(turn)); vec4 sum = vec4(0.0);\n" \
+    "  for (int n = 0; n < 16; ++n) {\n" \
+    "    vec2 d = vec2(n & 3, n >> 2) - 1.0 - f; d = vec2(dot(d, a) * (1.0 + 0.15 * one_way), (d.y * a.x - d.x * a.y) * (1.0 - 0.55 * one_way));\n" \
+    "    float r = min(dot(d, d), 4.0), u = 0.4 * r - 1.0, v = 0.25 * r - 1.0, w = (1.5625 * u * u - 0.5625) * v * v; sum += vec4(around[n].rgb, 1.0) * around[n].a * w; all += w;\n" \
+    "  }\n" \
+    "  if (low.r > high.r || sum.a <= 0.0) return vec4(0.0);\n" \
+    "  return vec4(clamp(sum.rgb / sum.a, low, high), clamp(sum.a / all, 0.0, 1.0));\n" \
+    "}\n"
+
 /* As texel() and plot() of pc_vdp1.c. A number: 2 bytes; a color of RGB has its top bit, and 0.5 in alpha, for the mix */
 static const char       draw_fragment[] = VERSION
     "#extension GL_ARB_sample_shading : enable\n"
     "in vec2 at; in vec3 lit; in float far; flat in int number;\n"
-    "uniform isampler2D commands; uniform usampler2D vram, numbers; uniform int kind, fine, eyes, samples, of_bytes; uniform float scale; uniform vec4 water, view; uniform vec2 size;\n"
+    "uniform isampler2D commands; uniform usampler2D vram, numbers; uniform int kind, fine, eyes, samples, of_bytes, smooth_screens, details; uniform float scale; uniform vec4 water, view; uniform vec2 size;\n"
     "layout(location = 0) out vec4 out_color; layout(location = 1) out vec2 out_number; layout(location = 2) out vec4 out_veil;\n"
     "layout(location = 3) out float out_depth; layout(location = 4) out vec4 out_light;\n"
          // (2 bytes in a texel, the addresses of the VDP1 are even)
@@ -190,6 +213,30 @@ static const char       draw_fragment[] = VERSION
     "  uint n = texelFetch(numbers, ivec2(c & 255u, c >> 8), 0).r; return vec4(float(n >> 16 & 255u), float(n >> 8 & 255u), float(n & 255u), 255.0) / 255.0;\n"
     "}\n"
     ROUNDED
+    "vec4 dot_inside(ivec2 p) { return dot_of(clamp(p, ivec2(0), ivec2(width, height) - 1)); }\n"
+    FINER("dot_inside")
+         // a sprite: its colors between its dots, when they are of the same sort. The nearest one that is drawn tells the number. Its sides
+         // go on over the end of the picture: another sprite can be beside it
+    "bool is_fine(vec2 p, inout uint c) {\n"
+    "  if (kind == 3) return false; vec2 q = p - 0.5, f = fract(q); ivec2 b = ivec2(floor(q)); float most = -1.0; uint d, sort = 99u;\n"
+    "  for (int k = 0; k < 4; ++k) {\n"
+    "    if (!texel(b + ivec2(k & 1, k >> 1), d)) continue; uint own = (d & 0x8000u) != 0u ? 98u : texelFetch(numbers, ivec2(d & 255u, d >> 8), 0).r >> 24; if (sort != 99u && own != sort) return false; sort = own;\n"
+    "    float w = ((k & 1) == 0 ? 1.0 - f.x : f.x) * (k < 2 ? 1.0 - f.y : f.y); if (w > most) { most = w; c = d; }\n"
+    "  }\n"
+    "  return sort != 99u && (sort == 98u || (kind == 0 && (pmod & 4u) == 0u && sort < 15u));\n"
+    "}\n"
+         // a texture seen from near: between its texels as finer() does, and a grain smaller than them, as strong as they differ from each
+         // other: a wood, a sand, a wall have one, a paint has none, the outline of a letter neither
+    "float chance(vec2 i) { vec3 q = fract(vec3(i.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }\n"
+    "float bumps(vec2 p) { vec2 i = floor(p), f = p - i; f *= f * (3.0 - 2.0 * f); return mix(mix(chance(i), chance(i + vec2(1.0, 0.0)), f.x), mix(chance(i + vec2(0.0, 1.0)), chance(i + 1.0), f.x), f.y) - 0.5; }\n"
+    "vec3 detailed(vec2 p, float size, vec3 plain) {\n"
+    "  vec4 seen = finer(p); if (seen.a < 0.5) return plain; vec2 f = fract(p - 0.5); vec4 across = parts(f.x), down = parts(f.y); float all = 0.0, mean = 0.0, squares = 0.0;\n"
+    "  for (int n = 0; n < 16; ++n) { float w = across[n & 3] * down[n >> 2] * around[n].a, l = dot(around[n].rgb, vec3(0.299, 0.587, 0.114)); all += w; mean += w * l; squares += w * l * l; }\n"
+    "  mean /= all; float differ = sqrt(max(squares / all - mean * mean, 0.0)), strong = min(differ / max(mean, 0.05), 0.2) * (1.0 - smoothstep(0.12, 0.25, differ)), grain = 0.0;\n"
+    "  const vec3 sorts[3] = vec3[3](vec3(2.0, 0.7, 1.0), vec3(4.3, -1.1, 0.8), vec3(8.9, 2.0, 0.6));\n"        // (how many in a texel, their turn, how much)
+    "  for (int k = 0; k < 3; ++k) { vec3 o = sorts[k]; vec2 a = vec2(cos(o.y), sin(o.y)) * o.x; grain += bumps(vec2(p.x * a.x - p.y * a.y, p.x * a.y + p.y * a.x) + 100.0 * float(k + 1)) * o.z * (1.0 - smoothstep(0.35, 0.7, size * o.x)); }\n"
+    "  return mix(clamp(seen.rgb * (1.0 + grain * strong * 1.6), 0.0, 1.0), plain, smoothstep(0.35, 0.7, size));\n"
+    "}\n"
     "void main() {\n"
     "\n#ifdef GL_ARB_sample_shading\n"
     "  gl_SampleMask[0] = -1;\n"
@@ -213,8 +260,15 @@ static const char       draw_fragment[] = VERSION
     "        if (samples > 1) gl_SampleMask[0] = (1 << int(clamp(inside, 0.0, 1.0) * float(samples) + 0.5)) - 1;\n"
     "\n#endif\n"
     "      }\n"
+    "      float near_size = sqrt(max(dot(dx, dx), dot(dy, dy))); if (details != 0 && tiles == 0 && near_size < 0.7 && sum.a > 0.0) sum = vec4(detailed(at, near_size, sum.rgb / sum.a), 1.0);\n"
     "      if (known != 0u && !(drawn && (c & 0x8000u) != 0u)) { if (kind == 0 && (pmod & 4u) == 0u) { smoothed = in_palette = true; c = known; } else if (!drawn) { smoothed = true; c = 0x8000u; } }\n"
     "      else if (drawn ? (c & 0x8000u) != 0u : true) { smoothed = true; c = 0x8000u; }\n"
+    "    } else if ((flags & 8) != 0 && smooth_screens > 1 && max(dot(dx, dx), dot(dy, dy)) < 0.6 && is_fine(at, c)) {\n"
+    "      sum = finer(at); float inside = (sum.a - 0.5) / sqrt(max(max(dot(dx, dx), dot(dy, dy)), 0.0001)) + 0.5; if (inside <= (samples > 1 ? 0.5 / float(samples) : 0.5)) discard;\n"
+    "\n#ifdef GL_ARB_sample_shading\n"
+    "      if (samples > 1 && inside < 1.0) gl_SampleMask[0] = (1 << int(inside * float(samples) + 0.5)) - 1;\n"
+    "\n#endif\n"
+    "      sum.a = 1.0; smoothed = true; if ((c & 0x8000u) != 0u) c = 0x8000u; else in_palette = true;\n"
     "    } else if ((flags & 8) != 0 && max(dot(dx, dx), dot(dy, dy)) < 0.6) {\n"
              // a sprite made bigger: a color of RGB can be between two, a number is one or the other
     "      ivec2 e = clamp(ivec2(floor(at)), ivec2(0), ivec2(width, height) - 1), o; uint d = 0u; float w = rounded(e, at - vec2(e), sqrt(max(dot(dx, dx), dot(dy, dy))) * 0.7, o);\n"
@@ -408,7 +462,7 @@ static const char       join_fragment[] = VERSION GROUND
     "uniform int inside, samples, dots, lit, even, shades, bands; uniform vec4 classes[16]; uniform float priority[16];\n"
     "uniform vec4 sky[3], view; uniform int smooth_screens, eyes, layered; uniform sampler2DMS layer_color, layer_number; uniform float layer_priority, layer_part, under_part; uniform vec4 layer_more;\n"
     "uniform sampler2D shifts; uniform int shifted; vec2 here;\n"         // here: the place in the screens, in dots
-    "int block = 1; vec4 dot_of(ivec2 p) { return vec4(texelFetch(empty, clamp(p * block, ivec2(0), textureSize(empty, 0) - 1), 0).rgb, 1.0); }\n" ROUNDED
+    "int block = 1; vec4 dot_of(ivec2 p) { return vec4(texelFetch(empty, clamp(p * block, ivec2(0), textureSize(empty, 0) - 1), 0).rgb, 1.0); }\n" ROUNDED FINER("dot_of")
          // in a fine mode, most screens have the dots of the usual ones: 2 x 2 the same
     "bool is_block(ivec2 p) { p *= 2; vec3 c = texelFetch(empty, p, 0).rgb; return texelFetch(empty, p + ivec2(1, 0), 0).rgb == c && texelFetch(empty, p + ivec2(0, 1), 0).rgb == c && texelFetch(empty, p + 1, 0).rgb == c; }\n"
     "const int fine_width = 640;\n"
@@ -505,8 +559,9 @@ static const char       join_fragment[] = VERSION GROUND
     "  if (smooth_screens != 0) {\n"
     "    ivec2 o, twice = place / 2, last_one = textureSize(empty, 0) / 2 - 1; float w = 0.0; vec3 own = screen(place, base.rgb);\n"
     "    if (last_one.x * 2 + 2 >= fine_width && all(greaterThan(twice, ivec2(0))) && all(lessThan(twice, last_one)) && is_block(twice) && is_block(twice + ivec2(1, 0)) && is_block(twice - ivec2(1, 0)) && is_block(twice + ivec2(0, 1)) && is_block(twice - ivec2(0, 1))) {\n"
-    "      block = 2; w = rounded(twice, here / 2.0 - vec2(twice), 0.35 / float(dots), o);\n"
-    "    } else if (dots > 1) w = rounded(place, here - vec2(place), 0.7 / float(dots), o);\n"
+    "      block = 2; if (smooth_screens > 1) own = finer(here / 2.0).rgb; else w = rounded(twice, here / 2.0 - vec2(twice), 0.35 / float(dots), o);\n"
+    "    } else if (dots > 1 && smooth_screens > 1) own = finer(here).rgb;\n"
+    "    else if (dots > 1) w = rounded(place, here - vec2(place), 0.7 / float(dots), o);\n"
     "    base.rgb = w > 0.0 ? mix(own, dot_of(o).rgb, w) : own;\n"
     "  }\n"
          // between two frames: the place is where its direction is in the picture that the VDP2 shows
@@ -780,7 +835,8 @@ static const char       last_fragment[] = VERSION
 
 /* The light antialiasing: few samples in a picture, but each picture has them at another place, and goes on from the one before. A surface is
    found there by its distance and by how the camera has moved; what goes with the camera (the car of the player) is where it was.
-   What isn't near the colors around the dot is another thing: it is brought back to them */
+   What isn't near the colors around the dot is another thing: it is brought back to them. What moves keeps less of the pictures before: each
+   time that they are read at another place, they lose some of their details */
 static const char       steady_fragment[] = VERSION
     "uniform sampler2D one, two, three, four; uniform vec2 size; uniform vec4 view, path[4]; uniform int kind; layout(location = 0) out vec4 color; layout(location = 1) out vec4 kept;\n"
     "vec3 apart(vec3 c) { return vec3(dot(c, vec3(0.25, 0.5, 0.25)), dot(c, vec3(0.5, 0.0, -0.5)), dot(c, vec3(-0.25, 0.5, -0.25))); }\n"
@@ -807,11 +863,11 @@ static const char       steady_fragment[] = VERSION
     "  float off = 1e9, same; vec3 was = vec3(0.0), stay = brought(apart(before(at)), middle, room, same);\n"
     "  if (all(greaterThan(there, vec2(0.0))) && all(lessThan(there, vec2(1.0)))) was = brought(apart(before(there)), middle, room, off);\n"
     "  if (off > max(same, 1.0) * 1.5) was = stay;\n"
-    "  float fresh = 0.1, wa = (1.0 - fresh) / (1.0 + was.x), wb = fresh / (1.0 + mine.x); vec3 c = clamp(together((was * wa + mine * wb) / (wa + wb)), 0.0, 1.0);\n"
+    "  float moving = clamp(length((there - at) * size) * 0.5, 0.0, 1.0), fresh = mix(0.1, 0.4, moving), wa = (1.0 - fresh) / (1.0 + was.x), wb = fresh / (1.0 + mine.x); vec3 c = clamp(together((was * wa + mine * wb) / (wa + wb)), 0.0, 1.0);\n"
     "  color = kept = vec4(c, 1.0);\n"
     "}\n";
 
-typedef struct { GLuint name; GLint size, shake, path, quads, lit, even, shades, bands, shifted, penumbra, classes, kind, fine, eyes, of_bytes, text_on, text_priority, text_place, layered, layer_priority, layer_part, under_part, layer_more, scale, inside, samples, dots, priority, glows, shadows, smooth_screens, lamp_places, lamp_colors, view, sun, lamps, lights, ground, maps, soft, sun_map, sharp, spot, sky, water, water_across, water_time, lamp, face, bulbs, bulb_ways, inner, haze, clear; } program;
+typedef struct { GLuint name; GLint size, shake, details, path, quads, lit, even, shades, bands, shifted, penumbra, classes, kind, fine, eyes, of_bytes, text_on, text_priority, text_place, layered, layer_priority, layer_part, under_part, layer_more, scale, inside, samples, dots, priority, glows, shadows, smooth_screens, lamp_places, lamp_colors, view, sun, lamps, lights, ground, maps, soft, sun_map, sharp, spot, sky, water, water_across, water_time, lamp, face, bulbs, bulb_ways, inner, haze, clear; } program;
 static program          drawing, sun_drawing, lamp_drawing, joining, mending, hollow, calm, lighting, airing, wetting, bright, smaller, bigger, last, steady;
 
 static SDL_Window       *behind = NULL;         // (OpenGL asks for a window: never shown)
@@ -1003,7 +1059,7 @@ static bool             take_program(int n)
         gl.Uniform1i(gl.GetUniformLocation(p->name, unit_names[i]), i);
 #define PLACE_OF(X) p->X = gl.GetUniformLocation(p->name, #X)
     PLACE_OF(size); PLACE_OF(shake); PLACE_OF(path); PLACE_OF(quads); PLACE_OF(lit); PLACE_OF(even); PLACE_OF(shades); PLACE_OF(bands); PLACE_OF(shifted); PLACE_OF(penumbra); PLACE_OF(classes); PLACE_OF(kind); PLACE_OF(fine); PLACE_OF(eyes); PLACE_OF(of_bytes); PLACE_OF(text_on); PLACE_OF(text_priority); PLACE_OF(text_place); PLACE_OF(layered); PLACE_OF(layer_priority); PLACE_OF(layer_part); PLACE_OF(under_part); PLACE_OF(layer_more); PLACE_OF(scale); PLACE_OF(inside); PLACE_OF(samples); PLACE_OF(dots); PLACE_OF(priority);
-    PLACE_OF(glows); PLACE_OF(shadows); PLACE_OF(smooth_screens);
+    PLACE_OF(glows); PLACE_OF(shadows); PLACE_OF(smooth_screens); PLACE_OF(details);
     PLACE_OF(lamp_places); PLACE_OF(lamp_colors); PLACE_OF(view); PLACE_OF(sun); PLACE_OF(lamps); PLACE_OF(lights);
     PLACE_OF(ground); PLACE_OF(maps); PLACE_OF(soft); PLACE_OF(sun_map); PLACE_OF(sharp); PLACE_OF(spot); PLACE_OF(sky); PLACE_OF(water); PLACE_OF(water_across); PLACE_OF(water_time); PLACE_OF(lamp); PLACE_OF(face); PLACE_OF(bulbs); PLACE_OF(bulb_ways); PLACE_OF(inner); PLACE_OF(haze); PLACE_OF(clear);
     return true;
@@ -1353,6 +1409,9 @@ static bool             canvas_room(canvas *c, int width, int height, int count,
 /* The samples of the setting: 1, 4, 8 (as the card has them), or 4 in 4 times more dots */
 #define MORE_DOTS       16
 
+/* 0: the dots of the Saturn, 1: their outlines rounded, 2: finer() */
+static int              screens_smoothed(void) { return !pc_set.smooth_textures ? 0 : pc_set.fine_2d ? 2 : 1; }
+
 #define LIGHT_SAMPLES   2
 
 static void             samples_of(int samples, int *inside, int *each)
@@ -1662,6 +1721,8 @@ void                    pc_card_draw(int number, const pc_card_list *list)
     gl.Uniform2f(drawing.size, (float)pc_mode.width, (float)pc_mode.height);
     gl.Uniform1f(drawing.quads, (float)(list->vertex_count / 4 + 1));
     gl.Uniform1i(drawing.fine, pc_set.smooth_colors);
+    gl.Uniform1i(drawing.smooth_screens, screens_smoothed());
+    gl.Uniform1i(drawing.details, pc_set.detailed_textures);
     if (pc_set.light_antialiasing)
         gl.Uniform2f(drawing.shake, (part_of(serial % SHAKES + 1, 2) - 0.5f) / (float)dots, (part_of(serial % SHAKES + 1, 3) - 0.5f) / (float)dots);
     else
@@ -2150,7 +2211,7 @@ _Bool                   pc_card_picture(int number, const pc_card_screens *s, un
     gl.Uniform1i(joining.inside, f->width / width > 0 ? f->width / width : 1);
     gl.Uniform1i(joining.samples, f->samples);
     gl.Uniform1fv(joining.priority, PC_CLASSES + 1, priority);
-    gl.Uniform1i(joining.smooth_screens, pc_set.smooth_textures);
+    gl.Uniform1i(joining.smooth_screens, screens_smoothed());
     gl.Uniform1i(joining.soft, pc_set.smooth_textures);
     gl.Uniform1i(joining.ground, s->ground);
     gl.Uniform1i(joining.text_on, s->text.on);

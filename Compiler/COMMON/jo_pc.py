@@ -27,7 +27,9 @@ player can change them in the menu, Escape):
     JO_PC_SOFT_SHADOWS = 0          a shadow in the corners of the 3D
     JO_PC_GLOW = 0                  a halo around what is bright
     JO_PC_LIGHTS = 0                the lamps and the sun of the 3D light it and make shadows (OpenGL)
-    JO_PC_SMOOTH_MOTION = 0         a game of 30 images a second seen at 60 (OpenGL)
+    JO_PC_SMOOTH_MOTION = 0         a game of 30 images a second seen at 60, or 120 on a screen that has them (OpenGL)
+    JO_PC_DETAILED_TEXTURES = 0     the textures of the 3D seen from near without blur, with a fine grain (OpenGL)
+    JO_PC_FINE_2D = 0               the sprites and the pictures behind them without squares (OpenGL)
     JO_PC_WIDE = 1                  the 3D on a whole wide screen, 16 / 9 (OpenGL)
     JO_PC_SUNLIGHT = 0              outside, the light of the sun and the shadows it casts (OpenGL)
     JO_PC_REFLECTIONS = 0           the mirrors of the engine round, not by facets (OpenGL)
@@ -138,7 +140,7 @@ YES_NO = ('0', '1')
 TO_FOUR = tuple('1234')
 # (name of the setting, and JO_PC_NAME in the makefile; its value when nothing is said; the ones it can have)
 IMPROVEMENTS = (('smooth_mesh', '1', YES_NO), ('smooth_colors', '1', YES_NO),
-                ('precise_3d', '1', YES_NO), ('smooth_textures', '1', YES_NO), ('soft_shadows', '1', YES_NO), ('glow', '1', YES_NO), ('lights', '1', YES_NO), ('sunlight', '1', YES_NO), ('reflections', '1', YES_NO), ('air', '1', YES_NO), ('water', '1', YES_NO), ('smooth_motion', '1', YES_NO), ('wide', '0', YES_NO), ('sharp_details', '1', YES_NO), ('smooth_text', '1', YES_NO), ('colors', 'natural', ('natural', 'vivid', 'warm', 'film')), ('draw_distance', '3', tuple('12345678')),
+                ('precise_3d', '1', YES_NO), ('smooth_textures', '1', YES_NO), ('soft_shadows', '1', YES_NO), ('glow', '1', YES_NO), ('lights', '1', YES_NO), ('sunlight', '1', YES_NO), ('reflections', '1', YES_NO), ('air', '1', YES_NO), ('water', '1', YES_NO), ('smooth_motion', '1', YES_NO), ('wide', '0', YES_NO), ('sharp_details', '1', YES_NO), ('smooth_text', '1', YES_NO), ('fine_2d', '1', YES_NO), ('detailed_textures', '1', YES_NO), ('colors', 'natural', ('natural', 'vivid', 'warm', 'film')), ('draw_distance', '3', tuple('12345678')),
                 ('full_models', '1', YES_NO), ('resolution', '4', TO_FOUR), ('antialiasing', '4', TO_FOUR), ('light_antialiasing', '0', YES_NO),
                 ('rendering', 'auto', ('auto', 'opengl', 'software')), ('screen', '', ('sharp', 'smooth', 'scanlines', 'tube')), ('full_screen', '1', YES_NO), ('vsync', '1', YES_NO))
 

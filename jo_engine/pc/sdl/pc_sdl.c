@@ -16,7 +16,7 @@ static SDL_Texture      *screen;        // the game's picture
 static SDL_Texture      *over;          // the menu
 static bool             closed = false;
 static bool             shot_asked = false;
-static bool             follow = false; // the screen's rhythm (pc_window_is_60hz())
+static bool             follow = false; // the screen's rhythm (pc_window_follows())
 static volatile bool    paused = false; // (read by the thread of the sound)
 
 /*
@@ -161,14 +161,15 @@ void                    pc_window_open(void)
 #define LEAST_REFRESH   59      // Hz
 #define MOST_REFRESH    61
 
-_Bool                   pc_window_is_60hz(void)
+_Bool                   pc_window_follows(int most, int *pictures)
 {
     SDL_DisplayMode     mode;
     SDL_RendererInfo    info;
     const bool          known = SDL_GetCurrentDisplayMode(SDL_GetWindowDisplayIndex(window), &mode) == 0;
 
     SDL_RenderSetVSync(pc_renderer, pc_set.vsync);
-    follow = pc_set.vsync && known && mode.refresh_rate >= LEAST_REFRESH && mode.refresh_rate <= MOST_REFRESH && SDL_GetRendererInfo(pc_renderer, &info) == 0 && (info.flags & SDL_RENDERER_PRESENTVSYNC);
+    *pictures = known ? SDL_min(pc_frame_pictures_of(mode.refresh_rate), most) : 1;
+    follow = pc_set.vsync && known && mode.refresh_rate >= LEAST_REFRESH * *pictures && mode.refresh_rate <= MOST_REFRESH * *pictures && SDL_GetRendererInfo(pc_renderer, &info) == 0 && (info.flags & SDL_RENDERER_PRESENTVSYNC);
     if (!follow)
         SDL_RenderSetVSync(pc_renderer, pc_set.vsync && known && mode.refresh_rate > MOST_REFRESH);    // (a faster one: its next refresh is near)
     return follow;
@@ -566,6 +567,15 @@ _Bool                   pc_window_show(const unsigned int *picture, int width, i
         count_times(stopped);
     return !closed;
 }
+
+void                    pc_window_show_more(const unsigned int *picture, int width, int height)
+{
+    if (picture != NULL)
+        upload(picture, width, height);
+    draw_all();
+}
+
+void                    pc_window_present(void) { SDL_RenderPresent(pc_renderer); }
 
 /*
 ** The sound card: a thread of SDL's asks for samples whenever it has room, at the card's pace: so a picture that's late

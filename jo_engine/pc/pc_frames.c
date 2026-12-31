@@ -21,10 +21,50 @@ static void             wait_until(double when)
 static float            gaps[TIMED], work[TIMED];
 static int              timed = 0;
 
-/* The next frame. On a screen of about 60 Hz, when the screen has just been refreshed: each picture is then shown once. With
-   a clock of our own, however exact, the two drift apart, and now and then a picture is shown twice or never (a judder). On
-   another screen (144 Hz...), our clock: the game must run at 60 */
+/* The next frame. On a screen of about 60 Hz (or 120, 180, 240: a whole number of pictures for a frame), when the screen has just been
+   refreshed: each picture is then shown once. With a clock of our own, however exact, the two drift apart, and now and then a picture is
+   shown twice or never (a judder). On another screen (144 Hz...), our clock: the game must run at 60 */
+#define FRAME           (1000.0 / 60)   // ms
 static double           last = 0;       // when the last one started
+static _Bool            follow = false, held = false;       // held: a picture waits to be shown
+int                     pc_frame_pictures = 1;
+
+int                     pc_frame_pictures_of(int refresh)
+{
+    const int           pictures = (refresh + 1) / 60;      // (59.94 Hz and its multiples are often given as 59, 119...)
+
+    return pictures < 1 ? 1 : pictures > PC_MOST_PICTURES ? PC_MOST_PICTURES : pictures;
+}
+
+/* More pictures than frames is only a comfort: when this computer hasn't the time, one for each, for a while, twice longer each time */
+#define SLOW            20.0    // ms
+#define SOME_LATE       8
+#define TOO_LATE        80
+#define FIRST_REST      120     // frames
+#define LONGEST_REST    100000
+
+static _Bool            has_time(double gap)
+{
+    static int          late = 0;
+
+    late = gap > SLOW ? late + SOME_LATE : late > 0 ? late - 1 : 0;
+    if (late < TOO_LATE)
+        return true;
+    late = 0;
+    return false;
+}
+
+void                    pc_frame_picture(int number)
+{
+    if (follow)
+        pc_window_present();
+    else if (held)
+    {
+        wait_until(last + FRAME * (number - 1) / pc_frame_pictures);
+        pc_window_present();
+    }
+    held = true;
+}
 
 double                  pc_frame_started(void)
 {
@@ -33,32 +73,47 @@ double                  pc_frame_started(void)
 
 void                    pc_frame_wait(void)
 {
-    static int          follow = -1;
-    static _Bool        synced = false;
+    static _Bool        asked_screen = false, synced = false;
+    static int          rest = 0, next_rest = FIRST_REST;
     const double        asked = pc_milliseconds();
     double              now;
 
-    if (follow < 0 || synced != pc_set.vsync)
+    if (!asked_screen || synced != pc_set.vsync)
     {
+        asked_screen = true;
         synced = pc_set.vsync;
-        follow = pc_window_is_60hz();
+        follow = pc_window_follows(rest > 0 ? 1 : PC_MOST_PICTURES, &pc_frame_pictures);
         last = asked;
     }
+    if (held && !follow && asked < last + FRAME)
+    {
+        wait_until(last + FRAME * (pc_frame_pictures - 1) / pc_frame_pictures);
+        pc_window_present();
+    }
+    held = false;
     if (follow)
     {
         pc_window_wait_screen();
         now = pc_milliseconds();
         if (now - last < 13)    // (it didn't wait: another way of showing windows)
-            wait_until(last + 1000.0 / 60);
+            wait_until(last + FRAME);
         now = pc_milliseconds();
     }
     else
     {
-        wait_until(last + 1000.0 / 60);
+        wait_until(last + FRAME);
         now = pc_milliseconds();
-        if (now - (last + 1000.0 / 60) < 4)     // (a little late: the next one is on time all the same)
-            now = last + 1000.0 / 60;
+        if (now - (last + FRAME) < 4)     // (a little late: the next one is on time all the same)
+            now = last + FRAME;
     }
+    if (pc_frame_pictures > 1 && !has_time(now - last))
+    {
+        rest = next_rest;
+        next_rest = next_rest < LONGEST_REST ? next_rest * 2 : next_rest;
+        asked_screen = false;
+    }
+    else if (rest > 0 && --rest == 0)
+        asked_screen = false;
     if (timed < TIMED)
     {
         gaps[timed] = (float)(now - last);

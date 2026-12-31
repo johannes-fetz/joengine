@@ -43,7 +43,7 @@ changes it. Deleted, it comes back with the first values.
 
 | | |
 |---|---|
-| `[image]` | `full_screen`, `vsync`, `rendering`, `resolution`, `antialiasing`, `light_antialiasing`, `screen`, `smooth_mesh`, `smooth_colors`, `precise_3d`, `smooth_textures`, `soft_shadows`, `glow`, `lights`, `sunlight`, `reflections`, `smooth_text`, `air`, `water`, `draw_distance`, `full_models` (`auto`: what the makefile says) |
+| `[image]` | `full_screen`, `vsync`, `rendering`, `resolution`, `antialiasing`, `light_antialiasing`, `screen`, `smooth_mesh`, `smooth_colors`, `precise_3d`, `smooth_textures`, `detailed_textures`, `fine_2d`, `smooth_motion`, `soft_shadows`, `glow`, `lights`, `sunlight`, `reflections`, `smooth_text`, `air`, `water`, `draw_distance`, `full_models` (`auto`: what the makefile says) |
 | `[sound]` | `volume`, 0 to 100 |
 | `[menu]` | `language`: `auto` (the computer's), `english`, `french`, `german`, `spanish`, `italian`, `portuguese`, `brazilian`, `japanese`, `chinese`; `show_key = no`: the key of the menu isn't shown as the game starts |
 | `[saturn]` | `port1`, `port2`: `auto`, `3dpad`, `gun by mouse`, `pad by gamepad 2`, `multitap`... and `language` |
@@ -79,7 +79,9 @@ It is as good as it can be, without a line in the makefile. To keep the one of t
 | `JO_PC_REFLECTIONS` | 1 | with OpenGL: what a mesh of `jo_3d_set_mesh_environment()` reflects is worked out for each dot, without facets; a half transparent floor over a reflection (`jo_3d_set_mirror()`) shows more of it seen from the side, less from above |
 | `JO_PC_AIR` | 1 | with OpenGL and `JO_PC_LIGHTS`: a haze far away, outside, and the light seen in the air: around the lamps, past the trees |
 | `JO_PC_WATER` | 1 | with OpenGL, the waters of `water.h` (`jo_water_draw()`): ripples, the sky and the scenery they reflect, the bottom seen through a clear one |
-| `JO_PC_SMOOTH_MOTION` | 1 | with OpenGL and `JO_PC_PRECISE_3D`: a game of 30 or 20 images a second is seen at 60. The next frame is already drawn while one is shown, as on the Saturn: the pictures between the two are made from both (`pc_between.c`). The game itself isn't faster, and nothing is shown later |
+| `JO_PC_DETAILED_TEXTURES` | 1 | with OpenGL and `JO_PC_SMOOTH_TEXTURES`: a texture of the 3D seen from near is not blurred, and has a grain finer than its texels, as strong as they differ from each other (a sand, a wood; none on a paint nor beside the outline of a letter) |
+| `JO_PC_FINE_2D` | 1 | with OpenGL and `JO_PC_SMOOTH_TEXTURES`: the sprites and the pictures of the VDP2 drawn between their dots, along their outlines: no squares, no stairs |
+| `JO_PC_SMOOTH_MOTION` | 1 | with OpenGL and `JO_PC_PRECISE_3D`: a game of 30 or 20 images a second is seen at 60. On a screen of 120, 144, 180 or 240 Hz, 120 to 240 pictures a second, also for a game of 60 (as long as the computer has the time: else 60). The next frame is already drawn while one is shown, as on the Saturn: the pictures between the two are made from both (`pc_between.c`). The game itself isn't faster, and nothing is shown later |
 | `JO_PC_WIDE` | 0 | with OpenGL and `JO_PC_PRECISE_3D`: the 3D on a whole wide screen, 16 / 9. More of the world is seen on both sides; the gauges and the texts stay in the middle, where the game puts them. A frame without 3D (a menu, a 2D game) keeps its shape, black beside it, and the VDP2 shows what its maps have there. A game that hides by itself what is out of a 4 / 3 view shows a hole on the sides: 0 for it |
 | `JO_PC_SHARP_DETAILS` | 1 | with OpenGL: the details of the textures sharper |
 | `JO_PC_LIGHT_ANTIALIASING` | 0 | with OpenGL and `JO_PC_ANTIALIASING`, for a small graphics card: few samples in each picture, which goes on from the one before it |
