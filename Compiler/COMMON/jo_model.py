@@ -167,6 +167,32 @@ MAT_SUBDIVISION_NEAR = 1 << 12
 MAT_SUBDIVISION_FINE = 1 << 14
 MIRRORED = ' (mirrored)'    # The copy of a material for the faces that show its texture mirrored
 
+# The tiles of a texture drawn in parts near the camera (MAT_SUBDIVISION, MAT_SUBDIVISION_NEAR: see
+# jo_3d_set_texture_subdivision()): 2 x 2 tiles at least, each one a texture of the VDP1 too
+TILE_SPLIT = 2
+TILE_WIDTH_UNIT = 8                         # Pixels: the width of a texture of the VDP1 is a multiple of it
+TILE_ADDRESS_UNIT = 8                       # Bytes: a texture of the VDP1 starts at a multiple of it
+BITS_PER_BYTE = 8
+BITS_16_COLORS = 4
+BITS_RGB = 16
+
+
+def texture_has_tiles(width, height, bits):
+    """True if the engine can cut a texture (bits per pixel: BITS_16_COLORS, BITS_RGB) in tiles. Without tiles, a material
+    with MAT_SUBDIVISION is drawn whole near the camera, its texture stretched, and the game shows no error"""
+    tw, th = width // TILE_SPLIT, height // TILE_SPLIT
+    return (tw > 0 and th > 0 and tw % TILE_WIDTH_UNIT == 0 and
+            (tw * th * bits // BITS_PER_BYTE) % TILE_ADDRESS_UNIT == 0)
+
+
+def no_tiles_text(material, texture, width, height):
+    """The message for a material drawn in parts whose texture has no tiles (see texture_has_tiles())"""
+    return ('material %s: no tiles for its texture %s (%d x %d): drawn whole near the camera, its texture stretched, in '
+            'spite of its subdivision. A width multiple of %d pixels (of %d: the finer parts too); in 16 colors, half the '
+            'width x half the height a multiple of %d pixels too' %
+            (material, texture, width, height, TILE_SPLIT * TILE_WIDTH_UNIT, TILE_SPLIT * TILE_SPLIT * TILE_WIDTH_UNIT,
+             TILE_ADDRESS_UNIT * BITS_PER_BYTE // BITS_16_COLORS))
+
 
 class ModelError(Exception):
     pass
@@ -1082,6 +1108,10 @@ def convert(obj_path, out_path=None, scale=1.0, saturn_axes=False, keep_triangle
             m.texture_index = textures.index(t)
             if m.lut:
                 lut_textures.add(t)
+            if m.flags & (MAT_SUBDIVISION | MAT_SUBDIVISION_NEAR):
+                px = texture_pixels(m.texture, [])
+                if px is not None and not texture_has_tiles(px[0], px[1], BITS_16_COLORS if m.lut else BITS_RGB):
+                    warnings.append(no_tiles_text(m.name, os.path.basename(m.texture), px[0], px[1]))
     mat_index = {n: k for k, n in enumerate(names)}
     # Groups: ranges of points and of polygons (in the order of the OBJ)
     groups = []
@@ -1251,6 +1281,46 @@ def read_jom(path):
     return out
 
 
+def embedded_textures(m):
+    """The textures embedded in a model read by read_jom() ("TIMG"): {name: (width, height, bits per pixel)}"""
+    out = {}
+    if 'TIMG' in m['chunks']:
+        c = m['chunks']['TIMG']
+        n = struct.unpack('>I', c[:4])[0]
+        p = 4
+        for k in range(n):
+            w, h, fmt = struct.unpack('>HHH', c[p + 16:p + 22])
+            out[c[p:p + 16].split(b'\0')[0].decode()] = (w, h, BITS_16_COLORS if fmt == 1 else BITS_RGB)
+            p += 24 + ((32 + w * h // 2 + 3) // 4 * 4 if fmt == 1 else (w * h * 2 + 3) // 4 * 4)
+    return out
+
+
+def folder_no_tiles(folder):
+    """The materials drawn in parts (MAT_SUBDIVISION, MAT_SUBDIVISION_NEAR) of the JOM files of a folder whose texture
+    can't be cut in tiles by the engine (texture_has_tiles()): their messages (no_tiles_text()). For the generators that
+    write their models chunk by chunk (convert() and jo_mesh.write() check theirs): once their files are written. A
+    texture is embedded in a model of the folder (shared by name) or a BIN or TGA file of the folder"""
+    models = {name: read_jom(os.path.join(folder, name)) for name in sorted(os.listdir(folder))
+              if name.upper().endswith('.JOM')}
+    sizes = {}
+    for m in models.values():
+        sizes.update(embedded_textures(m))
+    out = []
+    for name, m in models.items():
+        textures = m.get('textures', [])
+        for mat in m.get('materials', []):
+            if not (mat['flags'] & (MAT_SUBDIVISION | MAT_SUBDIVISION_NEAR)) or not 0 <= mat['texture'] < len(textures):
+                continue
+            texture = textures[mat['texture']]
+            if texture not in sizes and os.path.exists(os.path.join(folder, texture)):
+                px = texture_pixels(os.path.join(folder, texture), [])
+                if px is not None:
+                    sizes[texture] = (px[0], px[1], BITS_RGB)
+            if texture in sizes and not texture_has_tiles(*sizes[texture]):
+                out.append('%s: %s' % (name, no_tiles_text(mat['name'], texture, sizes[texture][0], sizes[texture][1])))
+    return out
+
+
 def info(path):
     m = read_jom(path)
     print('%s: version %d, %d points, %d polygons, bounding sphere (%.1f, %.1f, %.1f) radius %.1f' % (
@@ -1259,14 +1329,8 @@ def info(path):
     print('  chunks: ' + ' '.join(sorted(m['chunks'])))
     for t in m.get('textures', []):
         print('  texture ' + t)
-    if 'TIMG' in m['chunks']:
-        c = m['chunks']['TIMG']
-        n = struct.unpack('>I', c[:4])[0]
-        p = 4
-        for k in range(n):
-            w, h, fmt = struct.unpack('>HHH', c[p + 16:p + 22])
-            print('  embedded texture %s %d x %d%s' % (c[p:p + 16].split(b'\0')[0].decode(), w, h, ' (16 colors)' if fmt == 1 else ''))
-            p += 24 + ((32 + w * h // 2 + 3) // 4 * 4 if fmt == 1 else (w * h * 2 + 3) // 4 * 4)
+    for name, (w, h, bits) in embedded_textures(m).items():
+        print('  embedded texture %s %d x %d%s' % (name, w, h, ' (16 colors)' if bits == BITS_16_COLORS else ''))
     for mat in m.get('materials', []):
         print('  material %-16s color %s texture %d flags 0x%08x value %d' % (mat['name'], mat['color'], mat['texture'],
                                                                              mat['flags'], mat['user']))

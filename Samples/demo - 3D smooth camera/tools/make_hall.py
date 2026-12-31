@@ -61,6 +61,9 @@ WALL_ROWS = 3
 PILLAR_DISTANCE = cm(200)
 PILLAR_HALF = cm(50)
 PILLAR_ROWS = 5
+# Distortion of the texture of the pillars (pixels on the screen) over which their quads are drawn in parts: its flutes
+# are straight lines, they bend with the default of the engine when the camera stands against a pillar
+PILLAR_SUBDIVISION_ERROR = 4
 PLINTH_HALF = cm(70)
 PLINTH_HEIGHT = cm(40)
 WALL_THICKNESS = cm(200)
@@ -372,7 +375,8 @@ def write(name, piece, textures, embedded):
     flags = jo_model.MAT_SUBDIVISION | jo_model.MAT_GOURAUD
     out += jo_model.records_chunk("MATL", [
         jo_model.material_record("%s%d" % (texture[:8], n), (255, 255, 255), used.index(texture), flags | sort,
-                                 0 if table is None else ((table[0] + 1) << 8) | table[1])
+                                 0 if table is None else ((table[0] + 1) << 8) | table[1],
+                                 subdivision_error=PILLAR_SUBDIVISION_ERROR if texture == PILLAR else 0)
         for n, (texture, sort, table) in enumerate(materials)])
     out += jo_model.values_chunk("MLUT", [jo_mesh.NO_LUT if table is None else used.index(table_name(texture, table))
                                           for texture, _, table in materials])
@@ -444,6 +448,9 @@ def main():
         write(name, make(), textures, embedded)
     write_level()
     print("%d textures and tables" % len(embedded))
+    no_tiles = jo_model.folder_no_tiles(OUT)
+    if no_tiles:
+        raise SystemExit("\n".join(no_tiles))
 
 
 if __name__ == "__main__":

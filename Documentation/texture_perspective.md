@@ -20,7 +20,9 @@ So a model without any setting is right in most places. What is left to the game
 - a texture the camera is often near to (walls, facades, the ground, a road): keep its tiles for good, no frame without
   them and no time spent making them while the game runs (section 2);
 - a texture whose width is not a multiple of 16 has no tiles (of 32 for the 4 x 4 parts): **the widths of the textures
-  of the scenery are multiples of 32**;
+  of the scenery are multiples of 32**. Without tiles the texture is drawn whole next to the camera, stretched, and the
+  game shows no error: `jo_mesh.write()` stops on a material drawn in parts whose texture has no tiles
+  (`check_tiles()`), `jo_model.py` prints a warning;
 - when the VRAM is full of sprites the cache has no room: check `jo_sprite_usage_percent()` after the loading of the
   biggest level.
 

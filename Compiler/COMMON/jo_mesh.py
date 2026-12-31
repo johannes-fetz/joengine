@@ -1534,6 +1534,23 @@ def check_perspective(mesh, closest=None, most=SLIDE_MOST):
     return sorted(((m, c, l, s) for m, (c, l, s) in found.items()), key=lambda r: -r[3])
 
 
+# False: write() warns about the materials drawn in parts whose texture has no tiles and writes the mesh
+TILES_FATAL = True
+
+
+def check_tiles(mesh):
+    """The materials drawn in parts near the camera (SUBDIVISION, SUBDIVISION_NEAR) whose texture can't be cut in tiles
+    by the engine (jo_model.texture_has_tiles()): drawn whole, their texture stretched next to the camera"""
+    rows = []
+    for _, m, _, _ in mesh.quads:
+        if m in rows or m.texture is None or not (m.flags & (SUBDIVISION | SUBDIVISION_NEAR)):
+            continue
+        h, w = m.texture.rgb.shape[:2]
+        if not jo_model.texture_has_tiles(w, h, jo_model.BITS_16_COLORS if m.texture.colors16 else jo_model.BITS_RGB):
+            rows.append(m)
+    return rows
+
+
 def check_hidden(mesh):
     """The faces never seen from outside of the model (jo_model.hidden_faces(): every ray from them stopped by the opaque
     faces of the model, or by its ground: mesh.ground). Returns (inward, hidden): the indexes of the faces turned toward
@@ -1599,7 +1616,8 @@ def gour(c):
 
 def write(mesh, embed=True, embedded_names=(), in_place=False, keep_hidden=False):
     """The JOM file of a mesh (ValueError: a quad twisted more than jo_model.MAX_TWIST, a T-junction (check_t_junctions()),
-    2 quads over each other in the same plane (check_overlap()) or through each other (check_crossing())). The faces never seen are removed
+    2 quads over each other in the same plane (check_overlap()) or through each other (check_crossing()), a material drawn
+    in parts whose texture has no tiles (check_tiles())). The faces never seen are removed
     (see check_hidden(); keep_hidden: kept, the game finds a polygon by its index). embed: the textures are embedded (TIMG chunk), except the ones in embedded_names
     (already embedded in another model: shared by name). in_place: a model created in place
     (jo_3d_create_model_in_place()): the chunks used only while the model is created (the embedded textures, the names
@@ -1640,6 +1658,12 @@ def write(mesh, embed=True, embedded_names=(), in_place=False, keep_hidden=False
             if PERSPECTIVE_FATAL:
                 raise ValueError(text)
             sys.stderr.write('warning: %s\n' % text)
+    for m in check_tiles(mesh):
+        h, w = m.texture.rgb.shape[:2]
+        text = jo_model.no_tiles_text(m.name, m.texture.name, w, h)
+        if TILES_FATAL:
+            raise ValueError(text)
+        sys.stderr.write('warning: %s\n' % text)
     junctions = check_t_junctions(mesh)
     if junctions:
         i, k, e = junctions[0]
