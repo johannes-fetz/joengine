@@ -145,6 +145,9 @@ IMPROVEMENTS = (('smooth_mesh', '1', YES_NO), ('smooth_colors', '1', YES_NO),
                 ('full_models', '1', YES_NO), ('resolution', '4', TO_FOUR), ('antialiasing', '4', TO_FOUR), ('light_antialiasing', '0', YES_NO),
                 ('rendering', 'auto', ('auto', 'opengl', 'software')), ('screen', '', ('sharp', 'smooth', 'scanlines', 'tube')), ('full_screen', '1', YES_NO), ('vsync', '1', YES_NO))
 
+# always the player's: a game can't lock it (the controls, the sound and the languages aren't in IMPROVEMENTS)
+OF_PLAYER = ('full_screen',)
+
 # the memories of the Saturn are in the program for Windows (jo_engine/pc/windows/pc_system.c)
 PROGRAM_START, FIRST_MEMORY, MEMORIES_END = 0x00400000, 0x05800000, 0x26000000
 ANTIVIRUS_WAIT = 1.5                # seconds before a look at the new program: is it still there?
@@ -219,6 +222,8 @@ def choices(values, folder):
     if saturn not in YES_NO:
         raise Problem('JO_PC_AS_SATURN = %s, in the makefile: it can be %s.' % (saturn, ' '.join(YES_NO)))
     for name, better, allowed in IMPROVEMENTS:
+        if name.upper() not in values:
+            raise Problem('JO_PC_%s is missing in pc_project, in Compiler/COMMON/jo_engine_makefile: a game could not choose it.' % name.upper())
         value = values.get(name.upper()) or ''
         if value and value not in allowed:
             raise Problem('JO_PC_%s = %s, in the makefile: it can be %s.' % (name.upper(), value, ' '.join(allowed)))
@@ -226,6 +231,15 @@ def choices(values, folder):
         if value:
             out.append('%s=%s' % (name, value))
     return ' '.join(out + accessories(values, folder))
+
+
+def locked(values):
+    """The settings that the game keeps for itself (JO_PC_LOCKED): NAME NAME"""
+    names, lockable = (values.get('LOCKED') or '').split(), [name for name, _, _ in IMPROVEMENTS if name not in OF_PLAYER]
+    for name in names:
+        if name not in lockable:
+            raise Problem('JO_PC_LOCKED = %s, in the makefile: a game can lock %s.' % (name, ' '.join(lockable)))
+    return ' '.join(names)
 
 
 # What a game reads (its sources), and what is plugged in the port 1 for that
@@ -659,13 +673,13 @@ def title_of(values, folder):
     return title if title and title != NO_TITLE else os.path.basename(os.path.abspath(folder))
 
 
-def write_data(folder, title, name, chosen, parts):
+def write_data(folder, title, name, chosen, kept, parts):
     """The title, the settings of the makefile, and where the disc image and the music are, as a source"""
     disc, *tracks = places_of(parts)
     write(os.path.join(folder, 'build_pc', 'pc_data.c'),
-          '/* Written by jo_pc.py */\nconst char pc_title[] = "%s", pc_program[] = "%s", pc_choices[] = "%s";\n'
+          '/* Written by jo_pc.py */\nconst char pc_title[] = "%s", pc_program[] = "%s", pc_choices[] = "%s", pc_locked[] = "%s";\n'
           'typedef struct { long long from_end; unsigned int bytes; } pc_carried;\nconst pc_carried pc_disc = %s, pc_tracks[] = {%s};\nconst int pc_track_count = %d;\n'
-          % (title.replace('\\', '\\\\').replace('"', '\\"'), name, chosen, disc, ', '.join(tracks) or '{0, 0}', len(tracks)))
+          % (title.replace('\\', '\\\\').replace('"', '\\"'), name, chosen, kept, disc, ', '.join(tracks) or '{0, 0}', len(tracks)))
 
 
 def icon_image(folder, values):
@@ -861,7 +875,7 @@ def export(project, system=None, options=()):
     target = Target(system, folder)
     make_disc(folder)
     parts = carried(folder, system, values)
-    write_data(folder, title_of(values, folder), name, choices(values, folder), parts)
+    write_data(folder, title_of(values, folder), name, choices(values, folder), locked(values), parts)
     rename = ['-Dmain=pc_game_main'] if system == 'linux' else []
     sources = [(s, rename if s.endswith('engine/core.c') else m, True) for s, m in sources]
     fast = ['-O3', '-fbuiltin']     # (the drawing of each pixel)

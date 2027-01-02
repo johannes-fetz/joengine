@@ -96,6 +96,12 @@ It is as good as it can be, without a line in the makefile. To keep the one of t
 | `JO_PC_RENDERING` | auto | who draws: `opengl` (the graphics card), `software` (the processor), `auto`: OpenGL 3.3 if the computer has it. `software` as on the Saturn |
 | `JO_PC_FULL_SCREEN` | 1 | the first start in full screen |
 
+The player can change all of them in the menu. A game that one of them would break (gauges or rules not made for a wide screen, scenery that
+shows its holes from farther) keeps it for itself: `JO_PC_LOCKED = wide draw_distance`, the names above in lower case, without `JO_PC_`. Such a
+setting keeps the value of the makefile whatever the file of the settings says, is not in the menu, and none of its choices for the
+whole picture changes it. The command line still can (`--set wide=1`), to try it. The full screen, the sound, the controls and the languages
+always are the player's: they can't be locked.
+
 While the program starts, a small window shows the name of the game (`JO_PC_TITLE`, else `JO_GAME_TITLE`) and a bar, until the game
 has something on its screen.
 

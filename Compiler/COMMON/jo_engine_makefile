@@ -632,6 +632,7 @@ pc_project:
 	$(info ANTIALIASING $(strip $(JO_PC_ANTIALIASING)))
 	$(info SCREEN $(strip $(JO_PC_SCREEN)))
 	$(info RENDERING $(strip $(JO_PC_RENDERING)))
+	$(info LOCKED $(strip $(JO_PC_LOCKED)))
 	$(info DEFINES $(strip $(JO_PC_DEFINES)))
 	$(info PORT1 $(strip $(JO_PC_PORT1)))
 	$(info PORT2 $(strip $(JO_PC_PORT2)))

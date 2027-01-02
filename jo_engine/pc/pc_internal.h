@@ -44,6 +44,8 @@ extern const _Bool      pc_reads_frame;
 
 /* The name of the program, without its folder nor ".exe", and what its makefile chose: "NAME=VALUE NAME=VALUE" (the same script) */
 extern const char       pc_program[], pc_choices[];
+/* The settings that its makefile keeps for itself (JO_PC_LOCKED): "NAME NAME" */
+extern const char       pc_locked[];
 
 /* pc_config.c: the settings, and the file that keeps them. draw_distance: times the Saturn's */
 #define PC_MOST_DISTANCE 8
@@ -62,7 +64,7 @@ void                    pc_config_save(void);                           // if so
 void                    pc_config_full_screen(_Bool full);
 void                    pc_config_note(const char *what, const char *why);  // something went wrong: in NAME.log, beside the settings
 /* (for the menu: the settings one by one, from 0) */
-const char              *pc_config_label(int k, const char *section);   // NULL: not in this section
+const char              *pc_config_label(int k, const char *section);   // NULL: not in this section, or locked by the game
 const char              *pc_config_shown(int k);
 void                    pc_config_change(int k, int step);
 _Bool                   pc_config_waits(int k);                 // its effect is seen once the game goes on
@@ -97,6 +99,10 @@ void                    pc_vdp1_draw(pc_vdp1_frame *to, _Bool whole);  // whole:
 _Bool                   pc_vdp2_needs_dots(const pc_vdp1_frame *sprites);
 void                    pc_vdp1_empty(pc_vdp1_frame *f);    // before anything is drawn in it
 const char              *pc_vdp1_report(void);
+/* A shape without any area (a line, a dot, a picture 1 dot high). The VDP1 draws it a dot thick: which of its corners are on the other
+   side of that dot. false: it has an area */
+typedef struct { _Bool along_x, other_side[4], is_dot; } pc_vdp1_thin;
+_Bool                   pc_vdp1_is_thin(const int q[4][2], pc_vdp1_thin *to);
 #define PC_VDP1_VRAM    ((const unsigned char *)0x25C00000)
 #define PC_VDP2_VRAM    ((const unsigned char *)0x25E00000)
 #define PC_VDP2_VRAM_SIZE   0x80000u

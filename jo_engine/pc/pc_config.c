@@ -6,6 +6,7 @@
  *    2. the file
  *    3. the makefile of the game (JO_PC_xxx): what the file calls "auto", so a later version of the game can change it
  *    4. as on the Saturn
+ *  Locked by the makefile (JO_PC_LOCKED): neither the file nor the menu changes it, only the command line.
  *  What the file has and this program doesn't know stays in it. Nothing of a system nor of SDL here.
  */
 #include <stdio.h>
@@ -305,6 +306,16 @@ static _Bool            understood(size_t k, const char *text)
     return 1;
 }
 
+static _Bool            is_locked(size_t k)
+{
+    const size_t        length = strlen(settings[k].name);
+
+    for (const char *from = pc_locked; *from != 0; from += strcspn(from, " "), from += strspn(from, " "))
+        if (strcspn(from, " ") == length && strncmp(from, settings[k].name, length) == 0)
+            return 1;
+    return 0;
+}
+
 /* "NAME=VALUE", for this run */
 _Bool                   pc_config_set(const char *text)
 {
@@ -357,6 +368,9 @@ void                    pc_config_open(const char *asked, _Bool none)
     }
     for (size_t k = 0; k < SETTINGS; ++k)
     {
+        if (is_locked(k))
+            continue;
+
         const char * const  value = pc_config_get(settings[k].section, settings[k].name, settings[k].first);
 
         if (strcmp(value, AUTO) != 0 && !understood(k, value))
@@ -372,7 +386,7 @@ int                     pc_config_count(void) { return (int)SETTINGS; }
 
 const char              *pc_config_label(int k, const char *section)
 {
-    return strcmp(settings[k].section, section) == 0 ? settings[k].label : NULL;
+    return strcmp(settings[k].section, section) == 0 && !is_locked((size_t)k) ? settings[k].label : NULL;
 }
 
 const char              *pc_config_shown(int k)
@@ -418,14 +432,14 @@ void                    pc_config_change(int k, int step)
 }
 
 /* The settings of the picture as the makers of the game chose, all as on the Saturn (which the processor draws), or all at their
-   most. (The full screen and its refresh stay: they aren't of the game) */
+   most. (The full screen and its refresh stay: they aren't of the game. What is locked too) */
 void                    pc_config_image(pc_image all)
 {
     const _Bool         full = pc_set.full_screen;
     char                text[8];
 
     for (size_t k = 0; k < SETTINGS; ++k)
-        if (strcmp(settings[k].section, "image") == 0 && settings[k].yes != &pc_set.full_screen && settings[k].yes != &pc_set.vsync)
+        if (strcmp(settings[k].section, "image") == 0 && settings[k].yes != &pc_set.full_screen && settings[k].yes != &pc_set.vsync && !is_locked(k))
         {
             const _Bool most = all == PC_IMAGE_MOST && settings[k].names == NULL && settings[k].yes != &pc_set.wide && settings[k].yes != &pc_set.light_antialiasing;     // (a choice between names has no most, a shape neither)
             const int   value = most ? settings[k].most : settings[k].number == &pc_set.drawing && all == PC_IMAGE_SATURN ? PC_BY_PROCESSOR : settings[k].least;

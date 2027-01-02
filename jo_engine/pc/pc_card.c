@@ -1618,7 +1618,7 @@ static void             add_line(const corner *a, const corner *b)
         const float     middle = (a->x + b->x) / 2;
 
         for (int k = 0; k < 4; ++k)
-            q[k].x = end_of_dot(q[k].x, middle), q[k].y += k >= 2;
+            q[k].x = a->x == b->x ? q[k].x + (k == 1 || k == 2) : end_of_dot(q[k].x, middle), q[k].y += k >= 2;      // (the same: a dot)
     }
     else
     {
@@ -1883,6 +1883,7 @@ void                    pc_card_add(const pc_vdp1_command *c, const int q[4][2],
     const float         width = (float)((c->size >> 8 & 63) * 8), height = (float)(c->size & 255);
     corner              p[4];
     bool                dull = false;
+    pc_vdp1_thin        thin;
     float               x[4], y[4], z[4], middle_x, middle_y, wider = 0;
     const bool          line = type >= 5, textured = type < 4;
     pc_shine            shine;
@@ -1956,6 +1957,8 @@ void                    pc_card_add(const pc_vdp1_command *c, const int q[4][2],
             x[k] = (float)q[k][0], y[k] = (float)q[k][1], z[k] = 0;
         look_for_light(c, asked, x, y, z, (const float [2]){lights.middle[0] - (float)(solid ? origin_x : 0), lights.middle[1] - (float)(solid ? origin_y : 0)});
     }
+    const bool          is_thin = !solid && !line && pc_vdp1_is_thin((const int (*)[2])q, &thin);
+
     middle_x = (float)(q[0][0] + q[1][0] + q[2][0] + q[3][0]) / 4;
     middle_y = (float)(q[0][1] + q[1][1] + q[2][1] + q[3][1]) / 4;
     for (int k = 0; k < 4; ++k)
@@ -1969,6 +1972,10 @@ void                    pc_card_add(const pc_vdp1_command *c, const int q[4][2],
             p[k].u = shine.u[k], p[k].v = shine.v[k];
         if (solid)
             p[k].x = x[k] + (float)origin_x, p[k].y = y[k] + (float)origin_y, p[k].z = z[k];
+        else if (is_thin && thin.along_x)
+            p[k].x = thin.is_dot ? p[k].x + right : end_of_dot(p[k].x, middle_x), p[k].y += thin.other_side[k];
+        else if (is_thin)
+            p[k].x += thin.other_side[k], p[k].y = end_of_dot(p[k].y, middle_y);
         else if (!line)
             p[k].x = end_of_dot(p[k].x, middle_x), p[k].y = end_of_dot(p[k].y, middle_y);
     }

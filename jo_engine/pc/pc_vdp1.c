@@ -451,8 +451,36 @@ static int              scaled(int v, int middle)
     return v * scale + (2 * v > middle ? scale - 1 : 2 * v < middle ? 0 : (scale - 1) / 2);
 }
 
+static int              between_corners(const int a[2], const int b[2]) { return absolute(b[0] - a[0]) + absolute(b[1] - a[1]); }
+
+_Bool                   pc_vdp1_is_thin(const int q[4][2], pc_vdp1_thin *to)
+{
+    const int           across = between_corners(q[0], q[1]) + between_corners(q[3], q[2]), down = between_corners(q[0], q[3]) + between_corners(q[1], q[2]);
+    int                 a = 0, b = 0, least[2], most[2];
+
+    for (int i = 0; i < 4; ++i)
+        for (int k = i + 1; k < 4; ++k)
+            if (between_corners(q[i], q[k]) > between_corners(q[a], q[b]))
+                a = i, b = k;
+    for (int k = 0; k < 4; ++k)
+        if ((q[b][0] - q[a][0]) * (q[k][1] - q[a][1]) != (q[b][1] - q[a][1]) * (q[k][0] - q[a][0]))
+            return false;
+    for (int i = 0; i < 2; ++i)
+    {
+        least[i] = q[a][i] < q[b][i] ? q[a][i] : q[b][i];
+        most[i] = max(q[a][i], q[b][i]);
+    }
+    *to = (pc_vdp1_thin){most[0] - least[0] >= most[1] - least[1], {false}, a == b};
+    for (int k = 0; k < 4; ++k)
+        to->other_side[k] = across >= down ? k >= 2 : k == 1 || k == 2;
+    return true;
+}
+
 static void             scale_corners(int q[4][2])
 {
+    pc_vdp1_thin        thin;
+    const bool          is_thin = scale > 1 && pc_vdp1_is_thin((const int (*)[2])q, &thin);
+
     for (int i = 0; scale > 1 && i < 2; ++i)
     {
         int         least = q[0][i], most = least;
@@ -463,15 +491,20 @@ static void             scale_corners(int q[4][2])
             most = max(most, q[k][i]);
         }
         for (int k = 0; k < 4; ++k)
-            q[k][i] = scaled(q[k][i], least + most);
+            if (is_thin && i == (thin.along_x ? 1 : 0))
+                q[k][i] = q[k][i] * scale + (thin.other_side[k] ? scale - 1 : 0);
+            else if (is_thin && thin.is_dot)
+                q[k][i] = q[k][i] * scale + (k == 1 || k == 2 ? scale - 1 : 0);
+            else
+                q[k][i] = scaled(q[k][i], least + most);
     }
 }
 
 /* A line, as thick as a dot of the Saturn */
 static void             thick_line(const drawing *d, const int a[2], const int b[2], const int from[3], const int to[3])
 {
-    const int   flat = absolute(b[0] - a[0]) >= absolute(b[1] - a[1]);
-    const int   x0 = scaled(a[0], a[0] + b[0]), x1 = scaled(b[0], a[0] + b[0]), y0 = scaled(a[1], a[1] + b[1]), y1 = scaled(b[1], a[1] + b[1]);
+    const int   flat = absolute(b[0] - a[0]) >= absolute(b[1] - a[1]), is_dot = between_corners(a, b) == 0;
+    const int   x0 = is_dot ? a[0] * scale : scaled(a[0], a[0] + b[0]), x1 = is_dot ? x0 + scale - 1 : scaled(b[0], a[0] + b[0]), y0 = scaled(a[1], a[1] + b[1]), y1 = scaled(b[1], a[1] + b[1]);
 
     ++count.lines;
     for (int k = 0; k < scale; ++k)
