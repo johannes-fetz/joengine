@@ -592,7 +592,8 @@ bool                                jo_3d_orbit_camera_move_with_pad(jo_3d_orbit
  */
 void                                jo_3d_orbit_camera_get_position(const jo_3d_orbit_camera * const cam, jo_pos3D_fixed * const position);
 
-/** @brief The view axes of an orbit camera, without the matrix of the 3D: for a software renderer, a sprite
+/** @brief The view axes of an orbit camera, without the matrix of the 3D: for a plane of the VDP2, a software renderer
+ *  (jo_vdp2_rotation_set_axes()), a sprite
  *  @param cam Camera
  *  @param right Direction of the right of the screen (length 1, in the world: Y down)
  *  @param down Direction of its bottom

@@ -12933,6 +12933,19 @@ static bool                                 jo_3d_environment_shines(const jo_3d
 }
 #endif
 
+/** @brief The key of a usual polygon of an environment map sorted on its nearest or its farthest corner (jo_3d_emit_part() sorts on the
+ *  center)
+ *  @return true if the key is set (ctx->forced_key, -1 to put back after the polygon)
+ */
+static  __jo_force_inline bool              jo_3d_environment_sort(jo_3d_cpu_context * const ctx, jo_3d_vertex * const v[4],
+                                                                   const jo_3d_polygon_attribute * const a)
+{
+    if (ctx->forced_key >= 0 || (a->sort & JO_3D_SORT_MASK) == JO_3D_SORT_CENTER)
+        return (false);
+    jo_3d_set_forced_key(ctx, v, a);
+    return (ctx->forced_key >= 0);
+}
+
 /** @brief Draw one polygon with the tile of the environment map (see __jo_3d_environment_polygon())
  *  @param k Parameters of the loop
  *  @param p Polygon
@@ -12948,6 +12961,7 @@ static bool                                 jo_3d_draw_environment_polygon(const
     jo_3d_vertex                            *v[4];
     int                                     first;
     bool                                    result;
+    bool                                    own_key;
     bool                                    fast;
 
     ctx = k->state->ctx;
@@ -12992,10 +13006,10 @@ static bool                                 jo_3d_draw_environment_polygon(const
                         return (true);
                 }
             }
-            // The usual polygon: on the screen, one plane, not lit, sorted on its center, a texture without tiles and smaller
+            // The usual polygon: on the screen, one plane, not lit, not sorted with the previous one, a texture without tiles and smaller
             // copies (see jo_3d_subdivision.fast; jo_3d_draw_polygon_general(): not drawn in parts, not a thin line)
             fast = k->clip_mode == 0 && ctx->front_shift < 0 && !jo_3d_is_lit(a) && !(__jo_3d_texture_flags[a->texture_id] & JO_3D_TEXTURE_HAS_TILES) &&
-                   __jo_sprite_mean_color[a->texture_id] == 0 && (ctx->forced_key >= 0 || (a->sort & JO_3D_SORT_MASK) == JO_3D_SORT_CENTER);
+                   __jo_sprite_mean_color[a->texture_id] == 0 && (a->sort & JO_3D_SORT_MASK) != JO_3D_SORT_PREVIOUS;
             // (the tile kept upright on the screen, see jo_3d_environment_upright())
             if (!(a->draw_mode & JO_VDP1_COLOR_CALC_GOURAUD))
                 first = jo_3d_environment_first(p0, p1, p2, p3);
@@ -13025,7 +13039,11 @@ static bool                                 jo_3d_draw_environment_polygon(const
         {
             if (JO_MIN(JO_MIN(v[0]->zc, v[1]->zc), JO_MIN(v[2]->zc, v[3]->zc)) > k->zlimit)
                 return (true);
-            return (jo_3d_draw_environment_smooth(k, p, a, &__jo_3d_environments[ctx->environment], jo_3d_environment_prepare_part(k, p, a)));
+            own_key = jo_3d_environment_sort(ctx, v, a);
+            result = jo_3d_draw_environment_smooth(k, p, a, &__jo_3d_environments[ctx->environment], jo_3d_environment_prepare_part(k, p, a));
+            if (own_key)
+                ctx->forced_key = -1;
+            return (result);
         }
         return (jo_3d_draw_environment_smooth(k, p, a, &__jo_3d_environments[ctx->environment], JO_NULL));
     }
@@ -13066,7 +13084,10 @@ static bool                                 jo_3d_draw_environment_polygon(const
                 ++__jo_3d_path_reasons[__jo_3d_sub_reason & 7];
 #endif
             part = jo_3d_environment_prepare_part(k, p, a);
+            own_key = jo_3d_environment_sort(ctx, v, a);
             result = jo_3d_emit_part(part, v[first], v[(first + 1) & 3], v[(first + 2) & 3], v[(first + 3) & 3], JO_NULL);
+            if (own_key)
+                ctx->forced_key = -1;
         }
     }
     ctx->texture_words = 0;
@@ -16622,8 +16643,10 @@ _Static_assert((JO_3D_SHARED_MAX & (JO_3D_SHARED_MAX - 1)) == 0, "JO_3D_SHARED_M
 # define JO_3D_SHARED_BACKLOG_MIN           (JO_3D_SHARED_BURST + JO_3D_SHARED_MARGIN)
 # define JO_3D_SHARED_BACKLOG_MAX           (JO_DIV_BY_2(JO_3D_SHARED_MAX))
 _Static_assert(JO_3D_SHARED_BACKLOG_MIN <= JO_3D_SHARED_BACKLOG_MAX, "JO_3D_SHARED_MAX: 8 meshes at least");
-/** @brief jo_3d_shared_take_back(): no limit on the points of the meshes taken back */
-# define JO_3D_SHARED_NO_POINT_LIMIT        (0xFFFFFFFF)
+/** @brief Points that the master CPU takes back in one go at most: a burst of small meshes (cubes). The points do not tell the time of a mesh (a
+ *  car that reflects its surroundings takes several times the one of a road): with half of all the points in one go, one CPU had
+ *  the cars of a race and the other one waited for half of the frame */
+# define JO_3D_SHARED_BURST_POINTS          (JO_3D_SHARED_BURST_MOST * 8)
 
 /** @brief A mesh given to the slave CPU: drawn with the matrix and the depth bias of its call */
 typedef struct
@@ -17089,8 +17112,8 @@ JO_3D_HOT_CODE(09) static bool                                 jo_3d_shared_take
     taken = JO_SHARED(__jo_3d_shared_taken);
     if (((given | taken) & JO_3D_SHARED_END) || (int)(given - taken) <= JO_3D_SHARED_MARGIN)
         return (false);
-    // (the last meshes: half of the points for each CPU. Before: a few meshes, and the slave CPU keeps the other ones)
-    wanted = last ? JO_DIV_BY_2(jo_3d_shared_waiting_points(taken)) : JO_3D_SHARED_NO_POINT_LIMIT;
+    // (the last meshes: half of the points for each CPU at most. Before: a few meshes, and the slave CPU keeps the other ones)
+    wanted = last ? JO_MIN(JO_DIV_BY_2(jo_3d_shared_waiting_points(taken)), JO_3D_SHARED_BURST_POINTS) : JO_3D_SHARED_BURST_POINTS;
     for (first = given; first - taken > JO_3D_SHARED_MARGIN && given - first < JO_3D_SHARED_BURST; --first)
         if (__jo_3d_shared_points - __jo_3d_shared_meshes[first & (JO_3D_SHARED_MAX - 1)].points_before >= wanted && first != given)
             break;
