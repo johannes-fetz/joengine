@@ -177,6 +177,55 @@ const jo_fixed                  __jo_sin_table[1025] =
     0x10000,
 };
 
+#if !defined(JO_PC) && defined(JO_COMPILE_WITH_PRECISE_SINUS_SUPPORT)
+
+/** @brief Bits of an angle below a step of __jo_sin_table */
+# define JO_SIN_STEP_BITS       (4)
+/** @brief Half of a step of __jo_sin_table, in units of angle: the rounding of a value that grows with the angle */
+# define JO_SIN_STEP_HALF       (1 << (JO_SIN_STEP_BITS - 1))
+/** @brief Bits of the steps of a quarter of a turn */
+# define JO_SIN_QUARTER_BITS    (10)
+/** @brief Quarters of a turn */
+# define JO_SIN_QUARTERS        (4)
+
+/*
+** The value between 2 steps is from + ((to - from) * fraction + half) / 16, rounded down (as the PC version does). With
+** the 2 steps going up and the 2 steps going down of the quarter of the table, all positive: up = first + (rise *
+** fraction + half) / 16 and down = second - (fall * fraction + half - 1) / 16. The opposite of a value takes the other
+** rounding: -(first + (rise * fraction + half - 1) / 16) and -(second - (fall * fraction + half) / 16).
+*/
+void                    __jo_sincos_between(const unsigned int angle, jo_fixed * const sin_value, jo_fixed * const cos_value)
+{
+    const unsigned int  index = angle >> JO_SIN_STEP_BITS;
+    const unsigned int  fraction = angle & ((1 << JO_SIN_STEP_BITS) - 1);
+    const jo_fixed      *up = __jo_sin_table + (index & (JO_SIN_QUARTER_STEPS - 1));
+    const jo_fixed      *down = __jo_sin_table + JO_SIN_QUARTER_STEPS - (index & (JO_SIN_QUARTER_STEPS - 1));
+    const unsigned int  rise = (unsigned int)(up[1] - up[0]) * fraction;
+    const unsigned int  fall = (unsigned int)(down[0] - down[-1]) * fraction;
+
+    switch ((index >> JO_SIN_QUARTER_BITS) & (JO_SIN_QUARTERS - 1))
+    {
+        case 0:
+            *sin_value = up[0] + (jo_fixed)((rise + JO_SIN_STEP_HALF) >> JO_SIN_STEP_BITS);
+            *cos_value = down[0] - (jo_fixed)((fall + JO_SIN_STEP_HALF - 1) >> JO_SIN_STEP_BITS);
+            break;
+        case 1:
+            *sin_value = down[0] - (jo_fixed)((fall + JO_SIN_STEP_HALF - 1) >> JO_SIN_STEP_BITS);
+            *cos_value = -(up[0] + (jo_fixed)((rise + JO_SIN_STEP_HALF - 1) >> JO_SIN_STEP_BITS));
+            break;
+        case 2:
+            *sin_value = -(up[0] + (jo_fixed)((rise + JO_SIN_STEP_HALF - 1) >> JO_SIN_STEP_BITS));
+            *cos_value = -(down[0] - (jo_fixed)((fall + JO_SIN_STEP_HALF) >> JO_SIN_STEP_BITS));
+            break;
+        default:
+            *sin_value = -(down[0] - (jo_fixed)((fall + JO_SIN_STEP_HALF) >> JO_SIN_STEP_BITS));
+            *cos_value = up[0] + (jo_fixed)((rise + JO_SIN_STEP_HALF) >> JO_SIN_STEP_BITS);
+            break;
+    }
+}
+
+#endif
+
 /*
 ** FIXED Q16.16 Number
 */
@@ -652,6 +701,170 @@ int                             jo_random(int max)
 }
 
 /*
+** Square roots: the value is shifted left by an even count of bits into [2^30, 2^32) (4 constant shifts: the SH-2 has no
+** variable shift), the inverse of its root is read in a table (linear interpolation between 2 entries), a product gives
+** a first root and a second step by 2 products gives the root 8 units of 2^-15 near: no division (39 cycles). The root
+** shifted back is exact unless the bits shifted out are close to a whole number: only then it is checked by its square.
+** Checked against the exact integer part of the root for all the 2^32 values (jo_sqrt) and all the 2^31 positive values
+** (jo_fixed_sqrt). jo_vector_fixed_normalize() keeps a first root and one division: it needs the inverse of the root.
+*/
+
+/** @brief sqrt(64 + i) * 2048, rounded (the root of the 8 high bits of a value in [2^30, 2^32)) */
+static const unsigned short             jo_sqrt_table[193] =
+{
+    16384, 16512, 16638, 16764, 16888, 17012, 17135, 17257, 17378, 17498, 17618, 17736, 17854, 17971, 18087, 18203,
+    18318, 18432, 18545, 18658, 18770, 18882, 18992, 19102, 19212, 19321, 19429, 19537, 19644, 19750, 19856, 19961,
+    20066, 20170, 20274, 20377, 20480, 20582, 20684, 20785, 20886, 20986, 21085, 21185, 21283, 21382, 21480, 21577,
+    21674, 21771, 21867, 21962, 22058, 22153, 22247, 22341, 22435, 22528, 22621, 22713, 22806, 22897, 22989, 23080,
+    23170, 23261, 23351, 23440, 23530, 23619, 23707, 23796, 23884, 23971, 24059, 24146, 24232, 24319, 24405, 24491,
+    24576, 24661, 24746, 24831, 24915, 24999, 25083, 25166, 25249, 25332, 25415, 25497, 25580, 25661, 25743, 25824,
+    25905, 25986, 26067, 26147, 26227, 26307, 26387, 26466, 26545, 26624, 26703, 26781, 26859, 26937, 27015, 27092,
+    27170, 27247, 27324, 27400, 27477, 27553, 27629, 27705, 27780, 27856, 27931, 28006, 28081, 28155, 28230, 28304,
+    28378, 28452, 28525, 28599, 28672, 28745, 28818, 28891, 28963, 29035, 29108, 29180, 29251, 29323, 29394, 29466,
+    29537, 29608, 29678, 29749, 29819, 29890, 29960, 30030, 30099, 30169, 30238, 30308, 30377, 30446, 30515, 30583,
+    30652, 30720, 30788, 30856, 30924, 30992, 31059, 31127, 31194, 31261, 31328, 31395, 31462, 31529, 31595, 31661,
+    31727, 31794, 31859, 31925, 31991, 32056, 32122, 32187, 32252, 32317, 32382, 32446, 32511, 32575, 32640, 32704,
+    32768
+};
+
+/** @brief Shift a value into [2^30, 2^32) by an even count of bits
+ *  @param value Value (not 0, output: shifted)
+ *  @param scale Scale of the root of a value that is not shifted
+ *  @return Scale of the root: scale / 2^(count of pairs of bits of the shift). The high word of root * scale is the root
+ *          shifted back (no variable shift)
+ */
+static  __jo_force_inline unsigned int  jo_sqrt_normalize(unsigned int * const value, unsigned int scale)
+{
+    unsigned int                        v;
+
+    v = *value;
+    if (v < (1u << 16))
+    {
+        v <<= 16;
+        scale >>= 8;
+    }
+    if (v < (1u << 24))
+    {
+        v <<= 8;
+        scale >>= 4;
+    }
+    if (v < (1u << 28))
+    {
+        v <<= 4;
+        scale >>= 2;
+    }
+    if (v < (1u << 30))
+    {
+        v <<= 2;
+        scale >>= 1;
+    }
+    *value = v;
+    return (scale);
+}
+
+/** @brief First root of a value in [2^30, 2^32): sqrt(v / 2^24) * 2^19, about 2^-14 near (linear interpolation)
+ *  @param v Value
+ */
+static  __jo_force_inline unsigned int  jo_sqrt_first_root(const unsigned int v)
+{
+    const unsigned short                *t;
+    unsigned short                      f;
+    unsigned short                      rise;
+    unsigned int                        first;
+
+    t = jo_sqrt_table + ((v >> 24) - 64);
+    f = (v >> 16) & 0xFF;
+    first = t[0];
+    rise = (unsigned short)(t[1] - first);
+    // (a product of 2 numbers of 16 bits: half of the time of a product of 32 bits)
+    return ((first << 8) + (unsigned int)rise * f);
+}
+
+/** @brief 2^19 / sqrt(64 + i), rounded down, 65535 at most (the inverse of the root of the 8 high bits of a value) */
+static const unsigned short             jo_inverse_sqrt_table[193] =
+{
+    65535, 65029, 64535, 64051, 63579, 63116, 62664, 62221,
+    61787, 61363, 60947, 60539, 60139, 59748, 59363, 58987,
+    58617, 58254, 57897, 57548, 57204, 56867, 56535, 56209,
+    55889, 55574, 55264, 54960, 54660, 54366, 54076, 53790,
+    53509, 53233, 52961, 52692, 52428, 52168, 51912, 51659,
+    51410, 51165, 50923, 50684, 50449, 50217, 49988, 49763,
+    49540, 49320, 49104, 48890, 48678, 48470, 48264, 48061,
+    47860, 47662, 47466, 47273, 47082, 46893, 46707, 46523,
+    46340, 46160, 45983, 45807, 45633, 45461, 45291, 45123,
+    44957, 44792, 44630, 44469, 44310, 44153, 43997, 43843,
+    43690, 43539, 43390, 43242, 43096, 42951, 42807, 42665,
+    42525, 42386, 42248, 42111, 41976, 41842, 41710, 41578,
+    41448, 41319, 41191, 41065, 40940, 40815, 40692, 40570,
+    40449, 40329, 40211, 40093, 39976, 39860, 39746, 39632,
+    39519, 39407, 39297, 39187, 39078, 38970, 38862, 38756,
+    38651, 38546, 38442, 38339, 38237, 38136, 38035, 37936,
+    37837, 37739, 37641, 37545, 37449, 37353, 37259, 37165,
+    37072, 36980, 36888, 36797, 36707, 36617, 36528, 36440,
+    36352, 36265, 36179, 36093, 36008, 35923, 35839, 35756,
+    35673, 35590, 35509, 35428, 35347, 35267, 35187, 35108,
+    35030, 34952, 34875, 34798, 34721, 34645, 34570, 34495,
+    34421, 34347, 34273, 34200, 34128, 34056, 33984, 33913,
+    33842, 33772, 33702, 33633, 33564, 33495, 33427, 33359,
+    33292, 33225, 33158, 33092, 33027, 32961, 32896, 32832,
+    32768
+};
+
+/** @brief Bits of the root of jo_sqrt_by_products(): the root of v * 2^30, in [2^30, 2^31) */
+#define JO_SQRT_PRODUCT_BITS            (15)
+/** @brief The root of jo_sqrt_by_products() is less than this count of units away from the exact root */
+#define JO_SQRT_PRODUCT_MARGIN          (8)
+
+/** @brief Root of a value in [2^30, 2^32), without the division unit: sqrt(v) * 2^JO_SQRT_PRODUCT_BITS
+ *  @param v Value in [2^30, 2^32)
+ *  @return Root, less than JO_SQRT_PRODUCT_MARGIN units away
+ *  @remarks inverse = 2^46 / sqrt(v), about 2^-15 near (table, 16 bits product). First root y = v * inverse / 2^31. Then
+ *  one step of Newton's method, y + (v * 2^30 - y * y) / (2 * y), where the division by y is a product by the inverse
+ */
+static  __jo_force_inline unsigned int  jo_sqrt_by_products(const unsigned int v)
+{
+    const unsigned short                *t;
+    unsigned short                      f;
+    unsigned short                      fall;
+    unsigned int                        inverse;
+    unsigned int                        y;
+    int                                 e;
+
+    t = jo_inverse_sqrt_table + ((v >> 24) - 64);
+    f = (v >> 16) & 0xFF;
+    fall = (unsigned short)(t[0] - t[1]);
+    inverse = (((unsigned int)t[0] << 8) - (unsigned int)fall * f) << 7;
+    y = (unsigned int)(((unsigned long long)v * inverse) >> 32) << 1;
+    e = (int)((v >> 2) - (unsigned int)(((unsigned long long)y * y) >> 32));
+    return (y + (unsigned int)(int)(((long long)(e << 2) * (int)inverse) >> 32));
+}
+
+/** @brief The exact integer part of the root of a 64 bits value, from a root a few units away
+ *  @param root Root, near
+ *  @param high High word of the value
+ *  @param low Low word of the value
+ *  @remarks Out of the callers: rare, and its 64 bits numbers would take the registers of their short path
+ */
+static __attribute__((noinline)) unsigned int   jo_sqrt64_exact(unsigned int root, const unsigned int high, const unsigned int low)
+{
+    const unsigned long long                    square = ((unsigned long long)high << 32) | low;
+    unsigned long long                          root_square;
+
+    root_square = (unsigned long long)root * root;
+    while (root_square > square)
+    {
+        --root;
+        root_square -= ((unsigned long long)root << 1) + 1;
+    }
+    while (square - root_square > ((unsigned long long)root << 1))
+    {
+        root_square += ((unsigned long long)root << 1) + 1;
+        ++root;
+    }
+    return (root);
+}
+
+/*
 ██╗   ██╗███████╗ ██████╗████████╗ ██████╗ ██████╗
 ██║   ██║██╔════╝██╔════╝╚══██╔══╝██╔═══██╗██╔══██╗
 ██║   ██║█████╗  ██║        ██║   ██║   ██║██████╔╝
@@ -689,16 +902,74 @@ jo_fixed        jo_vector_fixed_length(const jo_vector_fixed * const a)
     return ((jo_fixed)__builtin_sqrt(x * x + y * y + z * z));
 }
 #else
-jo_fixed        jo_vector_fixed_length(const jo_vector_fixed * const a)
-{
-    unsigned long long  square;
-    const jo_fixed      *axis;
-    const jo_fixed      *other;
-    unsigned int        high;
-    unsigned int        low;
-    unsigned int        k;
+/** @brief Pairs of bits between the root of a value and the root of its 32 high bits * 2^28 (see jo_sqrt64_shift()) */
+# define JO_SQRT64_ROOT_PAIRS       (2)
+/** @brief Pairs of bits of a word */
+# define JO_SQRT64_WORD_PAIRS       (16)
+/** @brief Pairs of bits between the root of a value and jo_sqrt_by_products() of its 32 high bits */
+# define JO_SQRT64_PRODUCT_PAIRS    (1)
 
-    // Keep all 64 bits of the dot product: the root of the Q32 sum is the Q16 length.
+/** @brief The 32 high bits of a 64 bits value: shifted left by an even count of bits into [2^30, 2^32)
+ *  @param high High word of the value
+ *  @param low Low word of the value (the value is not 0)
+ *  @param pairs Output: count of pairs of bits of the shift (the value was shifted by 2 * pairs - 32 bits)
+ *  @remarks The root of the result * 2^28 (in [2^29, 2^30)) is the root of the value * 2^(pairs - JO_SQRT64_ROOT_PAIRS)
+ */
+static  __jo_force_inline unsigned int  jo_sqrt64_shift(unsigned int high, unsigned int low, unsigned int * const pairs)
+{
+    unsigned int                        n;
+
+    JO_ZERO(n);
+    if (high == 0)
+    {
+        high = low;
+        JO_ZERO(low);
+        n = JO_SQRT64_WORD_PAIRS;
+    }
+    if (high < (1u << 16))
+    {
+        high <<= 16;
+        n += 8;
+    }
+    if (high < (1u << 24))
+    {
+        high <<= 8;
+        n += 4;
+    }
+    if (high < (1u << 28))
+    {
+        high <<= 4;
+        n += 2;
+    }
+    if (high < (1u << 30))
+    {
+        high <<= 2;
+        n += 1;
+    }
+    *pairs = n;
+    // (the bits of the low word that enter the high word: the high word of a product, not 4 shifts of 2 words)
+    return (high | (unsigned int)(((unsigned long long)low * __jo_bits[(n & (JO_SQRT64_WORD_PAIRS - 1)) << 1]) >> 32));
+}
+
+/** @brief First root of a value shifted by jo_sqrt64_shift(): the root of v * 2^28, in [2^29, 2^30), about 2^-14 near
+ *  @param v Value in [2^30, 2^32)
+ */
+static  __jo_force_inline unsigned int  jo_sqrt64_first_root(const unsigned int v)
+{
+    return (jo_sqrt_first_root(v) << 7);
+}
+
+/** @brief Sum of the squares of the 3 axis of a vector, on 64 bits (the root of this Q32 sum is the Q16 length)
+ *  @param a Vector
+ *  @param high Output: high word
+ *  @param low Output: low word
+ */
+static  __jo_force_inline void          jo_vector_fixed_square(const jo_vector_fixed * const a, unsigned int * const high,
+                                                               unsigned int * const low)
+{
+    const jo_fixed                      *axis;
+    const jo_fixed                      *other;
+
     axis = &a->x;
     __asm__ ("mov %3, %2\n\t"
              "clrmac\n\t"
@@ -707,57 +978,184 @@ jo_fixed        jo_vector_fixed_length(const jo_vector_fixed * const a)
              "mac.l @%3+, @%2+\n\t"
              "sts mach, %0\n\t"
              "sts macl, %1"
-             : "=&r" (high), "=&r" (low), "=&r" (other), "+r" (axis)
+             : "=&r" (*high), "=&r" (*low), "=&r" (other), "+r" (axis)
              : "m" (*a)
              : "mach", "macl");
+}
+
+jo_fixed        jo_vector_fixed_length(const jo_vector_fixed * const a)
+{
+    unsigned long long  shifted;
+    unsigned int        high;
+    unsigned int        low;
+    unsigned int        pairs;
+    unsigned int        v;
+    unsigned int        root;
+    unsigned int        margin;
+
+    jo_vector_fixed_square(a, &high, &low);
     if (high == 0)
         return ((jo_fixed)jo_sqrt(low));
-    square = ((unsigned long long)high << 32) | low;
-    JO_ZERO(k);
-    // At least eight pairs must be removed when bit 46 or higher is set.
-    if ((unsigned int)(square >> 32) >= 0x4000u)
+    // The root of the 32 high bits of the sum, by products: the root of the sum * 2^(pairs - 1)
+    v = jo_sqrt64_shift(high, low, &pairs);
+    root = jo_sqrt_by_products(v);
+    if (pairs > JO_SQRT64_PRODUCT_PAIRS)
     {
-        square >>= 16;
-        k = 8;
+        // The bits shifted out are the fraction of the root: far from a whole number, the integer part is exact
+        margin = __jo_bits[32 + JO_SQRT64_PRODUCT_PAIRS - pairs];
+        shifted = (unsigned long long)root * margin;
+        root = (unsigned int)(shifted >> 32);
+        margin *= JO_SQRT_PRODUCT_MARGIN;
+        if ((unsigned int)shifted - margin < 0u - (margin << 1))
+            return ((jo_fixed)root);
     }
-    if ((unsigned int)(square >> 32) >= 0x40u)
-    {
-        square >>= 8;
-        k += 4;
-    }
-    while ((unsigned int)(square >> 32) != 0)
-    {
-        square >>= 2;
-        ++k;
-    }
-    // (the root shifted back by a product: a variable shift is a loop of libgcc, ___ashlsi3_r0)
-    return ((jo_fixed)(jo_sqrt((unsigned int)square) * __jo_bits[k]));
+    else if (pairs == 0)
+        return (JO_FIXED_MAX);
+    return ((jo_fixed)jo_sqrt64_exact(root, high, low));
 }
 #endif
 
+#ifdef JO_PC
 void            jo_vector_fixed_normalize(const jo_vector_fixed * const a, jo_vector_fixed * const result)
 {
-    jo_fixed    length;
+    const double    x = a->x;
+    const double    y = a->y;
+    const double    z = a->z;
+    const double    length = __builtin_sqrt(x * x + y * y + z * z);
 
-    length = jo_vector_fixed_length(a);
-    // Zero and JO_FIXED_1 share a single check on the general path.
-    if ((length & ~JO_FIXED_1) == 0)
+    if (length == 0)
     {
-        if (length == JO_FIXED_1)
-            *result = *a;
-        else
-        {
-            result->x = 0;
-            result->y = 0;
-            result->z = 0;
-        }
+        result->x = 0;
+        result->y = 0;
+        result->z = 0;
         return;
     }
-    // (each axis divided by the length: |axis| <= length, the quotient fits)
-    result->x = jo_fixed_div(a->x, length);
-    result->y = jo_fixed_div(a->y, length);
-    result->z = jo_fixed_div(a->z, length);
+    // (each axis rounded to the nearest, as on the Saturn)
+    result->x = (jo_fixed)__builtin_floor(x * JO_FIXED_1 / length + 0.5);
+    result->y = (jo_fixed)__builtin_floor(y * JO_FIXED_1 / length + 0.5);
+    result->z = (jo_fixed)__builtin_floor(z * JO_FIXED_1 / length + 0.5);
 }
+#else
+/** @brief Bits of the inverse of the length in jo_vector_fixed_normalize(): 2^JO_NORMALIZE_INVERSE_BITS / root */
+# define JO_NORMALIZE_INVERSE_BITS      (59)
+/** @brief Bits of the first root of jo_sqrt64_first_root() */
+# define JO_NORMALIZE_ROOT_BITS         (30)
+/** @brief Bits dropped from the high word of axis * inverse: the product is the Q16 result * 2^(59 - 16) */
+# define JO_NORMALIZE_DROPPED_BITS      (JO_NORMALIZE_INVERSE_BITS - 16 - 32)
+
+/** @brief Added to the high word of axis * inverse: half of the dropped bits (rounding to the nearest) and 2^30, so that
+ *  the sum is positive (|high word| < 2^29) and shifted without its sign */
+# define JO_NORMALIZE_BIAS              ((1u << 30) + (1u << (JO_NORMALIZE_DROPPED_BITS - 1)))
+/** @brief The 2^30 of JO_NORMALIZE_BIAS after the shift */
+# define JO_NORMALIZE_SHIFTED_BIAS      (1u << (30 - JO_NORMALIZE_DROPPED_BITS))
+
+_Static_assert(JO_NORMALIZE_DROPPED_BITS == 11, "jo_normalize_axes: the shifts of the assembly (8 + 2 + 1 bits)");
+
+/** @brief The 3 axis of jo_vector_fixed_normalize(): axis / length, rounded to the nearest
+ *  @param x X axis, shifted like the root of the length (output: X axis of the unit vector)
+ *  @param y Y axis (same)
+ *  @param z Z axis (same)
+ *  @param inverse 2^JO_NORMALIZE_INVERSE_BITS / root
+ *  @remarks The high word of a product is ready 6 cycles after the product starts: the shifts of an axis run while the
+ *  product of the next one is computed
+ */
+static  __jo_force_inline void          jo_normalize_axes(jo_fixed * const x, jo_fixed * const y, jo_fixed * const z,
+                                                          const jo_fixed inverse)
+{
+    jo_fixed                            first = *x;
+    jo_fixed                            second = *y;
+    jo_fixed                            third = *z;
+
+    __asm__ ("dmuls.l %0, %3\n\t"
+             "sts mach, %0\n\t"
+             "dmuls.l %1, %3\n\t"
+             "add %4, %0\n\t"
+             "shlr8 %0\n\t"
+             "shlr2 %0\n\t"
+             "sts mach, %1\n\t"
+             "dmuls.l %2, %3\n\t"
+             "shlr %0\n\t"
+             "sub %5, %0\n\t"
+             "add %4, %1\n\t"
+             "sts mach, %2\n\t"
+             "shlr8 %1\n\t"
+             "add %4, %2\n\t"
+             "shlr2 %1\n\t"
+             "shlr8 %2\n\t"
+             "shlr %1\n\t"
+             "shlr2 %2\n\t"
+             "sub %5, %1\n\t"
+             "shlr %2\n\t"
+             "sub %5, %2"
+             : "+&r" (first), "+&r" (second), "+&r" (third)
+             : "r" (inverse), "r" (JO_NORMALIZE_BIAS), "r" (JO_NORMALIZE_SHIFTED_BIAS)
+             : "mach", "macl", "t");
+    *x = first;
+    *y = second;
+    *z = third;
+}
+
+void            jo_vector_fixed_normalize(const jo_vector_fixed * const a, jo_vector_fixed * const result)
+{
+    unsigned int    high;
+    unsigned int    low;
+    unsigned long long  root_square;
+    unsigned int    pairs;
+    unsigned int    v;
+    unsigned int    root;
+    jo_fixed        inverse;
+    jo_fixed        x;
+    jo_fixed        y;
+    jo_fixed        z;
+
+    jo_vector_fixed_square(a, &high, &low);
+    if ((high | low) == 0)
+    {
+        result->x = 0;
+        result->y = 0;
+        result->z = 0;
+        return;
+    }
+    // One division for the root and the 3 axis. With r the first root of v * 2^28 (v: the 32 high bits of the sum),
+    // the step of Newton's method is (r + v * 2^28 / r) / 2: its inverse * 2^59 is r * 2^30 / (r * r / 2^30 + v / 4),
+    // below 2^31. Then 3 products rounded to the nearest. The root is the length * 2^(pairs - 2): each axis is shifted
+    // the same way (|axis| <= length: it fits)
+    v = jo_sqrt64_shift(high, low, &pairs);
+    root = jo_sqrt64_first_root(v);
+    root_square = (unsigned long long)root * root;
+    JO_SH2_DVSR = (int)((unsigned int)(root_square >> JO_NORMALIZE_ROOT_BITS) + (v >> 2));
+    JO_SH2_DVDNTH = (int)(root >> 2);
+    JO_SH2_DVDNTL = (int)(root << JO_NORMALIZE_ROOT_BITS);
+    x = a->x;
+    y = a->y;
+    z = a->z;
+    if (pairs >= JO_SQRT64_ROOT_PAIRS)
+    {
+        const int   scale = (int)__jo_bits[pairs - JO_SQRT64_ROOT_PAIRS];
+
+        x *= scale;
+        y *= scale;
+        z *= scale;
+    }
+    else if (pairs != 0)
+    {
+        x /= 2;
+        y /= 2;
+        z /= 2;
+    }
+    else
+    {
+        x /= 4;
+        y /= 4;
+        z /= 4;
+    }
+    inverse = (jo_fixed)JO_SH2_QUOTIENT;
+    jo_normalize_axes(&x, &y, &z, inverse);
+    result->x = x;
+    result->y = y;
+    result->z = z;
+}
+#endif
 
 jo_fixed        jo_vector_fixed_direction(const jo_pos3D_fixed * const from, const jo_pos3D_fixed * const to, jo_pos3D_fixed * const dir)
 {
@@ -805,116 +1203,29 @@ void            jo_vectorf_compute_bezier_point(const float t, jo_vectorf p0, jo
 ╚══════╝ ╚══▀▀═╝ ╚═╝  ╚═╝   ╚═╝
 */
 
-/*
-** Square roots: the value is shifted left by an even count of bits into [2^30, 2^32) (4 constant shifts: the SH-2 has no
-** variable shift), a first root is read in a table (linear interpolation between 2 entries), one step of Newton's method
-** with the division unit gives the exact integer part (or 1 more: one check by a multiplication), shifted back. About
-** 3 times faster than the digit by digit method (up to 32 iterations). Checked against the exact integer part of the
-** root for all the 2^32 values (jo_sqrt) and all the 2^31 positive values (jo_fixed_sqrt).
-*/
-
-/** @brief sqrt(64 + i) * 2048, rounded (the root of the 8 high bits of a value in [2^30, 2^32)) */
-static const unsigned short             jo_sqrt_table[193] =
-{
-    16384, 16512, 16638, 16764, 16888, 17012, 17135, 17257, 17378, 17498, 17618, 17736, 17854, 17971, 18087, 18203,
-    18318, 18432, 18545, 18658, 18770, 18882, 18992, 19102, 19212, 19321, 19429, 19537, 19644, 19750, 19856, 19961,
-    20066, 20170, 20274, 20377, 20480, 20582, 20684, 20785, 20886, 20986, 21085, 21185, 21283, 21382, 21480, 21577,
-    21674, 21771, 21867, 21962, 22058, 22153, 22247, 22341, 22435, 22528, 22621, 22713, 22806, 22897, 22989, 23080,
-    23170, 23261, 23351, 23440, 23530, 23619, 23707, 23796, 23884, 23971, 24059, 24146, 24232, 24319, 24405, 24491,
-    24576, 24661, 24746, 24831, 24915, 24999, 25083, 25166, 25249, 25332, 25415, 25497, 25580, 25661, 25743, 25824,
-    25905, 25986, 26067, 26147, 26227, 26307, 26387, 26466, 26545, 26624, 26703, 26781, 26859, 26937, 27015, 27092,
-    27170, 27247, 27324, 27400, 27477, 27553, 27629, 27705, 27780, 27856, 27931, 28006, 28081, 28155, 28230, 28304,
-    28378, 28452, 28525, 28599, 28672, 28745, 28818, 28891, 28963, 29035, 29108, 29180, 29251, 29323, 29394, 29466,
-    29537, 29608, 29678, 29749, 29819, 29890, 29960, 30030, 30099, 30169, 30238, 30308, 30377, 30446, 30515, 30583,
-    30652, 30720, 30788, 30856, 30924, 30992, 31059, 31127, 31194, 31261, 31328, 31395, 31462, 31529, 31595, 31661,
-    31727, 31794, 31859, 31925, 31991, 32056, 32122, 32187, 32252, 32317, 32382, 32446, 32511, 32575, 32640, 32704,
-    32768
-};
-
-/** @brief Shift a value into [2^30, 2^32) by an even count of bits
- *  @param value Value (not 0, output: shifted)
- *  @return Count of pairs of bits (the root is shifted back by this count of bits)
- */
-static  __jo_force_inline unsigned int  jo_sqrt_normalize(unsigned int * const value)
-{
-    unsigned int                        v;
-    unsigned int                        n;
-
-    v = *value;
-    JO_ZERO(n);
-    if (v < (1u << 16))
-    {
-        v <<= 16;
-        n += 8;
-    }
-    if (v < (1u << 24))
-    {
-        v <<= 8;
-        n += 4;
-    }
-    if (v < (1u << 28))
-    {
-        v <<= 4;
-        n += 2;
-    }
-    if (v < (1u << 30))
-    {
-        v <<= 2;
-        n += 1;
-    }
-    *value = v;
-    return (n);
-}
-
-/** @brief First root of a value in [2^30, 2^32): sqrt(v / 2^24) * 2^19, about 2^-14 near (linear interpolation)
- *  @param v Value
- */
-static  __jo_force_inline unsigned int  jo_sqrt_first_root(const unsigned int v)
-{
-    const unsigned short                *t;
-    unsigned int                        f;
-    unsigned int                        first;
-
-    t = jo_sqrt_table + ((v >> 24) - 64);
-    f = (v >> 16) & 0xFF;
-    first = t[0];
-    return ((first << 8) + ((unsigned int)t[1] - first) * f);
-}
-
-/** @brief Shift a root back (see jo_sqrt_normalize()): the integer part of the root of the value
- *  @param root Integer part of the root of the shifted value
- *  @param n Count of pairs of bits of the shift
- */
-static  __jo_force_inline unsigned int  jo_sqrt_denormalize(unsigned int root, const unsigned int n)
-{
-    // The high word of root * 2^(32 - n) is exactly root >> n.
-    return (n == 0 ? root : (unsigned int)(((unsigned long long)root * __jo_bits[32 - n]) >> 32));
-}
+/** @brief Bits of the scale of jo_fixed_sqrt(): the root of value * 2^16 is jo_sqrt_by_products() / 2^7 */
+#define JO_FIXED_SQRT_SCALE_BITS        (32 - JO_SQRT_PRODUCT_BITS + 8)
+/** @brief Bits of the scale of jo_sqrt(): the root of value is jo_sqrt_by_products() / 2^15 */
+#define JO_INT_SQRT_SCALE_BITS          (32 - JO_SQRT_PRODUCT_BITS)
 
 jo_fixed                jo_fixed_sqrt(jo_fixed value)
 {
+    unsigned long long  product;
     unsigned int        v;
-    unsigned int        n;
-    unsigned int        y;
-    unsigned long long  square;
+    unsigned int        scale;
+    unsigned int        margin;
 
     if (value <= 0)
         return (value < 0 ? JO_FIXED_OVERFLOW : 0);
     v = (unsigned int)value;
-    n = jo_sqrt_normalize(&v);
-    // Root of v * 2^16 (48 bits, Q16.16 result): first root * 2^1, then y = (y + v * 2^16 / y) / 2 (64 / 32 bits division,
-    // the quotient is under 2^26)
-    y = jo_sqrt_first_root(v) << 1;
-    JO_SH2_DVSR = (int)y;
-    JO_SH2_DVDNTH = (int)(v >> 16);
-    JO_SH2_DVDNTL = (int)(v << 16);
-    y = (y + (unsigned int)JO_SH2_QUOTIENT) >> 1;
-    // (y >= the integer part of the root, 1 more at most)
-    square = (unsigned long long)y * y;
-    if ((unsigned int)(square >> 32) > (v >> 16) ||
-        ((unsigned int)(square >> 32) == (v >> 16) && (unsigned int)square > (v << 16)))
-        --y;
-    return ((jo_fixed)jo_sqrt_denormalize(y, n));
+    scale = jo_sqrt_normalize(&v, 1u << JO_FIXED_SQRT_SCALE_BITS);
+    // The bits shifted out are the fraction of the root: far from a whole number, the integer part is exact
+    product = (unsigned long long)jo_sqrt_by_products(v) * scale;
+    margin = scale * JO_SQRT_PRODUCT_MARGIN;
+    if ((unsigned int)product - margin < 0u - (margin << 1))
+        return ((jo_fixed)(product >> 32));
+    // (the root of value * 2^16)
+    return ((jo_fixed)jo_sqrt64_exact((unsigned int)(product >> 32), (unsigned int)value >> 16, (unsigned int)value << 16));
 }
 
 /** @brief The mantissa of jo_fixed_log2(): from 1 to 2 on 30 bits */
@@ -949,24 +1260,55 @@ jo_fixed                jo_fixed_log2(const jo_fixed value)
 
 unsigned int        jo_sqrt(unsigned int value)
 {
-    unsigned int    v;
-    unsigned int    n;
-    unsigned int    y;
+    unsigned long long  product;
+    unsigned int        v;
+    unsigned int        scale;
+    unsigned int        margin;
 
     if (value == 0)
         return (0);
     v = value;
-    n = jo_sqrt_normalize(&v);
-    // Root of v (16 bits): first root / 2^7, then y = (y + v / y) / 2 (v as a 64 bits dividend: the division unit is signed)
-    y = jo_sqrt_first_root(v) >> 7;
-    JO_SH2_DVSR = (int)y;
-    JO_SH2_DVDNTH = 0;
-    JO_SH2_DVDNTL = (int)v;
-    y = (y + (unsigned int)JO_SH2_QUOTIENT) >> 1;
-    // (y >= the integer part of the root, 1 more at most: y * y overflows only when y = 65536)
-    if (y > 0xFFFF || y * y > v)
-        --y;
-    return (jo_sqrt_denormalize(y, n));
+    scale = jo_sqrt_normalize(&v, 1u << JO_INT_SQRT_SCALE_BITS);
+    // (as in jo_fixed_sqrt())
+    product = (unsigned long long)jo_sqrt_by_products(v) * scale;
+    margin = scale * JO_SQRT_PRODUCT_MARGIN;
+    if ((unsigned int)product - margin < 0u - (margin << 1))
+        return ((unsigned int)(product >> 32));
+    return (jo_sqrt64_exact((unsigned int)(product >> 32), 0, value));
+}
+
+/** @brief Rows and columns of the rotation and scale part of a matrix */
+#define JO_MATRIX_AFFINE_SIZE   (3)
+
+void                    jo_matrix_mul_affine(const jo_matrix * const a, const jo_matrix * const b, jo_matrix * const result)
+{
+    int                 i;
+    int                 j;
+
+    // result->m[i][j] = sum of a->m[k][j] * b->m[i][k]: a row of b by the columns of a
+    for (i = 0; i < JO_MATRIX_AFFINE_SIZE; ++i)
+    {
+        __jo_matrix_row3(a, b->m[i], result->m[i]);
+        result->m[i][JO_MATRIX_AFFINE_SIZE] = 0;
+    }
+    __jo_matrix_row3(a, b->m[JO_MATRIX_AFFINE_SIZE], result->m[JO_MATRIX_AFFINE_SIZE]);
+    for (j = 0; j < JO_MATRIX_AFFINE_SIZE; ++j)
+        result->m[JO_MATRIX_AFFINE_SIZE][j] += a->m[JO_MATRIX_AFFINE_SIZE][j];
+    result->m[JO_MATRIX_AFFINE_SIZE][JO_MATRIX_AFFINE_SIZE] = JO_FIXED_1;
+}
+
+void                    jo_matrix_mul(const jo_matrix * const a, const jo_matrix * const b, jo_matrix * const result)
+{
+    int                 i;
+
+    if ((a->m03 | a->m13 | a->m23 | b->m03 | b->m13 | b->m23) == 0 && a->m33 == JO_FIXED_1 && b->m33 == JO_FIXED_1)
+    {
+        jo_matrix_mul_affine(a, b, result);
+        return;
+    }
+    // result->m[i][j] = sum of a->m[k][j] * b->m[i][k]: a row of b by the columns of a
+    for (i = 0; i < 4; ++i)
+        __jo_matrix_row4(a, b->m[i], result->m[i]);
 }
 
 /*

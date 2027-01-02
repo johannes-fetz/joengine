@@ -11,6 +11,8 @@
 
 static void             t_fixed(void)
 {
+    volatile jo_fixed   divisor;
+
     jt_group("math.fixed");
     JT_EQ(jo_int2fixed(3), 3 * 65536);
     JT_EQ(jo_fixed2int(jo_int2fixed(-7)), -7);
@@ -21,6 +23,15 @@ static void             t_fixed(void)
     JT_EQ(jo_fixed_div(jo_int2fixed(6), JO_FIXED_2), jo_int2fixed(3));
     JT_NEAR(jo_fixed_div(JO_FIXED_1, JO_FIXED_3), 21845, 1);
     JT_NEAR(jo_fixed_div(jo_int2fixed(-10), jo_int2fixed(4)), -163840, 1);
+    // (a divisor known by the compiler: a product or a shift, the same result as the division unit)
+    divisor = jo_int2fixed(3);
+    JT_EQ(jo_fixed_div(jo_int2fixed(1000) + 1, jo_int2fixed(3)), jo_fixed_div(jo_int2fixed(1000) + 1, divisor));
+    JT_EQ(jo_fixed_div(-jo_int2fixed(1000) - 1, jo_int2fixed(3)), jo_fixed_div(-jo_int2fixed(1000) - 1, divisor));
+    divisor = -jo_int2fixed(224);
+    JT_EQ(jo_fixed_div(jo_int2fixed(12345) + 678, -jo_int2fixed(224)), jo_fixed_div(jo_int2fixed(12345) + 678, divisor));
+    JT_EQ(jo_fixed_div(-jo_int2fixed(12345) - 678, -jo_int2fixed(224)), jo_fixed_div(-jo_int2fixed(12345) - 678, divisor));
+    divisor = JO_FIXED_1_DIV_2;
+    JT_EQ(jo_fixed_div(-jo_int2fixed(77) - 5, JO_FIXED_1_DIV_2), jo_fixed_div(-jo_int2fixed(77) - 5, divisor));
     JT_EQ(jo_int_div(100, 7), 14);
     JT_EQ(jo_int_div(-100, 7), -14);
     JT_EQ(jo_fixed_floor(jo_float2fixed(2.5f)), JO_FIXED_2);
@@ -77,6 +88,12 @@ static void             t_sqrt(void)
     vector.x = -jo_int2fixed(3000);
     vector.y = jo_int2fixed(4000);
     JT_EQ(jo_vector_fixed_length(&vector), jo_int2fixed(5000));
+    // (100.5, -200.25, 300.125: the exact integer part of the root of a sum of squares of 50 bits)
+    vector.x = 6586368;
+    vector.y = -13123584;
+    vector.z = 19668992;
+    JT_EQ(jo_vector_fixed_length(&vector), 24545426);
+    vector.z = 0;
 
     vector.x = 0;
     vector.y = -JO_FIXED_1;
@@ -88,8 +105,9 @@ static void             t_sqrt(void)
     vector.x = jo_int2fixed(3);
     vector.y = -jo_int2fixed(4);
     jo_vector_fixed_normalize(&vector, &vector);
-    JT_EQ(vector.x, jo_fixed_div(jo_int2fixed(3), jo_int2fixed(5)));
-    JT_EQ(vector.y, jo_fixed_div(-jo_int2fixed(4), jo_int2fixed(5)));
+    // (rounded to the nearest: 0.6 is 39321.6 / 65536 and -0.8 is -52428.8 / 65536)
+    JT_EQ(vector.x, jo_fixed_div(jo_int2fixed(3), jo_int2fixed(5)) + 1);
+    JT_EQ(vector.y, jo_fixed_div(-jo_int2fixed(4), jo_int2fixed(5)) - 1);
     JT_EQ(vector.z, 0);
 }
 
@@ -164,6 +182,7 @@ static void             t_vectors(void)
     jo_matrix           m;
     jo_matrix           n;
     jo_matrix           p;
+    jo_matrix           q;
     jo_vector_fixed     offset;
     unsigned int        hash;
 
@@ -192,6 +211,14 @@ static void             t_vectors(void)
     jo_matrix_translation(&offset, &n);
     jo_matrix_mul(&m, &n, &p);
     hash = jt_hash(hash, &p, sizeof(p));
+    jo_matrix_mul_affine(&m, &n, &q);
+    JT_EQ(jt_hash(JT_HASH_INIT, &q, sizeof(q)), jt_hash(JT_HASH_INIT, &p, sizeof(p)));
+    // (a last column that is not 0, 0, 0, 1: the path of any 2 matrix)
+    n.m33 = JO_FIXED_2;
+    jo_matrix_mul(&m, &n, &q);
+    JT_EQ(q.m33, JO_FIXED_2);
+    JT_EQ(q.m30, p.m30);
+    JT_EQ(q.m11, p.m11);
     jo_matrix_mul_vector4(&p, &a, &r);
     hash = jt_hash(hash, &r, sizeof(r));
     jt_value("math.matrix.chain", hash);

@@ -738,10 +738,25 @@ static __jo_force_inline jo_fixed       jo_fixed_dot(const jo_fixed ptA[3], cons
  *  @param divisor  (second operand)
  *  @return dividend / divisor
  *  @remarks Uses the SH-2 division unit (64 bits / 32 bits in 39 cycles). The CPU waits automatically for the result.
+ *  @remarks A divisor known by the compiler that is a whole number (jo_int2fixed(3), JO_FIXED_1 * 224) or a power of 2
+ *           below 1 (JO_FIXED_1 / 2) costs a multiplication or a shift, not a division: same result
  *  @warning The result is undefined if divisor is 0 or if the quotient doesn't fit in a jo_fixed
  */
 static __jo_force_inline jo_fixed       jo_fixed_div(const jo_fixed dividend, const jo_fixed divisor)
 {
+    if (__builtin_constant_p(divisor) && divisor != 0)
+    {
+        if ((divisor & (JO_FIXED_1 - 1)) == 0)
+        {
+            // (the division of the absolute values: the compiler shifts an unsigned number without a loop)
+            const unsigned int  quotient = (dividend < 0 ? 0u - (unsigned int)dividend : (unsigned int)dividend) /
+                                           (unsigned int)(divisor < 0 ? -(divisor / JO_FIXED_1) : divisor / JO_FIXED_1);
+
+            return ((dividend < 0) != (divisor < 0) ? -(jo_fixed)quotient : (jo_fixed)quotient);
+        }
+        if (divisor > 0 && divisor < JO_FIXED_1 && (divisor & (divisor - 1)) == 0)
+            return (dividend * (JO_FIXED_1 / divisor));
+    }
     JO_SH2_DVSR = divisor;
     // 64 bits dividend: (dividend << 16)
     JO_SH2_DVDNTH = dividend >> 16;
@@ -1148,15 +1163,33 @@ static  __jo_force_inline jo_fixed     __jo_sin_between(const unsigned int angle
 }
 #endif
 
+#if !defined(JO_PC) && defined(JO_COMPILE_WITH_PRECISE_SINUS_SUPPORT)
+/** @brief Sinus and cosinus of an angle, between 2 steps of the table (Internal usage, JO_COMPILE_WITH_PRECISE_SINUS_MODULE = 1)
+ *  @param angle Angle, 0 to 65535
+ *  @param sin_value Sinus (Q16.16 fixed number)
+ *  @param cos_value Cosinus (Q16.16 fixed number)
+ */
+void    __jo_sincos_between(const unsigned int angle, jo_fixed * const sin_value, jo_fixed * const cos_value);
+#endif
+
 /** @brief Sinus of an angle (table lookup, fast)
  *  @param angle jo_angle (0x10000 = 360 degrees, it wraps: for instance (jo_angle)(degrees * 182) for an angle that grows)
  *  @return Q16.16 fixed number
  *  @remarks Inlined: a table lookup costs less than a function call
+ *  @remarks The table has 4096 steps per turn: the angle is rounded to the nearest step (50/65536 near at most). With
+ *           JO_COMPILE_WITH_PRECISE_SINUS_MODULE = 1 in the makefile, jo_sin_angle(), jo_cos_angle() and jo_sincos_angle()
+ *           go between 2 steps (1/65536 near, slower, same values as the PC version): a slow rotation is more even
  */
 static  __jo_force_inline jo_fixed     jo_sin_angle(const jo_angle angle)
 {
 #ifdef JO_PC
     return (__jo_sin_between((unsigned short)angle));
+#elif defined(JO_COMPILE_WITH_PRECISE_SINUS_SUPPORT)
+    jo_fixed                            sin_value;
+    jo_fixed                            cos_value;
+
+    __jo_sincos_between((unsigned short)angle, &sin_value, &cos_value);
+    return (sin_value);
 #else
     return (__jo_sin_index(__jo_angle_to_sin_index(angle)));
 #endif
@@ -1170,6 +1203,12 @@ static  __jo_force_inline jo_fixed     jo_cos_angle(const jo_angle angle)
 {
 #ifdef JO_PC
     return (__jo_sin_between((unsigned short)angle + 0x4000u));
+#elif defined(JO_COMPILE_WITH_PRECISE_SINUS_SUPPORT)
+    jo_fixed                            sin_value;
+    jo_fixed                            cos_value;
+
+    __jo_sincos_between((unsigned short)angle, &sin_value, &cos_value);
+    return (cos_value);
 #else
     return (__jo_sin_index((__jo_angle_to_sin_index(angle) + 1024) & 0xfff));
 #endif
@@ -1186,6 +1225,8 @@ static  __jo_force_inline void         jo_sincos_angle(const jo_angle angle, jo_
 #ifdef JO_PC
     *sin_value = jo_sin_angle(angle);
     *cos_value = jo_cos_angle(angle);
+#elif defined(JO_COMPILE_WITH_PRECISE_SINUS_SUPPORT)
+    __jo_sincos_between((unsigned short)angle, sin_value, cos_value);
 #else
     const unsigned int                  index = __jo_angle_to_sin_index(angle);
     const unsigned int                  step = index & (JO_SIN_QUARTER_STEPS - 1);
@@ -1744,7 +1785,7 @@ static __jo_force_inline void jo_vector_fixed_cross(const jo_vector_fixed * cons
 
 /** @brief Length of a vector (using fixed numbers)
  *  @param a Vector
- *  @return Length (rounded down to 1/65536)
+ *  @return Length (rounded down to 1/65536: the exact integer part of the root, whatever the size of the vector)
  *  @remarks The squares are summed on 64 bits: no overflow inside, only the length must fit in a jo_fixed (up to 32767)
  */
 jo_fixed jo_vector_fixed_length(const jo_vector_fixed * const a);
@@ -1753,6 +1794,8 @@ jo_fixed jo_vector_fixed_length(const jo_vector_fixed * const a);
  *  @param a Vector
  *  @param result output vector: length 1 (0, 0, 0 if a is 0, 0, 0)
  *  @remarks You can pass a address for result parameter. Its length must fit in a jo_fixed (see jo_vector_fixed_length())
+ *  @remarks Each axis is rounded to the nearest 1/65536. One division for the 3 axis (the inverse of the length, then 3
+ *           products)
  */
 void    jo_vector_fixed_normalize(const jo_vector_fixed * const a, jo_vector_fixed * const result);
 
@@ -2243,6 +2286,160 @@ static __jo_force_inline jo_fixed       __jo_fixed_dot4(const jo_fixed ptA[4], c
 #endif
 }
 
+/** @brief A row of 3 numbers by the first 3 columns of a matrix: output[j] = sum of row[k] * a->m[k][j] (Internal usage)
+ *  @param a Matrix
+ *  @param row Row
+ *  @param output Result (not the row, not in the matrix)
+ *  @remarks On the Saturn the columns are read in place (no copy), and a sum is stored while the next one is computed
+ */
+static __jo_force_inline void   __jo_matrix_row3(const jo_matrix * const a, const jo_fixed row[3], jo_fixed output[3])
+{
+#ifdef JO_PC
+    jo_fixed                    column[3];
+    int                         j;
+    int                         k;
+
+    for (j = 0; j < 3; ++j)
+    {
+        for (k = 0; k < 3; ++k)
+            column[k] = a->m[k][j];
+        output[j] = (jo_fixed)(__jo_pc_mac(column, row, 3, 1) >> 16);
+    }
+#else
+    const jo_fixed              *column;
+    const jo_fixed              *b;
+    jo_fixed                    high;
+    jo_fixed                    low;
+
+    column = a->m[0];
+    b = row;
+    __asm__ ("clrmac\n\t"
+             "mac.l @%1+, @%0+\n\t"
+             "add #12, %0\n\t"
+             "mac.l @%1+, @%0+\n\t"
+             "add #12, %0\n\t"
+             "mac.l @%1+, @%0+\n\t"
+             "add #-12, %1\n\t"
+             "add #-32, %0\n\t"
+             "sts mach, %3\n\t"
+             "sts macl, %4\n\t"
+             "clrmac\n\t"
+             "xtrct %3, %4\n\t"
+             "mac.l @%1+, @%0+\n\t"
+             "mov.l %4, @(0,%2)\n\t"
+             "add #12, %0\n\t"
+             "mac.l @%1+, @%0+\n\t"
+             "add #12, %0\n\t"
+             "mac.l @%1+, @%0+\n\t"
+             "add #-12, %1\n\t"
+             "add #-32, %0\n\t"
+             "sts mach, %3\n\t"
+             "sts macl, %4\n\t"
+             "clrmac\n\t"
+             "xtrct %3, %4\n\t"
+             "mac.l @%1+, @%0+\n\t"
+             "mov.l %4, @(4,%2)\n\t"
+             "add #12, %0\n\t"
+             "mac.l @%1+, @%0+\n\t"
+             "add #12, %0\n\t"
+             "mac.l @%1+, @%0+\n\t"
+             "sts mach, %3\n\t"
+             "sts macl, %4\n\t"
+             "xtrct %3, %4\n\t"
+             "mov.l %4, @(8,%2)"
+             : "+r" (column), "+r" (b), "+r" (output), "=&r" (high), "=&r" (low), "=m" (*(jo_fixed (*)[3])output)
+             : "m" (*a), "m" (*(const jo_fixed (*)[3])row)
+             : "mach", "macl");
+#endif
+}
+
+/** @brief A row of 4 numbers by the first 4 columns of a matrix: output[j] = sum of row[k] * a->m[k][j] (Internal usage)
+ *  @param a Matrix
+ *  @param row Row
+ *  @param output Result (not the row, not in the matrix)
+ *  @remarks On the Saturn the columns are read in place (no copy), and a sum is stored while the next one is computed
+ */
+static __jo_force_inline void   __jo_matrix_row4(const jo_matrix * const a, const jo_fixed row[4], jo_fixed output[4])
+{
+#ifdef JO_PC
+    jo_fixed                    column[4];
+    int                         j;
+    int                         k;
+
+    for (j = 0; j < 4; ++j)
+    {
+        for (k = 0; k < 4; ++k)
+            column[k] = a->m[k][j];
+        output[j] = (jo_fixed)(__jo_pc_mac(column, row, 4, 1) >> 16);
+    }
+#else
+    const jo_fixed              *column;
+    const jo_fixed              *b;
+    jo_fixed                    high;
+    jo_fixed                    low;
+
+    column = a->m[0];
+    b = row;
+    __asm__ ("clrmac\n\t"
+             "mac.l @%1+, @%0+\n\t"
+             "add #12, %0\n\t"
+             "mac.l @%1+, @%0+\n\t"
+             "add #12, %0\n\t"
+             "mac.l @%1+, @%0+\n\t"
+             "add #12, %0\n\t"
+             "mac.l @%1+, @%0+\n\t"
+             "add #-16, %1\n\t"
+             "add #-48, %0\n\t"
+             "sts mach, %3\n\t"
+             "sts macl, %4\n\t"
+             "clrmac\n\t"
+             "xtrct %3, %4\n\t"
+             "mac.l @%1+, @%0+\n\t"
+             "mov.l %4, @(0,%2)\n\t"
+             "add #12, %0\n\t"
+             "mac.l @%1+, @%0+\n\t"
+             "add #12, %0\n\t"
+             "mac.l @%1+, @%0+\n\t"
+             "add #12, %0\n\t"
+             "mac.l @%1+, @%0+\n\t"
+             "add #-16, %1\n\t"
+             "add #-48, %0\n\t"
+             "sts mach, %3\n\t"
+             "sts macl, %4\n\t"
+             "clrmac\n\t"
+             "xtrct %3, %4\n\t"
+             "mac.l @%1+, @%0+\n\t"
+             "mov.l %4, @(4,%2)\n\t"
+             "add #12, %0\n\t"
+             "mac.l @%1+, @%0+\n\t"
+             "add #12, %0\n\t"
+             "mac.l @%1+, @%0+\n\t"
+             "add #12, %0\n\t"
+             "mac.l @%1+, @%0+\n\t"
+             "add #-16, %1\n\t"
+             "add #-48, %0\n\t"
+             "sts mach, %3\n\t"
+             "sts macl, %4\n\t"
+             "clrmac\n\t"
+             "xtrct %3, %4\n\t"
+             "mac.l @%1+, @%0+\n\t"
+             "mov.l %4, @(8,%2)\n\t"
+             "add #12, %0\n\t"
+             "mac.l @%1+, @%0+\n\t"
+             "add #12, %0\n\t"
+             "mac.l @%1+, @%0+\n\t"
+             "add #12, %0\n\t"
+             "mac.l @%1+, @%0+\n\t"
+             "sts mach, %3\n\t"
+             "sts macl, %4\n\t"
+             "xtrct %3, %4\n\t"
+             "mov.l %4, @(12,%2)"
+             : "+r" (column), "+r" (b), "+r" (output), "=&r" (high), "=&r" (low), "=m" (*(jo_fixed (*)[4])output)
+             : "m" (*a), "m" (*(const jo_fixed (*)[4])row)
+             : "mach", "macl");
+#endif
+}
+
 /** @brief Multiply a matrix by a vector4 (using fixed numbers)
  *  @param m Matrix
  *  @param v Vector4
@@ -2253,26 +2450,14 @@ static __jo_force_inline jo_fixed       __jo_fixed_dot4(const jo_fixed ptA[4], c
  */
 static __jo_force_inline void   jo_matrix_mul_vector4(const jo_matrix * const m, const jo_vector4_fixed * const v, jo_vector4_fixed * const result)
 {
-    jo_fixed                    columns[4][4];
     jo_fixed                    in[4];
-    int                         i;
 
-    // (a copy: v and result can be the same vector)
+    // (the vector is copied first: result can be v)
     in[0] = v->x;
     in[1] = v->y;
     in[2] = v->z;
     in[3] = v->w;
-    for (i = 0; i < 4; ++i)
-    {
-        columns[i][0] = m->m[0][i];
-        columns[i][1] = m->m[1][i];
-        columns[i][2] = m->m[2][i];
-        columns[i][3] = m->m[3][i];
-    }
-    result->x = __jo_fixed_dot4(columns[0], in);
-    result->y = __jo_fixed_dot4(columns[1], in);
-    result->z = __jo_fixed_dot4(columns[2], in);
-    result->w = __jo_fixed_dot4(columns[3], in);
+    __jo_matrix_row4(m, in, (jo_fixed *)result);
 }
 
 /** @brief Multiply 2 matrix (using fixed numbers)
@@ -2280,21 +2465,21 @@ static __jo_force_inline void   jo_matrix_mul_vector4(const jo_matrix * const m,
  *  @param b Second matrix
  *  @param result Result matrix
  *  @warning a, b and result parameters must not be the same address
- *  @remarks Each element is a sum of 4 products on 64 bits (mac.l). The sum was a float before: slow (no FPU) and
- *  only 24 bits of precision
+ *  @remarks Each element is a sum of products on 64 bits (mac.l). 2 affine matrix (last column 0, 0, 0, 1: rotations,
+ *  scales, translations) take the short path of jo_matrix_mul_affine()
  */
-static __jo_force_inline void   jo_matrix_mul(const jo_matrix * const a, const jo_matrix * const b, jo_matrix * const result)
-{
-    jo_matrix                   at;
-    int                         i;
-    int                         j;
+void                            jo_matrix_mul(const jo_matrix * const a, const jo_matrix * const b, jo_matrix * const result);
 
-    // The columns of a become contiguous rows: result->m[i][j] = sum of a->m[k][j] * b->m[i][k]
-    jo_matrix_transpose(a, &at);
-    for (i = 0; i < 4; ++i)
-        for (j = 0; j < 4; ++j)
-            result->m[i][j] = __jo_fixed_dot4(at.m[j], b->m[i]);
-}
+/** @brief Multiply 2 affine matrix (using fixed numbers): rotations, scales and translations, the last column is 0, 0, 0, 1
+ *  @param a First matrix
+ *  @param b Second matrix
+ *  @param result Result matrix
+ *  @warning a, b and result parameters must not be the same address
+ *  @warning The last column of a and b is not read: taken as 0, 0, 0, 1
+ *  @remarks 12 sums of 3 products, not 16 sums of 4: about half of the time of a product of any 2 matrix. jo_matrix_mul()
+ *           takes this path by itself when the last column of both matrix is 0, 0, 0, 1
+ */
+void                            jo_matrix_mul_affine(const jo_matrix * const a, const jo_matrix * const b, jo_matrix * const result);
 
 /** @brief Multiply 2 matrix (using floating numbers)
  *  @param a First matrix

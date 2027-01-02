@@ -261,6 +261,13 @@ ifeq (1,${JO_COMPILE_WITH_TATE_MODULE})
 	CCFLAGS += -DJO_COMPILE_WITH_TATE_SUPPORT
 endif
 
+# The sinus and the cosinus between 2 steps of the table (jo_sin_angle(), jo_cos_angle(), jo_sincos_angle(), so the rotations
+# too): 1/65536 near in place of 50/65536, a slow rotation is more even, for about 60 cycles more per call. Off: the
+# angle is rounded to the nearest of the 4096 steps of a turn
+ifeq (1,${JO_COMPILE_WITH_PRECISE_SINUS_MODULE})
+	CCFLAGS += -DJO_COMPILE_WITH_PRECISE_SINUS_SUPPORT
+endif
+
 ifeq (1,${JO_COMPILE_WITH_PROFILER_MODULE})
 	CCFLAGS += -DJO_COMPILE_WITH_PROFILER_SUPPORT
 	SRCS += $(JO_ENGINE_SRC_DIR)/profile.c
