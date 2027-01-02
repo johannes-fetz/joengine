@@ -3158,6 +3158,55 @@ void                                jo_color_gradient(const jo_color_stop * cons
         colors[line] = stops[count - 1].color;
 }
 
+/** @brief The channels of a color: 5 bits for each one, red in the low ones */
+# define JO_COLOR_CHANNELS                   (3)
+# define JO_COLOR_CHANNEL_BITS               (5)
+# define JO_COLOR_CHANNEL_MASK               (0x1F)
+
+void                                jo_color_gradient_smooth(const jo_color_stop * const stops, const int count, jo_color * const colors, const int length)
+{
+    int                             lost[JO_COLOR_CHANNELS];
+    int                             stop;
+    int                             line;
+    int                             lines;
+    int                             first;
+    int                             last;
+    int                             value;
+    unsigned int                    color;
+    int                             i;
+
+#ifdef JO_DEBUG
+    if (stops == JO_NULL || colors == JO_NULL || count <= 0)
+    {
+        jo_core_error("no stops or no colors");
+        return ;
+    }
+#endif
+    // (the channels do not change on the same lines: less light and dark lines)
+    for (JO_ZERO(i); i < JO_COLOR_CHANNELS; ++i)
+        lost[i] = (2 * i + 1) * JO_FIXED_1 / (2 * JO_COLOR_CHANNELS);
+    for (JO_ZERO(line), JO_ZERO(stop); line < length; ++line)
+    {
+        while (stop < count - 1 && line >= stops[stop + 1].line)
+            ++stop;
+        lines = stop < count - 1 && line > stops[stop].line ? stops[stop + 1].line - stops[stop].line : 0;
+        for (JO_ZERO(color), JO_ZERO(i); i < JO_COLOR_CHANNELS; ++i)
+        {
+            first = (stops[stop].color >> (i * JO_COLOR_CHANNEL_BITS)) & JO_COLOR_CHANNEL_MASK;
+            value = JO_INT_TO_FIXED(first);
+            if (lines)
+            {
+                last = (stops[stop + 1].color >> (i * JO_COLOR_CHANNEL_BITS)) & JO_COLOR_CHANNEL_MASK;
+                value += JO_INT_TO_FIXED(last - first) / lines * (line - stops[stop].line);
+            }
+            value += lost[i];
+            lost[i] = value & (JO_FIXED_1 - 1);
+            color |= (unsigned int)jo_fixed2int(value) << (i * JO_COLOR_CHANNEL_BITS);
+        }
+        colors[line] = (jo_color)(color | JO_COLOR_SATURN_MSB);
+    }
+}
+
 /** @brief Back screen color tables (one color per line), the table displayed changes at each call */
 /** @brief The tables of the lines of the back screen: the CPUs are up to 3 frames ahead of the image displayed, its table must not change */
 # define JO_VDP2_BACK_TABLES             (4)

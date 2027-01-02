@@ -159,6 +159,25 @@ static  __jo_force_inline void      jo_color_cycle(jo_color * const colors, cons
     colors[count - 1] = first;
 }
 
+/** @brief A table of colors turned by several places, in another one (color cycling: a ramp made again at each frame, the waves of a water)
+ *  @param colors The colors
+ *  @param count Number of colors
+ *  @param places Where the first color goes (0 to count - 1): the next ones after it, then from the start
+ *  @param out The colors turned (not the same table: see jo_color_cycle())
+ */
+static  __jo_force_inline void      jo_color_turn(const jo_color * const colors, const int count, const int places, jo_color * const out)
+{
+    int                             place;
+    int                             i;
+
+    for (i = 0, place = places; i < count; ++i)
+    {
+        out[place] = colors[i];
+        if (++place == count)
+            place = 0;
+    }
+}
+
 /** @brief Fill a table with a gradient: the colors between the stops interpolated (jo_color_mix())
  *  @param stops The colors, by growing line
  *  @param count Stops (at least 1)
@@ -168,6 +187,15 @@ static  __jo_force_inline void      jo_color_cycle(jo_color * const colors, cons
  *  a palette
  */
 void                                jo_color_gradient(const jo_color_stop * const stops, const int count, jo_color * const colors, const int length);
+
+/** @brief jo_color_gradient() without its bands: what is lost by the 32 levels of a channel goes to the next color, 2 near colors alternate
+ *  @param stops Colors, the first line of the first one, then of the next ones
+ *  @param count Number of stops (1 or more)
+ *  @param colors The colors made
+ *  @param length Number of colors
+ *  @remarks For the lines of a sky (jo_set_background_line_colors())
+ */
+void                                jo_color_gradient_smooth(const jo_color_stop * const stops, const int count, jo_color * const colors, const int length);
 
 /** @brief Tables of colors for the places of a grid (a color for each place of a lamp, for each hour of the day...) */
 typedef struct
