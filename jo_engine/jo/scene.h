@@ -99,6 +99,14 @@ void                                jo_3d_scene_set_load_callback(jo_3d_scene_lo
  */
 void                                jo_3d_scene_draw(const int time);
 
+/** @brief Draw the instances in the view with the other meshes of the frame that both CPUs share (the cars of a race): between
+ *  jo_3d_shared_begin() and jo_3d_shared_end(), first
+ *  @remarks Each mesh goes to the CPU that has the least work: a better balance than jo_3d_scene_draw() when what the game draws changes a
+ *  lot from a frame to the next one, or with a long level whose pieces in the view follow each other (a track). No
+ *  reflection, no lamp, no jo_3d_scene_draw_end()
+ */
+void                                jo_3d_scene_draw_shared(void);
+
 /** @brief Draw the halos of the lamps (jo_3d_glows_draw()), hidden behind the instances that are masks (INST.mask: drawn in
  *  the transparency layer, see jo_3d_transparency_init())
  *  @param eye Position of the camera (world, Q16.16)
@@ -159,8 +167,8 @@ void                                jo_3d_scene_set_draw_distance(const int near
 void                                jo_3d_scene_set_fade(const int start);
 
 /** @brief Keep the frames on time: the far distance of jo_3d_scene_set_draw_distance() shortened after a frame of many
- *  polygons (more after a late frame, see jo_core_get_late_frame_count()), lengthened slowly when the frames are light
- *  again; the near distance and the start of the fade (jo_3d_scene_set_fade()) scaled with it
+ *  polygons or a late frame (more after late frames in a row, see jo_core_get_late_frame_count()), lengthened slowly when
+ *  the frames are light again; the near distance and the start of the fade (jo_3d_scene_set_fade()) scaled with it
  *  @param least Shortest far distance (world units), 0: off (the default)
  *  @param polygons_high Polygons of a frame (all of them, see jo_3d_get_last_frame_polygon_count()) over which it is shortened:
  *  under the count where the frames get late, a margin

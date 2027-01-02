@@ -120,6 +120,41 @@ bool                                __jo_3d_draw_parts(const jo_3d_polygon_data 
 bool                                __jo_3d_slave_draw_parts(const jo_3d_polygon_data * const pdata, const jo_3d_part * const parts,
                                                        const int part_count);
 
+#ifdef JO_COMPILE_WITH_DUAL_CPU_SUPPORT
+/** @brief An object drawn by both CPUs at once (Internal usage): each CPU transforms its points and takes its next polygons until
+ *  none is left, so both end together whatever a polygon costs. Called by the master CPU before the job of the slave CPU, then
+ *  __jo_3d_slave_cut_mesh_draw() in this job and __jo_3d_cut_mesh_draw(), each one with its matrix. One object at a time
+ *  @param mesh The object
+ */
+void                                __jo_3d_cut_mesh_begin(const jo_3d_mesh * const mesh);
+
+/** @brief The polygons of the master CPU (see __jo_3d_cut_mesh_begin())
+ *  @return false if the VDP1 command table is full
+ */
+bool                                __jo_3d_cut_mesh_draw(const jo_3d_mesh * const mesh);
+
+/** @brief The polygons of the slave CPU (see __jo_3d_cut_mesh_begin())
+ *  @return false if its command table is full
+ */
+bool                                __jo_3d_slave_cut_mesh_draw(const jo_3d_mesh * const mesh);
+
+/** @brief The polygons that a CPU took (see __jo_3d_cut_mesh_begin()), once both ended */
+unsigned int                        __jo_3d_cut_mesh_taken(const bool slave);
+
+/** @brief A matrix kept for later in the frame (see __jo_3d_save_matrix()) */
+typedef struct
+{
+    jo_fixed                        matrix[4][3];
+    unsigned int                    rotation;       // Known as a rotation and a translation
+}                                   jo_3d_saved_matrix;
+
+/** @brief Keep the current matrix (master CPU, Internal usage) */
+void                                __jo_3d_save_matrix(jo_3d_saved_matrix * const saved);
+
+/** @brief Push a matrix kept by __jo_3d_save_matrix() (then jo_3d_pop_matrix()) */
+void                                __jo_3d_push_saved_matrix(const jo_3d_saved_matrix * const saved);
+#endif
+
 /** @brief The matrix of a bone (Internal usage, see jo_3d_model_draw_pose()): the matrix of its parent turned around its
  *  joint (the same operations as jo_3d_translate_matrix_fixed() and __jo_3d_rotate() on the current matrix)
  *  @param out Matrix of the bone (output)
@@ -177,6 +212,12 @@ void                                __jo_3d_fog_forget_texture(const int sprite_
  *  @param to Their copy
  */
 void                                __jo_3d_move_polygon_indexes(const jo_3d_polygon * const from, const jo_3d_polygon * const to);
+
+/** @brief The brightest texel of a polygon on each channel (5 bits, Internal usage): the gouraud added to it stays at most 31
+ *  @param a Its attribute (a texture, or a color)
+ *  @param brightest Red, green, blue (output)
+ */
+void                                __jo_3d_brightest_texel(const jo_3d_polygon_attribute * const a, unsigned char * const brightest);
 
 /** @brief The width of the image of the 3D changed (Internal usage): the sides of the view are computed again by the tests of
  *  the objects out of the screen (between 2 jobs of the slave CPU) */

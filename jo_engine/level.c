@@ -861,11 +861,25 @@ void                                jo_3d_lamps_clear(void)
 /* The boxes that stop the light: a little thinner (a ray to a point of their faces doesn't hit them) */
 #define JO_SCENE_OCCLUDER_MARGIN            (2)
 /** @brief The automatic draw distance (see jo_3d_scene_set_auto_draw_distance()): shorter by 1 / this of the far distance
- *  after a frame of many polygons, by 1 / LATE after a late frame, longer by 1 / UP per light frame after CALM light frames */
+ *  after a frame of many polygons or a late frame alone, twice more for each late frame that follows another one within CALM
+ *  frames, up to 1 / LATE (one late frame took 1 / LATE: an eighth of the view lost at once, for a frame late by a few
+ *  cycles), longer by 1 / UP per light frame after CALM light frames */
 #define JO_3D_SCENE_AUTO_DOWN_STEPS         (64)
 #define JO_3D_SCENE_AUTO_LATE_STEPS         (8)
 #define JO_3D_SCENE_AUTO_UP_STEPS           (256)
 #define JO_3D_SCENE_AUTO_CALM_FRAMES        (30)
+/** @brief The share of the draws of the slave CPU (see jo_3d_scene_draw()), in 1 / this of a draw: an odd share is a draw cut
+ *  between the CPUs, they take its polygons until none is left (see jo_scene_balance(), __jo_3d_cut_mesh_begin()) */
+#define JO_SCENE_SHARE_PARTS                (2)
+#define JO_SCENE_SHARE_CUT                  (1)
+/** @brief The share moves by a draw when the master CPU waited for the slave CPU more than WAIT microseconds, or when the
+ *  slave CPU waited for its work more than IDLE microseconds, then stays for FRAMES frames. A draw cut between the CPUs: when a
+ *  CPU took none of its polygons, the slave CPU waited more than SPLIT_IDLE microseconds (the mean of 2 frames: counted every
+ *  other frame) */
+#define JO_SCENE_BALANCE_WAIT               (3000)
+#define JO_SCENE_BALANCE_IDLE               (9000)
+#define JO_SCENE_BALANCE_SPLIT_IDLE         (3000)
+#define JO_SCENE_BALANCE_FRAMES             (4)
 /** @brief The pack of the models of a level (MPAK): its read buffer (sectors of 2048 bytes: 32 KB a call of the CD), the
  *  memory blocks of its models */
 #define JO_3D_SCENE_PACK_SECTORS            (16)
@@ -906,10 +920,17 @@ typedef struct
     int                             plain_count;
     int                             draw_count;
     int                             slave_count;    // The first draws: the slave CPU, in this frame
+    const jo_scene_item             *cut_item;      // The draw after them cut between the CPUs (see JO_SCENE_SHARE_PARTS), when it is
+                                                    // seen, JO_NULL: none
+    bool                            cut;            // The draw after them is cut (seen or not)
+    int                             slave_last;     // The last draw the slave CPU saw in this frame (written by it), -1: none
+    int                             master_first;   // The first draw the master CPU saw in this frame, -1: none
+    int                             balance_idle;   // jo_core_slave_idle_time() of the frame before
     jo_3d_light_box                 *occluders;
     int                             occluder_count;
 #ifdef JO_COMPILE_WITH_DUAL_CPU_SUPPORT
     jo_core_balance                 balance;
+    jo_3d_saved_matrix              view;           // The camera of the scene, for the draw cut (see jo_3d_scene_draw_end())
 #endif
     jo_fixed                        floor_y;
     int                             reflection_bias;
@@ -924,6 +945,8 @@ typedef struct
     unsigned int                    auto_high;
     unsigned int                    auto_low;
     unsigned int                    auto_late;      // jo_core_get_late_frame_count() seen last
+    int                             auto_late_steps; // The last late frame made the far distance shorter by 1 / this
+    int                             auto_since_late; // Frames since the last late frame (counted up to CALM + 1)
     int                             auto_calm;      // Light frames in a row
     jo_vector_fixed                 eye;            // The camera in the world, this frame (with the distances)
     bool                            has_mirror;
@@ -1192,7 +1215,7 @@ bool                                jo_3d_scene_load(jo_level * const level)
         if (__jo_scene.items[i].reflected && !__jo_scene.items[i].mask)
             __jo_scene.draws[__jo_scene.draw_count++] = (unsigned char)i;
 #ifdef JO_COMPILE_WITH_DUAL_CPU_SUPPORT
-    __jo_scene.balance.share = __jo_scene.draw_count;
+    __jo_scene.balance.share = __jo_scene.draw_count * JO_SCENE_SHARE_PARTS;
 #endif
     if (__jo_scene.has_mirror)
     {
@@ -1248,12 +1271,15 @@ static __jo_force_inline bool       jo_scene_has_distances(void)
 
 /** @brief The instances of the draws [first, last[ that can be seen, in __jo_scene.seen from first
  *  @param is_seen jo_3d_is_bounding_box_seen() or jo_3d_slave_is_bounding_box_seen()
+ *  @param first_seen Output: the first draw seen, -1: none
+ *  @param last_seen Output: the last draw seen, -1: none
  *  @return The end of the instances seen
  *  @remarks All of them are tested before the first one is drawn: the test and the draw are bigger than the cache together,
  *           each one was read again from the RAM for each instance
  */
 static __jo_force_inline int        jo_scene_cull(const int first, const int last,
-                                                  bool (* const is_seen)(const jo_pos3D_fixed * const, const jo_pos3D_fixed * const))
+                                                  bool (* const is_seen)(const jo_pos3D_fixed * const, const jo_pos3D_fixed * const),
+                                                  int * const first_seen, int * const last_seen)
 {
     const bool                      distances = jo_scene_has_distances();
     const unsigned char             *draw = __jo_scene.draws + first;
@@ -1261,11 +1287,18 @@ static __jo_force_inline int        jo_scene_cull(const int first, const int las
     unsigned char                   *seen = __jo_scene.seen + first;
     const jo_scene_item             *item;
 
+    *first_seen = -1;
+    *last_seen = -1;
     for (; draw < end; ++draw)
     {
         item = &__jo_scene.items[*draw];
         if ((!distances || jo_scene_mesh_at_distance(item) != JO_NULL) && is_seen(&item->center, &item->half_size))
+        {
             *seen++ = *draw;
+            *last_seen = (int)(draw - __jo_scene.draws);
+            if (*first_seen < 0)
+                *first_seen = *last_seen;
+        }
     }
     return ((int)(seen - __jo_scene.seen));
 }
@@ -1276,33 +1309,54 @@ static __jo_force_inline jo_3d_mesh *jo_scene_mesh(const jo_scene_item * const i
     return (item->near_mesh != JO_NULL && jo_scene_has_distances() ? jo_scene_mesh_at_distance(item) : item->mesh);
 }
 
-/** @brief Draw the instances of the draws [first, last[ (master CPU)
+/** @brief Draw an instance (master CPU)
+ *  @param bias The depth bias of the draws around it (INST.depth_bias added to it)
+ *  @param cut It is the draw cut between the CPUs: the polygons that the master CPU takes
+ */
+static void                         jo_scene_draw_item(const jo_scene_item * const item, const int bias, const bool cut)
+{
+    jo_3d_mesh * const              mesh = jo_scene_mesh(item);
+
+    if (item->depth_bias != 0)
+        jo_3d_set_depth_bias(bias + item->depth_bias);
+    if (item->placed)
+    {
+        jo_3d_push_matrix();
+        jo_3d_translate_matrix_fixed(item->position.x, item->position.y, item->position.z);
+        jo_3d_rotate_matrix_y(item->yaw);
+    }
+#ifdef JO_COMPILE_WITH_DUAL_CPU_SUPPORT
+    if (cut)
+        __jo_3d_cut_mesh_draw(mesh);
+    else
+#else
+    JO_UNUSED_ARG(cut);
+#endif
+        jo_3d_mesh_draw(mesh);
+    if (item->placed)
+        jo_3d_pop_matrix();
+    if (item->depth_bias != 0)
+        jo_3d_set_depth_bias(bias);
+}
+
+/** @brief Draw the instances of the draws [first, last[ (master CPU), not the draw cut between the CPUs: after all the others
+ *  (see jo_scene_draw_cut())
  *  @param bias The depth bias of the draws around them (INST.depth_bias added to it)
  */
-static void                         jo_scene_draw_items(const int first, const int last, const int bias)
+static void                         jo_scene_draw_items(int first, const int last, const int bias)
 {
-    const int                       seen = jo_scene_cull(first, last, jo_3d_is_bounding_box_seen);
-    const jo_scene_item             *item;
+    int                             first_seen;
+    int                             last_seen;
+    int                             seen;
     int                             i;
 
+    if (__jo_scene.cut && first == __jo_scene.slave_count && first < last)
+        ++first;
+    seen = jo_scene_cull(first, last, jo_3d_is_bounding_box_seen, &first_seen, &last_seen);
+    if (__jo_scene.master_first < 0)
+        __jo_scene.master_first = first_seen;
     for (i = first; i < seen; ++i)
-    {
-        item = &__jo_scene.items[__jo_scene.seen[i]];
-        if (item->depth_bias != 0)
-            jo_3d_set_depth_bias(bias + item->depth_bias);
-        if (!item->placed)
-            jo_3d_mesh_draw(jo_scene_mesh(item));
-        else
-        {
-            jo_3d_push_matrix();
-            jo_3d_translate_matrix_fixed(item->position.x, item->position.y, item->position.z);
-            jo_3d_rotate_matrix_y(item->yaw);
-            jo_3d_mesh_draw(jo_scene_mesh(item));
-            jo_3d_pop_matrix();
-        }
-        if (item->depth_bias != 0)
-            jo_3d_set_depth_bias(bias);
-    }
+        jo_scene_draw_item(&__jo_scene.items[__jo_scene.seen[i]], bias, false);
 }
 
 /** @brief The draws [first, last[ of the master CPU: the instances, then their reflection */
@@ -1318,31 +1372,96 @@ static void                         jo_scene_draw_range(const int first, const i
 
 #ifdef JO_COMPILE_WITH_DUAL_CPU_SUPPORT
 
-/** @brief Draw the instances of the draws [first, last[ (slave CPU, see jo_scene_draw_items()) */
-static void                         jo_scene_slave_draw_items(const int first, const int last, const int bias)
+/** @brief Find the draw cut between the CPUs in this frame, before the slave CPU starts */
+static void                         jo_scene_begin_cut(void)
 {
-    const int                       seen = jo_scene_cull(first, last, jo_3d_slave_is_bounding_box_seen);
     const jo_scene_item             *item;
+    bool                            reflected;
+    bool                            seen;
+
+    __jo_scene.cut_item = JO_NULL;
+    if (!__jo_scene.cut)
+        return;
+    item = &__jo_scene.items[__jo_scene.draws[__jo_scene.slave_count]];
+    reflected = __jo_scene.slave_count >= __jo_scene.plain_count;
+    if (jo_scene_has_distances() && jo_scene_mesh_at_distance(item) == JO_NULL)
+        return;
+    if (reflected)
+        jo_3d_floor_reflection_begin(__jo_scene.floor_y, __jo_scene.reflection_bias);
+    seen = jo_3d_is_bounding_box_seen(&item->center, &item->half_size);
+    if (reflected)
+        jo_3d_floor_reflection_end();
+    if (!seen)
+        return;
+    __jo_scene.cut_item = item;
+    __jo_3d_save_matrix(&__jo_scene.view);
+    __jo_3d_cut_mesh_begin(jo_scene_mesh(item));
+}
+
+/** @brief The polygons of the draw cut between the CPUs that the master CPU takes: after all its other work of the frame (the
+ *  objects of the game drawn after the scene), then both CPUs end together */
+static void                         jo_scene_draw_cut(void)
+{
+    const bool                      reflected = __jo_scene.slave_count >= __jo_scene.plain_count;
+    int                             bias;
+
+    if (__jo_scene.cut_item == JO_NULL)
+        return;
+    bias = jo_3d_get_depth_bias();
+    __jo_3d_push_saved_matrix(&__jo_scene.view);
+    if (reflected)
+        jo_3d_floor_reflection_begin(__jo_scene.floor_y, __jo_scene.reflection_bias);
+    else
+        jo_3d_set_depth_bias(__jo_scene.depth_bias);
+    jo_scene_draw_item(__jo_scene.cut_item, reflected ? __jo_scene.reflection_bias : __jo_scene.depth_bias, true);
+    if (reflected)
+        jo_3d_floor_reflection_end();
+    jo_3d_pop_matrix();
+    jo_3d_set_depth_bias(bias);
+}
+
+/** @brief Draw an instance (slave CPU, see jo_scene_draw_item()) */
+static void                         jo_scene_slave_draw_item(const jo_scene_item * const item, const int bias, const bool cut)
+{
+    jo_3d_mesh * const              mesh = jo_scene_mesh(item);
+
+    if (item->placed && !jo_3d_slave_push_matrix())
+        return;
+    if (item->depth_bias != 0)
+        jo_3d_slave_set_depth_bias(bias + item->depth_bias);
+    if (item->placed)
+    {
+        jo_3d_slave_translate_matrix_fixed(item->position.x, item->position.y, item->position.z);
+        jo_3d_slave_rotate_matrix(0, item->yaw, 0);
+    }
+    if (cut)
+        __jo_3d_slave_cut_mesh_draw(mesh);
+    else
+        jo_3d_slave_mesh_draw(mesh);
+    if (item->placed)
+        jo_3d_slave_pop_matrix();
+    if (item->depth_bias != 0)
+        jo_3d_slave_set_depth_bias(bias);
+}
+
+/** @brief Draw the instances of the draws [first, last[ (slave CPU, see jo_scene_draw_items()), then the polygons it takes from
+ *  the draw cut between the CPUs
+ *  @param cut The draw last is cut between the CPUs
+ */
+static void                         jo_scene_slave_draw_items(const int first, const int last, const int bias, const bool cut)
+{
+    int                             first_seen;
+    int                             last_seen;
+    int                             seen;
     int                             i;
 
+    seen = jo_scene_cull(first, last, jo_3d_slave_is_bounding_box_seen, &first_seen, &last_seen);
+    if (last_seen >= 0)
+        __jo_scene.slave_last = last_seen;
     for (i = first; i < seen; ++i)
-    {
-        item = &__jo_scene.items[__jo_scene.seen[i]];
-        if (item->placed && !jo_3d_slave_push_matrix())
-            continue;
-        if (item->depth_bias != 0)
-            jo_3d_slave_set_depth_bias(bias + item->depth_bias);
-        if (item->placed)
-        {
-            jo_3d_slave_translate_matrix_fixed(item->position.x, item->position.y, item->position.z);
-            jo_3d_slave_rotate_matrix(0, item->yaw, 0);
-        }
-        jo_3d_slave_mesh_draw(jo_scene_mesh(item));
-        if (item->placed)
-            jo_3d_slave_pop_matrix();
-        if (item->depth_bias != 0)
-            jo_3d_slave_set_depth_bias(bias);
-    }
+        jo_scene_slave_draw_item(&__jo_scene.items[__jo_scene.seen[i]], bias, false);
+    if (cut && __jo_scene.cut_item != JO_NULL)
+        jo_scene_slave_draw_item(__jo_scene.cut_item, bias, true);
 }
 
 /** @brief The first draws of the scene (runs on the slave CPU, with the camera of jo_3d_slave_begin()) */
@@ -1350,12 +1469,92 @@ static void                         jo_scene_slave_draw(void)
 {
     const int                       last = __jo_scene.slave_count;
 
-    jo_scene_slave_draw_items(0, JO_MIN(last, __jo_scene.plain_count), __jo_scene.depth_bias);
-    if (!__jo_scene.reflection || last <= __jo_scene.plain_count)
+    jo_scene_slave_draw_items(0, JO_MIN(last, __jo_scene.plain_count), __jo_scene.depth_bias, __jo_scene.cut && last < __jo_scene.plain_count);
+    if (!__jo_scene.reflection || last < __jo_scene.plain_count || (last == __jo_scene.plain_count && !__jo_scene.cut))
         return;
     jo_3d_slave_floor_reflection_begin(__jo_scene.floor_y, __jo_scene.reflection_bias);
-    jo_scene_slave_draw_items(__jo_scene.plain_count, last, __jo_scene.reflection_bias);
+    jo_scene_slave_draw_items(__jo_scene.plain_count, last, __jo_scene.reflection_bias, __jo_scene.cut);
     jo_3d_slave_floor_reflection_end();
+}
+
+/** @brief Move the draw cut between the CPUs when one of them took none of its polygons: the draw after it or before it is cut
+ *  when that CPU still waited for the other one, else no draw is cut (both CPUs transform the points of a draw cut)
+ *  @param last The last draw that can be cut
+ *  @param idle Time the slave CPU waited (microseconds)
+ */
+static void                         jo_scene_move_cut(const int last, const int idle)
+{
+    const int                       cut = __jo_scene.slave_count;
+    jo_core_balance * const         balance = &__jo_scene.balance;
+    int                             next;
+
+    next = -1;
+    if (__jo_scene.cut_item != JO_NULL && __jo_3d_cut_mesh_taken(true) != 0)
+    {
+        if (__jo_3d_cut_mesh_taken(false) != 0)
+            return;
+        if (idle > JO_SCENE_BALANCE_SPLIT_IDLE && cut < last)
+            next = JO_MIN(JO_MAX(cut + 1, __jo_scene.master_first), last);
+        balance->share = (cut + 1) * JO_SCENE_SHARE_PARTS;
+    }
+    else
+    {
+        if (jo_core_master_wait_time() > JO_SCENE_BALANCE_WAIT && __jo_scene.slave_last >= 0)
+            next = JO_MIN(cut - 1, __jo_scene.slave_last);
+        balance->share = cut * JO_SCENE_SHARE_PARTS;
+    }
+    if (next >= 0)
+        balance->share = next * JO_SCENE_SHARE_PARTS + JO_SCENE_SHARE_CUT;
+    JO_ZERO(balance->calm);
+}
+
+/** @brief Move the share of the slave CPU from the balance of the CPUs in the frame that ends (see JO_SCENE_BALANCE_WAIT): by a
+ *  draw, over the draws that the CPU that gives does not see (the pieces seen of a long track are a few draws that follow
+ *  each other: by one draw at a time, the share took seconds to reach them). A draw given to the slave CPU that makes the
+ *  master CPU wait at once is bigger than what is left to balance (a piece next to the camera took most of the frame: the
+ *  share went up and down, one CPU drew it while the other one waited): cut between the CPUs. (By fixed parts of its polygons
+ *  moved from a frame to the next one, a few polygons next to the camera took 10 ms of a CPU or of the other one: the parts
+ *  never settled) */
+static void                         jo_scene_balance(void)
+{
+    const int                       draws = __jo_scene.reflection ? __jo_scene.draw_count : __jo_scene.plain_count;
+    const int                       max = draws * JO_SCENE_SHARE_PARTS;
+    const int                       idle = __jo_scene.cut ? JO_DIV_BY_2(jo_core_slave_idle_time() + __jo_scene.balance_idle) :
+                                           jo_core_slave_idle_time();
+    jo_core_balance * const         balance = &__jo_scene.balance;
+
+    __jo_scene.balance_idle = jo_core_slave_idle_time();
+    balance->share = JO_MIN(JO_MAX(balance->share, 0), max);
+    if (++balance->calm < JO_SCENE_BALANCE_FRAMES)
+        return;
+    if (__jo_scene.cut)
+    {
+        balance->given = false;
+        jo_scene_move_cut(draws - 1, idle);
+    }
+    else if (jo_core_master_wait_time() > JO_SCENE_BALANCE_WAIT && balance->share > 0)
+    {
+        if (balance->given)
+            balance->share -= JO_SCENE_SHARE_PARTS - JO_SCENE_SHARE_CUT;
+        else
+        {
+            if (__jo_scene.slave_last + 1 < balance->share / JO_SCENE_SHARE_PARTS)
+                balance->share = (__jo_scene.slave_last + 1) * JO_SCENE_SHARE_PARTS;
+            balance->share = JO_MAX(balance->share - JO_SCENE_SHARE_PARTS, 0);
+        }
+        balance->given = false;
+        JO_ZERO(balance->calm);
+    }
+    else if (idle > JO_SCENE_BALANCE_IDLE && balance->share < max)
+    {
+        if (__jo_scene.master_first > balance->share / JO_SCENE_SHARE_PARTS)
+            balance->share = __jo_scene.master_first * JO_SCENE_SHARE_PARTS;
+        balance->share += JO_SCENE_SHARE_PARTS;
+        balance->given = true;
+        JO_ZERO(balance->calm);
+    }
+    else
+        balance->given = false;
 }
 
 #endif
@@ -1374,16 +1573,24 @@ static void                         jo_scene_auto_distance(void)
     if (jo_core_get_late_frame_count() != __jo_scene.auto_late)
     {
         __jo_scene.auto_late = jo_core_get_late_frame_count();
-        far -= range / JO_3D_SCENE_AUTO_LATE_STEPS;
+        __jo_scene.auto_late_steps = __jo_scene.auto_since_late > JO_3D_SCENE_AUTO_CALM_FRAMES ? JO_3D_SCENE_AUTO_DOWN_STEPS :
+                                     JO_MAX(JO_DIV_BY_2(__jo_scene.auto_late_steps), JO_3D_SCENE_AUTO_LATE_STEPS);
+        JO_ZERO(__jo_scene.auto_since_late);
+        far -= range / __jo_scene.auto_late_steps;
         JO_ZERO(__jo_scene.auto_calm);
     }
-    else if (polygons > __jo_scene.auto_high)
+    else
     {
-        far -= range / JO_3D_SCENE_AUTO_DOWN_STEPS;
-        JO_ZERO(__jo_scene.auto_calm);
+        if (__jo_scene.auto_since_late <= JO_3D_SCENE_AUTO_CALM_FRAMES)
+            ++__jo_scene.auto_since_late;
+        if (polygons > __jo_scene.auto_high)
+        {
+            far -= range / JO_3D_SCENE_AUTO_DOWN_STEPS;
+            JO_ZERO(__jo_scene.auto_calm);
+        }
+        else if (polygons < __jo_scene.auto_low && ++__jo_scene.auto_calm > JO_3D_SCENE_AUTO_CALM_FRAMES)
+            far += range / JO_3D_SCENE_AUTO_UP_STEPS;
     }
-    else if (polygons < __jo_scene.auto_low && ++__jo_scene.auto_calm > JO_3D_SCENE_AUTO_CALM_FRAMES)
-        far += range / JO_3D_SCENE_AUTO_UP_STEPS;
     far = JO_MIN(JO_MAX(far, __jo_scene.auto_least), range);
     scale = jo_fixed_div(far, range);
     __jo_scene.far_distance = far;
@@ -1437,10 +1644,9 @@ static void                         jo_scene_pc_distances(void)
 }
 #endif
 
-void                                jo_3d_scene_draw(const int time)
+/** @brief Once per frame, before the instances are drawn: the camera, the draw distance, the fade */
+static void                         jo_scene_prepare(void)
 {
-    const int                       count = __jo_scene.reflection ? __jo_scene.draw_count : __jo_scene.plain_count;
-
 #ifdef JO_PC
     // (this computer is fast enough: no automatic distance then)
     if (__jo_scene.auto_least == 0 || __jo_pc_draw_distance() > 1 || __jo_pc_full_models())
@@ -1454,15 +1660,54 @@ void                                jo_3d_scene_draw(const int time)
     if (__jo_scene.fade_start > 0 && __jo_scene.far_distance > __jo_scene.fade_start)
         jo_scene_fade();
     __jo_scene.depth_bias = jo_3d_get_depth_bias();
+}
+
+void                                jo_3d_scene_draw_shared(void)
+{
+    const jo_scene_item             *item;
+    int                             first_seen;
+    int                             last_seen;
+    int                             seen;
+    int                             i;
+
+    jo_scene_prepare();
+    seen = jo_scene_cull(0, __jo_scene.plain_count, jo_3d_is_bounding_box_seen, &first_seen, &last_seen);
+    for (JO_ZERO(i); i < seen; ++i)
+    {
+        item = &__jo_scene.items[__jo_scene.seen[i]];
+        jo_3d_set_depth_bias(__jo_scene.depth_bias + item->depth_bias);
+        if (item->placed)
+        {
+            jo_3d_push_matrix();
+            jo_3d_translate_matrix_fixed(item->position.x, item->position.y, item->position.z);
+            jo_3d_rotate_matrix_y(item->yaw);
+        }
+        jo_3d_shared_mesh_draw(jo_scene_mesh(item));
+        if (item->placed)
+            jo_3d_pop_matrix();
+    }
+    jo_3d_set_depth_bias(__jo_scene.depth_bias);
+}
+
+void                                jo_3d_scene_draw(const int time)
+{
+    const int                       count = __jo_scene.reflection ? __jo_scene.draw_count : __jo_scene.plain_count;
+
+    jo_scene_prepare();
     // (the point lights are computed while the slave CPU draws)
 #ifdef JO_COMPILE_WITH_DUAL_CPU_SUPPORT
-    __jo_scene.slave_count = JO_MIN(__jo_scene.balance.share, count);
+    __jo_scene.slave_count = JO_MIN(__jo_scene.balance.share, count * JO_SCENE_SHARE_PARTS) / JO_SCENE_SHARE_PARTS;
+    __jo_scene.cut = JO_MIN(__jo_scene.balance.share, count * JO_SCENE_SHARE_PARTS) % JO_SCENE_SHARE_PARTS != 0;
+    __jo_scene.slave_last = -1;
+    __jo_scene.master_first = -1;
     if (__jo_scene.lit)
         jo_3d_point_lights_start_update();
+    jo_scene_begin_cut();
     jo_3d_slave_begin();
     jo_core_exec_on_slave(jo_scene_slave_draw);
 #else
     JO_ZERO(__jo_scene.slave_count);
+    __jo_scene.cut = false;
 #endif
     if (__jo_scene.lit)
         jo_3d_point_lights_update();
@@ -1507,9 +1752,10 @@ void                                jo_3d_scene_draw_glows(const jo_pos3D_fixed 
 void                                jo_3d_scene_draw_end(void)
 {
 #ifdef JO_COMPILE_WITH_DUAL_CPU_SUPPORT
+    jo_scene_draw_cut();
     jo_core_wait_for_slave();
     jo_3d_slave_end();
-    jo_core_balance_share(&__jo_scene.balance, __jo_scene.draw_count);
+    jo_scene_balance();
 #endif
 }
 
@@ -1569,6 +1815,8 @@ void                                jo_3d_scene_set_auto_draw_distance(const int
     __jo_scene.auto_high = polygons_high;
     __jo_scene.auto_low = polygons_low;
     __jo_scene.auto_late = jo_core_get_late_frame_count();
+    __jo_scene.auto_late_steps = JO_3D_SCENE_AUTO_DOWN_STEPS;
+    __jo_scene.auto_since_late = JO_3D_SCENE_AUTO_CALM_FRAMES + 1;
     JO_ZERO(__jo_scene.auto_calm);
 }
 

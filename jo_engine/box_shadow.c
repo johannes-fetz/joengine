@@ -39,6 +39,8 @@
 #include "jo/colors.h"
 #include "jo/vdp1_command_pipeline.h"
 #include "jo/sprites.h"
+#include "jo/vdp2_malloc.h"
+#include "jo/vdp2.h"
 #include "jo/math.h"
 #include "jo/list.h"
 #include "jo/3d.h"
@@ -113,6 +115,22 @@ jo_3d_box_shadow                    *jo_3d_create_soft_box_shadow(const jo_fixed
     if (shadow != JO_NULL)
         shadow->sprite = sprite_id;
     return (shadow);
+}
+
+void                                jo_3d_box_shadow_set_plain(jo_3d_box_shadow * const shadow, const jo_color color)
+{
+    unsigned int                    k;
+
+    for (JO_ZERO(k); k < shadow->mesh->data.polygon_count; ++k)
+    {
+        jo_3d_set_mesh_polygon_color(shadow->mesh, color, k);
+        shadow->mesh->data.attributes[k].draw_mode = JO_VDP1_COLOR_MODE_RGB | JO_VDP1_DIRECTION_DRAW_MODE(JO_VDP1_POLYGON);
+    }
+}
+
+void                                jo_3d_box_shadow_set_on_screens(jo_3d_box_shadow * const shadow)
+{
+    jo_3d_box_shadow_set_plain(shadow, JO_VDP2_SHADOW_COLOR);
 }
 
 void                                jo_3d_free_box_shadow(jo_3d_box_shadow * const shadow)

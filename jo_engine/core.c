@@ -120,6 +120,8 @@ void                                        __jo_time_vblank(void);
 void                                        __jo_vdp2_set_tv_display(const bool on);
 #ifdef JO_COMPILE_WITH_3D_SUPPORT
 void                                        __jo_3d_end_frame(void);
+void                                        __jo_3d_frame_started(void);
+void                                        __jo_3d_frame_computed(void);
 # ifdef JO_COMPILE_WITH_DUAL_CPU_SUPPORT
 void                                        __jo_3d_shared_stop(void);
 # endif
@@ -509,6 +511,37 @@ void                                        __jo_core_restore_scu_mask(void)
     JO_SCU_IMS = JO_BIOS_SCU_IMS;
 }
 
+/** @brief The division unit of the code that an interrupt stops: it can be waiting for a quotient (jo_fixed_div_start()), and a division of the interrupt or
+ *  jo_cpu_pause() (a wait for the B-bus) replaces it
+ */
+typedef struct
+{
+    int                                     divisor;
+    int                                     high;
+    int                                     quotient;
+}                                           jo_core_division;
+
+static  __jo_force_inline void              jo_core_save_division(jo_core_division * const division)
+{
+    // Reading the quotient waits for the end of a division in progress
+    division->quotient = JO_SH2_DVDNTL;
+    division->divisor = JO_SH2_DVSR;
+    division->high = JO_SH2_DVDNTH;
+}
+
+static  __jo_force_inline void              jo_core_restore_division(const jo_core_division * const division)
+{
+    // The quotient can only be written by a division: quotient / 1
+    JO_SH2_DVSR = 1;
+    JO_SH2_DVDNTH = division->quotient < 0 ? -1 : 0;
+    JO_SH2_DVDNTL = division->quotient;
+    // Wait for the end of the division
+    (void)JO_SH2_DVDNTL;
+    // Remainder (or high part of a dividend not yet complete) and divisor
+    JO_SH2_DVDNTH = division->high;
+    JO_SH2_DVSR = division->divisor;
+}
+
 /** @brief VBLANK-IN interrupt handler
  *  @remarks Applies the VDP2 registers, displays the last VDP1 command table, calls the VBLANK callbacks and requests the peripheral data
  *  @remarks The division unit is saved and restored: the interrupted code can be waiting for a quotient (jo_fixed_div_start())
@@ -516,9 +549,7 @@ void                                        __jo_core_restore_scu_mask(void)
  */
 static void __attribute__((interrupt_handler)) jo_core_vblank_in_handler(void)
 {
-    int                                     divisor;
-    int                                     high;
-    int                                     quotient;
+    jo_core_division                        division;
 
 #if defined(JO_CORE_EXCEPTION_SCREEN) && defined(JO_COMPILE_WITH_DUAL_CPU_SUPPORT)
     // A CPU exception of the slave CPU stopped it: its error screen (the master CPU can be waiting for one of its jobs)
@@ -529,10 +560,7 @@ static void __attribute__((interrupt_handler)) jo_core_vblank_in_handler(void)
     if (__jo_core_vblank_count - __jo_core_last_synch_vblank > JO_CORE_WATCHDOG_SECONDS * 60)
         jo_core_watchdog_screen(JO_NULL, JO_NULL);
 #endif
-    // Reading the quotient waits for the end of a division in progress
-    quotient = JO_SH2_DVDNTL;
-    divisor = JO_SH2_DVSR;
-    high = JO_SH2_DVDNTH;
+    jo_core_save_division(&division);
     ++__jo_core_vblank_count;
     // (not during a copy of the slave CPU by the SCU DMA, the callbacks too)
     __jo_bus_begin();
@@ -549,15 +577,7 @@ static void __attribute__((interrupt_handler)) jo_core_vblank_in_handler(void)
     __jo_bus_end();
     // Requests the SMPC status and the peripheral data (like the Sega libraries, during the VBLANK)
     __jo_smpc_vblank_in();
-    // The quotient can only be written by a division: quotient / 1
-    JO_SH2_DVSR = 1;
-    JO_SH2_DVDNTH = quotient < 0 ? -1 : 0;
-    JO_SH2_DVDNTL = quotient;
-    // Wait for the end of the division
-    quotient = JO_SH2_DVDNTL;
-    // Remainder (or high part of a dividend not yet complete) and divisor
-    JO_SH2_DVDNTH = high;
-    JO_SH2_DVSR = divisor;
+    jo_core_restore_division(&division);
     // The SCU masked its interrupts when this one was taken
     __jo_core_restore_scu_mask();
 }
@@ -567,9 +587,13 @@ static void __attribute__((interrupt_handler)) jo_core_vblank_in_handler(void)
  */
 static void __attribute__((interrupt_handler)) jo_core_vblank_out_handler(void)
 {
+    jo_core_division                        division;
+
+    jo_core_save_division(&division);
     __jo_bus_begin();
     __jo_vdp1_vblank_out();
     __jo_bus_end();
+    jo_core_restore_division(&division);
     // The SCU masked its interrupts when this one was taken
     __jo_core_restore_scu_mask();
 }
@@ -628,6 +652,9 @@ void                                        __jo_core_synch(void)
         jo_core_watchdog_screen(corrupt, previous);
 #endif
 
+#ifdef JO_COMPILE_WITH_3D_SUPPORT
+    __jo_3d_frame_computed();
+#endif
     // (the VDP2 scroll and rotation parameters of the frame: with the number of the frame, before it changes)
     __jo_vdp2_end_frame();
     __jo_vdp1_end_frame();
@@ -695,6 +722,9 @@ void                                        __jo_core_synch(void)
     }
     __jo_core_last_synch_vblank = __jo_core_vblank_count;
     __jo_vdp1_frame_start();
+#ifdef JO_COMPILE_WITH_3D_SUPPORT
+    __jo_3d_frame_started();
+#endif
     // The inputs of the new frame
     __jo_input_frame_start();
 }

@@ -88,6 +88,9 @@ static int				__jo_sprite_id = -1;
 /** @brief The widest texture in the size word of a VDP1 command (the width by 8 on 6 bits) */
 # define JO_SPRITE_MAX_WIDTH                (504)
 
+/** @brief The smallest texture, for a color lookup table alone (see jo_sprite_add_lut()) */
+# define JO_SPRITE_LUT_WIDTH                (8)
+
 /** @brief Bytes of the pixels of a texture: pixels x 4 >> color mode (JO_VDP1_TEXTURE_SIZE_SHIFT_xxx, 0 to 3)
  *  @param pixels Width x height
  *  @param color_mode Shift of its color mode
@@ -430,6 +433,15 @@ void                        jo_lut_add_light(jo_color * const lut, const jo_colo
         lut[i] = (jo_color)((colors[i] & JO_COLOR_SATURN_MSB) | jo_lut_lit_channel(colors[i], 0, r) |
                             jo_lut_lit_channel(colors[i], JO_LUT_CHANNEL_BITS, g) |
                             jo_lut_lit_channel(colors[i], JO_MULT_BY_2(JO_LUT_CHANNEL_BITS), b));
+}
+
+jo_color                    *jo_sprite_add_lut(const jo_color * const colors)
+{
+    static const unsigned char  pixels[JO_SPRITE_LUT_WIDTH / 2] __attribute__((aligned(4))) = {0};
+    int                     id;
+
+    id = jo_sprite_add_4bits_lut(pixels, JO_SPRITE_LUT_WIDTH, 1, colors);
+    return (id < 0 ? JO_NULL : jo_sprite_get_lut(id));
 }
 
 int                         jo_sprite_add_4bits_lut(const unsigned char * const pixels, const unsigned short width, const unsigned short height,

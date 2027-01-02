@@ -304,6 +304,14 @@ int     jo_sprite_add_8bits_image(const jo_img_8bits * const img);
 int     jo_sprite_add_4bits_lut(const unsigned char * const pixels, const unsigned short width, const unsigned short height,
                                 const jo_color * const lut);
 
+/** @brief Add a color lookup table alone in the VDP1 VRAM: other colors for a 16 colors texture (jo_sprite_set_lut()), the colors of a
+ *  mirror for each object (jo_3d_share_mesh_environment_mirror())
+ *  @param colors The 16 colors (see jo_sprite_add_4bits_lut()), to write again at any time in the table returned
+ *  @return The table in the VRAM, JO_NULL if failed
+ *  @remarks It takes a sprite (64 bytes of VRAM), the last one added: freed like the other ones (jo_sprite_free_from())
+ */
+jo_color                        *jo_sprite_add_lut(const jo_color * const colors);
+
 /** @brief Add the shape of something as a sprite of one color
  *  @param pixels 2 pixels per byte (the left pixel in the high bits): 1 in the shape, 0 out of it
  *  @param width Width (multiple of 8)

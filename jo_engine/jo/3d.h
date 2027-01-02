@@ -2531,8 +2531,7 @@ bool                                jo_3d_set_texture_subdivision(const int spri
 
 /** @brief Add finer tiles to the tiles of a texture (see jo_3d_set_texture_subdivision()): 8 x 8 and 16 x 16 tiles, for the parts
  *  of its polygons cut in 4 x 4 parts that cross the near plane, go very far outside of the screen, are big and partly out
- *  of the screen, or still distorted by the perspective. The last tile of a part through the near plane, or with its lines
- *  pulled in to the screen (VDP1 time), is drawn whole on what is seen of it (the VDP1 can't start a texture at any column):
+ *  of the screen, or still distorted by the perspective. The last tile of a part through the near plane is drawn whole on what is seen of it (the VDP1 can't start a texture at any column):
  *  its texture is squeezed by up to a tile, 8 texels of a 32 x 32 texture with the 4 x 4 tiles, 2 with the 16 x 16 tiles.
  *  For a texture magnified near the camera (texels of more than about 10 pixels: a texture of a few texels on a big wall,
  *  a big floor)
@@ -2590,15 +2589,13 @@ bool                                jo_3d_set_texture_bands_turned(const int spr
  */
 void                                jo_3d_set_texture_grid(const int sprite_id, const int cell);
 
-/** @brief Like jo_3d_set_texture_subdivision(), but only the polygons that cross the near plane (or go very far outside of
- *  the screen) are drawn in parts: a model already cut in small quads when it was made keeps its quads as they are,
- *  the parts of a quad next to a whole quad overlapped it
+/** @brief Like jo_3d_set_texture_subdivision(), but the parts of a polygon cut for the perspective of its texture keep the sort
+ *  key of the whole polygon: for a model whose polygons are already in the right order (made of small quads, a lamp against a
+ *  ceiling); the polygons that cross the near plane, or are big and mostly out of the screen, are sorted by parts
  *  @param sprite_id Texture (see jo_3d_set_texture_subdivision())
  *  @return true if the tiles were created
- *  @remarks Only for quads shorter than the camera is near (a wall of cells of 1 m the camera stays 1 m away from): these
- *  quads are never cut for the perspective of their texture. On longer quads (the bay of a facade, 8 m) the texture is
- *  drawn without perspective next to the camera: the lines of a window or of bricks bend, its parts are not the same
- *  size. Use jo_3d_set_texture_subdivision() for them (jo_mesh.py stops on such a model, see check_perspective())
+ *  @remarks The texture is corrected as with jo_3d_set_texture_subdivision(). Big polygons that other objects stand on or
+ *  against: jo_3d_set_texture_subdivision() (each part with its own depth)
  */
 bool                                jo_3d_set_texture_subdivision_near_only(const int sprite_id);
 
@@ -2613,8 +2610,8 @@ void                                jo_3d_set_texture_subdivision_depth(const in
 /** @brief Distortion of a texture over which its polygons are drawn in parts (see jo_3d_set_texture_subdivision()): a
  *  pattern with straight lines (a tiled floor) shows the distortion more, the lines bend where a part meets a whole polygon
  *  @param sprite_id Texture (see jo_3d_set_texture_subdivision())
- *  @param pixels Distortion (pixels on the screen, 1 to 255), 0: the default (8). 4: the lines of a tiled floor stay
- *  straight; about 1 ms more for each CPU in a room of a level (more polygons drawn in parts)
+ *  @param pixels Distortion (pixels on the screen, 1 to 255), 0: the default (4 pixels, up to 8 by itself when the CPUs
+ *  have little time left, up to 12 when the frame is late: the texture glides, it never jumps). A value set here doesn't change with the load
  */
 void                                jo_3d_set_texture_subdivision_error(const int sprite_id, const int pixels);
 
@@ -3015,6 +3012,55 @@ bool                                jo_3d_set_mesh_all_polygons_environment(jo_3
  *  plane, its back face: its tile
  */
 bool                                jo_3d_set_mesh_environment_smooth(jo_3d_mesh * const mesh, const bool smooth);
+
+/** @brief Mirror: the polygons set by jo_3d_set_mesh_polygon_environment() or jo_3d_set_mesh_all_polygons_environment() show the exact
+ *  part of a picture of the surroundings that their corners reflect (chrome, a paint like a mirror): a horizon goes on from a polygon
+ *  to the next one, and the picture slides on the object when it turns
+ *  @param mesh Mesh (in place of jo_3d_set_mesh_environment(); the normals of its polygons are computed)
+ *  @param sprite_id The picture of a mirror ball seen from the front (see jo_3d_set_mesh_environment()), of 16 colors with its color
+ *  lookup table (jo_sprite_add_4bits_lut()): 64 pixels wide at most, an even number of lines. More lines: a sharper horizon
+ *  @return false if the picture is not one of these, or out of memory (16 bytes per point) or of VDP1 VRAM (17 times the picture:
+ *  64 x 128, 68 KB)
+ *  @remarks The tint of the mirror is in the color lookup table of its own copy of the picture: jo_3d_get_mesh_environment_sprite(),
+ *  then jo_sprite_get_lut(). 32 bytes to write for another paint
+ *  @remarks The details that the mirror hides (lamps, doors): a second mesh in the same place with these details only, drawn with a depth
+ *  bias a little nearer (jo_3d_set_depth_bias()). Where they are dark (glass, lamps), sort the polygons of the mirror on their farthest
+ *  corner and the ones of the details on their nearest one: a mirror covers a pixel more than its edge, a dotted line on the next part
+ *  @remarks Its picture and its colors: Compiler/COMMON/jo_environment.py (a mirror, or a paint under a thick varnish)
+ */
+bool                                jo_3d_set_mesh_environment_mirror(jo_3d_mesh * const mesh, const int sprite_id);
+
+/** @brief A mirror that shows the picture of another one, in other colors: many objects for the VRAM of one picture (the cars of a race,
+ *  the levels of detail of an object)
+ *  @param mesh Mesh (then jo_3d_set_mesh_polygon_environment() or jo_3d_set_mesh_all_polygons_environment(), as for
+ *  jo_3d_set_mesh_environment_mirror())
+ *  @param from A mesh with its mirror (jo_3d_set_mesh_environment_mirror())
+ *  @param lut The colors: a color lookup table of 16 entries in the VDP1 VRAM (jo_sprite_get_lut()), JO_NULL: the ones of the picture
+ *  @return false if the other mesh has no mirror, or out of memory (16 bytes per point)
+ *  @remarks A mesh is drawn by one CPU at a time: a mesh of its own for each object when both draw them (jo_3d_slave_mesh_draw())
+ */
+bool                                jo_3d_share_mesh_environment_mirror(jo_3d_mesh * const mesh, const jo_3d_mesh * const from,
+                                                                        const jo_color * const lut);
+
+/** @brief The sprite that the polygons of an environment map show (its tiles, or the strips of a mirror)
+ *  @param mesh Mesh
+ *  @return The sprite, -1 if the mesh has no environment map
+ */
+int                                 jo_3d_get_mesh_environment_sprite(const jo_3d_mesh * const mesh);
+
+/** @brief A polygon keeps its texture (or its color) and shines: the environment map of its mesh is added to it, like the varnish
+ *  over the paint of a car. What is drawn in the texture (lamps, doors, a livery) is seen under the reflection
+ *  @param mesh Mesh with an environment map of 32768 colors (see jo_3d_set_mesh_environment()): smooth from now on (see
+ *  jo_3d_set_mesh_environment_smooth())
+ *  @param index Polygon
+ *  @return false if the mesh has no environment map of 32768 colors, or out of memory (4 bytes per point, 1 per polygon)
+ *  @remarks The colors of the picture are added to the texture: 16 on a channel leaves it as it is, more lights it, less darkens it
+ *  @remarks No polygon and no pixel more for the VDP1: the reflection is in the gouraud of the polygon (it replaces its own gouraud
+ *  colors and its light). It is read at its vertices: round the shape where the reflection has to move
+ *  @remarks The light added stops at 31 on the brightest texel of the polygons around a point: a texture that leaves room under 31
+ *  shines more
+ */
+bool                                jo_3d_set_mesh_polygon_varnish(jo_3d_mesh * const mesh, const unsigned int index);
 
 /** @brief The most shapes mixed at once (see jo_3d_mix_mesh_shapes()) */
 # define JO_3D_MAX_MIXED_SHAPES             (6)

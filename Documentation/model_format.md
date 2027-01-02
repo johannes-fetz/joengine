@@ -137,7 +137,7 @@ Flags (`jo_3d_material.flags`): the bits 0 to 15 belong to the engine, the bits 
 | 9 | `JO_3D_MATERIAL_END_CODES` | `jo_end_codes 1` | The texture stops each line after its last visible pixel (`jo_sprite_add_end_codes()`) |
 | 10 | `JO_3D_MATERIAL_MIPMAPS` | `jo_mipmaps 1` | Smaller copies of the texture far away (`jo_3d_set_texture_mipmaps()`); a polygon seen on its edge (a pillar from the side) drawn in the mean color of the texture instead of reading all of it on each line |
 | 11 | `JO_3D_MATERIAL_SUBDIVISION` | `jo_subdivision 1` | The polygons near the camera are drawn in parts (`jo_3d_set_texture_subdivision()`) |
-| 12 | `JO_3D_MATERIAL_SUBDIVISION_NEAR` | `jo_subdivision 2` | Only the polygons that cross the near plane are drawn in parts (`jo_3d_set_texture_subdivision_near_only()`) |
+| 12 | `JO_3D_MATERIAL_SUBDIVISION_NEAR` | `jo_subdivision 2` | The polygons near the camera are drawn in parts, sorted with the whole polygon (`jo_3d_set_texture_subdivision_near_only()`) |
 | 16 to 31 | `JO_3D_MATERIAL_USER(N)` | `jo_user N [N...]` | Flags of the program (N from 0 to 15) |
 
 `jo_lut 1` has no flag: it changes the format of the embedded texture (`TIMG`).

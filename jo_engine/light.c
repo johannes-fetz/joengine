@@ -66,7 +66,7 @@
 #define JO_POINT_LIGHT_CELL                 (64)
 /** @brief ...and at most this many on a side (a bigger mesh: bigger cells) */
 #define JO_POINT_LIGHT_GRID_SIDE            (32)
-/** @brief The brightest texels of the textures read (an RGB texture is read once, see jo_point_light_brightest()) */
+/** @brief The brightest texels of the textures read (an RGB texture is read once, see __jo_3d_brightest_texel()) */
 #define JO_POINT_LIGHT_TEXTURE_CACHE        (16)
 /** @brief The light of a face lit at a grazing angle (x 256: 0.15): a little light on the floor along a wall */
 #define JO_POINT_LIGHT_GRAZING              (38)
@@ -816,6 +816,8 @@ static void                         jo_point_light_apply(jo_point_light * const 
             for (i = 0, e = entries; i < l->mesh_near[m]; ++i, ++e)
             {
                 p = &__jo_point_light_polygons[e->polygon];
+                // (in a register: in a game whose lights never change, GCC 16 reads its field through macl, mov.w @(16,macl), refused by the assembler)
+                __asm__("" : "+r" (p));
                 if (e->detail != JO_POINT_LIGHT_NO_DETAIL && p->detail != JO_POINT_LIGHT_NO_DETAIL)
                     jo_point_light_apply_detail(l->details[e->detail], __jo_point_light_shade_grids[p->detail].sums, detail_change);
             }
@@ -1159,7 +1161,7 @@ static bool                         jo_point_light_own_tables(jo_3d_mesh * const
 
 /** @brief The brightest texel of a polygon on each channel (5 bits): the gouraud added to it stays at most 31 (see
  *  JO_POINT_LIGHT_GOURAUD_TOP). An RGB texture is read once (a cache of the last ones read) */
-static void                         jo_point_light_brightest(const jo_3d_polygon_attribute * const a, unsigned char * const brightest)
+void                                __jo_3d_brightest_texel(const jo_3d_polygon_attribute * const a, unsigned char * const brightest)
 {
     const unsigned short            *texel;
     unsigned short                  address;
@@ -1989,7 +1991,7 @@ static int                          jo_point_light_polygon_index(const int mesh,
         p->sum[j][1] = (int)(((unsigned int)((table[j] >> 5) & 31) << 16) + JO_POINT_LIGHT_HALF_LEVEL);
         p->sum[j][2] = (int)(((unsigned int)((table[j] >> 10) & 31) << 16) + JO_POINT_LIGHT_HALF_LEVEL);
     }
-    jo_point_light_brightest(&__jo_point_light_meshes[mesh]->data.attributes[k], p->top);
+    __jo_3d_brightest_texel(&__jo_point_light_meshes[mesh]->data.attributes[k], p->top);
     for (j = 0; j < 3; ++j)
         p->top[j] = (unsigned char)JO_MIN(31, JO_POINT_LIGHT_GOURAUD_TOP - p->top[j]);
     jo_memset(p->dynamic, 0, sizeof(p->dynamic));

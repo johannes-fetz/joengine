@@ -105,6 +105,20 @@ static __jo_force_inline void       jo_3d_box_shadow_set_screen_doors(jo_3d_box_
     shadow->screen_doors = screen_doors;
 }
 
+/** @brief A box shadow (jo_3d_create_box_shadow()) in one color, opaque: the cheapest one (the VDP1 does not read the ground under it), and no stripe on
+ *  a ground drawn by the VDP1 (the darkened shadow darkens twice the pixels that the lines of a slanted quad draw twice)
+ *  @param shadow A hard shadow
+ *  @param color Its color (the dark of the ground)
+ */
+void                                jo_3d_box_shadow_set_plain(jo_3d_box_shadow * const shadow, const jo_color color);
+
+/** @brief A box shadow (jo_3d_create_box_shadow()) on a ground drawn by the VDP2 (a plane of RBG0, a scrolling screen): it darkens the
+ *  screens of jo_vdp2_enable_shadow() under it, the VDP1 alone darkens only what it drew itself
+ *  @param shadow A hard shadow
+ *  @remarks Behind the objects that stand on it: a depth bias (jo_3d_set_depth_bias()) around jo_3d_box_shadow_draw()
+ */
+void                                jo_3d_box_shadow_set_on_screens(jo_3d_box_shadow * const shadow);
+
 /** @brief Free a box shadow
  *  @param shadow Shadow
  */

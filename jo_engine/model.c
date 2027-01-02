@@ -2609,6 +2609,27 @@ void                                        jo_3d_model_free_livery(jo_3d_model_
     JO_ZERO(livery->polygon_count);
 }
 
+void                                        jo_3d_model_write_colors(const jo_3d_model * const model, const int first, const jo_color * const colors,
+                                                                     const int count)
+{
+    jo_color                                *table;
+    unsigned int                            k;
+
+#ifdef JO_DEBUG
+    if (model == JO_NULL || colors == JO_NULL || first < 1 || count < 0 || first + count > JO_PALETTE_SUBPALETTE_COLORS)
+    {
+        jo_core_error("%d colors from %d: 1 to %d", count, first, JO_PALETTE_SUBPALETTE_COLORS - 1);
+        return;
+    }
+#endif
+    for (JO_ZERO(k); k < model->texture_count; ++k)
+    {
+        table = model->textures[k] < 0 ? JO_NULL : jo_sprite_get_lut(model->textures[k]);
+        if (table != JO_NULL)
+            jo_memcpy(table + first, colors, count * sizeof(*colors));
+    }
+}
+
 bool                                        jo_3d_model_set_environment(jo_3d_model * const model, const int sprite_id, const int tiles,
                                                                         const unsigned int material_flags)
 {
@@ -2626,6 +2647,34 @@ bool                                        jo_3d_model_set_environment(jo_3d_mo
         // (a material out of the table: none, as jo_3d_model_set_attributes())
         if (model->polygon_materials[k] < model->material_count && (model->materials[model->polygon_materials[k]].flags & material_flags))
             jo_3d_set_mesh_polygon_environment(mesh, k);
+    return (true);
+}
+
+bool                                        jo_3d_model_share_mirror(jo_3d_model * const model, const jo_3d_mesh * const from, const jo_color * const lut,
+                                                                     const unsigned int material_flags)
+{
+    unsigned int                            k;
+
+    if (model == JO_NULL || !jo_3d_share_mesh_environment_mirror(model->mesh, from, lut))
+        return (false);
+    if (model->materials == JO_NULL || model->polygon_materials == JO_NULL)
+        return (true);
+    for (JO_ZERO(k); k < model->mesh->data.polygon_count; ++k)
+        if (model->polygon_materials[k] < model->material_count && (model->materials[model->polygon_materials[k]].flags & material_flags))
+            jo_3d_set_mesh_polygon_environment(model->mesh, k);
+    return (true);
+}
+
+bool                                        jo_3d_model_set_varnish(jo_3d_model * const model, const unsigned int material_flags)
+{
+    unsigned int                            k;
+
+    if (model == JO_NULL || model->materials == JO_NULL || model->polygon_materials == JO_NULL)
+        return (false);
+    for (JO_ZERO(k); k < model->mesh->data.polygon_count; ++k)
+        if (model->polygon_materials[k] < model->material_count && (model->materials[model->polygon_materials[k]].flags & material_flags) &&
+            !jo_3d_set_mesh_polygon_varnish(model->mesh, k))
+            return (false);
     return (true);
 }
 

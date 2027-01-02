@@ -47,7 +47,7 @@ CPU.
 | Fog | Distance, night, a short draw distance | A gouraud table per polygon in the fog | `jo_3d_set_fog()`; `demo - 3D fog` |
 | Glow | The halo of a lamp, a neon, a window, a lens flare | Little (up to 15 on the screen, drawn by the VDP2 or in the transparency layer) | `glow.h`; `demo - 3D dynamic lights` |
 | Light trail | The lights of a car at night, a missile, a sword | The pixels of its ribbon (VDP1) | `light_trails.h`; `demo - 3D racing effects` |
-| Shadow of an object | A car, a crate, a character on flat ground | 1 or 2 polygons | `box_shadow.h` |
+| Shadow of an object | A car, a crate, a character on flat ground | 1 or 2 polygons | `box_shadow.h` (on a ground of the VDP2: `jo_3d_box_shadow_set_on_screens()`) |
 | Environment map | Chrome, the paint of a car, a liquid metal that changes its shape | As a texture; smooth (`jo_3d_set_mesh_environment_smooth()`): more CPU time per polygon | `jo_3d_set_mesh_environment()`, `jo_3d_mix_mesh_shapes()`; `demo - environment mapping`, `demo - 3D chrome` |
 | Bump mapping | The relief of a texture under the light of the engine | The colors of a bank per polygon, not its pixels | `bump.h`; `demo - 3D bump mapping` |
 | Point light that stays where it is | A lamp of a level that is not baked: switched, flickering, pulsing, with shadows | Computed once; then about 20 microseconds per polygon whose light changes | `light.h` |

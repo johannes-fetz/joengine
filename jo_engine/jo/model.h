@@ -142,8 +142,8 @@ extern "C" {
 # define JO_3D_MATERIAL_MIPMAPS                 (1 << 10)
 /** @brief Material: the polygons near the camera are drawn in parts (jo_3d_set_texture_subdivision()) */
 # define JO_3D_MATERIAL_SUBDIVISION             (1 << 11)
-/** @brief Material: only the polygons that cross the near plane are drawn in parts (jo_3d_set_texture_subdivision_near_only(),
- *  MTL: jo_subdivision 2) */
+/** @brief Material: drawn in parts near the camera, the parts sorted with the whole polygon
+ *  (jo_3d_set_texture_subdivision_near_only(), MTL: jo_subdivision 2) */
 # define JO_3D_MATERIAL_SUBDIVISION_NEAR        (1 << 12)
 /** @brief Material: the VDP1 reads every other texel of a texture drawn smaller than it is (JO_VDP1_HIGH_SPEED_SHRINK,
  *  MTL: jo_high_speed_shrink 1; all the textures: jo_3d_set_high_speed_shrink()) */
@@ -418,6 +418,18 @@ void                                        jo_3d_model_take_off_livery(jo_3d_mo
  */
 void                                        jo_3d_model_free_livery(jo_3d_model_livery * const livery);
 
+/** @brief Write the same colors in the color lookup table of each 16 colors texture of a model: a car painted again, a uniform. Its
+ *  generator keeps the same places for the paint in all the tables. No texture to copy, at any time
+ *  @param model Model
+ *  @param first The first place to write (1 to 15: the color 0 is transparent)
+ *  @param colors The colors
+ *  @param count Colors to write
+ *  @remarks The textures are shared by their name: the other models that use them change too. A model in many colors at once: see
+ *  jo_3d_model_make_livery()
+ */
+void                                        jo_3d_model_write_colors(const jo_3d_model * const model, const int first, const jo_color * const colors,
+                                                                     const int count);
+
 /** @brief Environment map on the polygons of a model whose material has a flag (the paint and the glass of a car, see
  *  jo_3d_set_mesh_environment())
  *  @param model Model
@@ -430,6 +442,25 @@ void                                        jo_3d_model_free_livery(jo_3d_model_
  */
 bool                                        jo_3d_model_set_environment(jo_3d_model * const model, const int sprite_id, const int tiles,
                                                                         const unsigned int material_flags);
+
+/** @brief Mirror on the polygons of a model whose material has a flag, its picture shared with another mirror (see
+ *  jo_3d_share_mesh_environment_mirror())
+ *  @param model Model
+ *  @param from A mesh with its mirror (jo_3d_set_mesh_environment_mirror())
+ *  @param lut Its colors (a color lookup table in the VDP1 VRAM: jo_sprite_get_lut()), JO_NULL: the ones of the picture
+ *  @param material_flags Flags of the materials (see jo_3d_model_set_environment())
+ *  @return false if the model is JO_NULL, the other mesh has no mirror, or out of memory
+ */
+bool                                        jo_3d_model_share_mirror(jo_3d_model * const model, const jo_3d_mesh * const from, const jo_color * const lut,
+                                                                     const unsigned int material_flags);
+
+/** @brief Varnish on the polygons of a model whose material has a flag: their textures stay, the environment map of the model is added
+ *  to them (see jo_3d_set_mesh_polygon_varnish())
+ *  @param model Model with an environment map (see jo_3d_model_set_environment(), its material_flags 0: only varnish)
+ *  @param material_flags Flags of the materials (see jo_3d_model_set_environment())
+ *  @return false if the model is JO_NULL or has no materials, or if a polygon can't be varnished
+ */
+bool                                        jo_3d_model_set_varnish(jo_3d_model * const model, const unsigned int material_flags);
 
 #ifdef JO_COMPILE_WITH_FS_SUPPORT
 
