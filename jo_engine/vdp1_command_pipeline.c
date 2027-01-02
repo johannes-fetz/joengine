@@ -505,12 +505,18 @@ static  __jo_force_inline bool          jo_vdp1_dma_busy(void)
 #endif
 }
 
-/** @brief Start the SCU DMA, its registers written (between jo_bus_begin_copy() and jo_bus_end_copy()) */
+/** @brief Start the SCU DMA, its registers written (between jo_bus_begin_copy() and jo_bus_end_copy())
+ *  @remarks Not interrupted: a VBLANK interrupt between the end cleared and the start waited forever (see __jo_bus_begin()) for the end of a copy that
+ *  the code it interrupted had not started yet: the game froze, at random, in a video or a loading
+ */
 static  __jo_force_inline void          jo_vdp1_dma_start(void)
 {
+    const unsigned int                  sr = __jo_core_disable_interrupts();
+
     JO_SCU_IST = ~(unsigned int)JO_SCU_INT_DMA0_END;
     JO_SHARED(__jo_vdp1_dma_started) = true;
     JO_SCU_DMA_ENABLE(JO_VDP1_SCU_DMA_LEVEL) = JO_SCU_DMA_ENABLE_START;
+    __jo_core_restore_interrupts(sr);
 }
 
 /** @brief The number of this CPU: 1 for the slave CPU (its stack is in the first 16 KB of the high work RAM) */
@@ -615,6 +621,22 @@ static bool                             jo_vdp1_is_drawing_finished(void)
     finished = (JO_VDP1_EDSR & JO_VDP1_EDSR_CURRENT_END) != 0;
     __jo_bus_end();
     return (finished);
+}
+
+/** @brief Can the VDP1 still read a command table? Not when it finished its drawing, nor when it already draws the other table
+ *  @param table VRAM offset of the table (JO_VDP1_TABLE_A_OFFSET or JO_VDP1_TABLE_B_OFFSET)
+ */
+static bool                             jo_vdp1_may_read_table(const unsigned int table)
+{
+    unsigned int                        command;
+    bool                                finished;
+
+    __jo_bus_begin();
+    finished = (JO_VDP1_EDSR & JO_VDP1_EDSR_CURRENT_END) != 0;
+    command = (unsigned int)JO_VDP1_COPR << JO_VDP1_LINK_SHIFT;
+    __jo_bus_end();
+    // (before the table A: the jump, its table is not known yet)
+    return (!finished && (command < JO_VDP1_TABLE_A_OFFSET || (command < JO_VDP1_TABLE_B_OFFSET) == (table == JO_VDP1_TABLE_A_OFFSET)));
 }
 
 /** @brief TVMR of the screen mode (without the VBLANK erase) */
@@ -1930,14 +1952,16 @@ static void                             jo_vdp1_send_frame(void *argument)
         JO_HARDWARE_WAIT();
 
     // 1-cycle mode: the table we are about to fill may still be read by the VDP1 if the jump to the
-    // other table was changed after the VDP1 started this field: wait for the end of
-    // the current drawing (or for the next field).
+    // other table was changed after the VDP1 started this field: wait until it draws the other table, for the end of
+    // the current drawing or for the next field.
+    // (not for the end of the drawing of the other table: a frame that missed its VBLANK gave this wait to the slave CPU in
+    // the next frame, which missed it too, and the 3D of the slave CPU started several ms late in all the next ones)
     // Manual change mode: the jump changes only when the VDP1 doesn't draw (see __jo_vdp1_vblank()), the VDP1 never
     // reads this table again
     if (!JO_VDP1_MANUAL_CHANGE)
     {
         field = JO_SHARED(__jo_vdp1_flip_field);
-        while (!jo_vdp1_is_drawing_finished() && JO_SHARED(__jo_vdp1_vblank_fields) == field)
+        while (jo_vdp1_may_read_table(JO_SHARED(__jo_vdp1_next_table)) && JO_SHARED(__jo_vdp1_vblank_fields) == field)
             JO_HARDWARE_WAIT();
     }
     jo_profile_end(JO_PROFILE_VDP1_WAIT);
