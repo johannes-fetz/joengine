@@ -49,9 +49,14 @@ static  __jo_force_inline bool uses_layer(const int m)
 #define TILE                (64)
 #define GRID                (6)         /* tiles from -GRID to GRID - 1 */
 #define POOL_DEPTH          (56)
+/* The pools are under the floor: drawn a tile farther in the sort (a wall of a pool showed over the floor next to it) */
+#define POOL_DEPTH_BIAS     (TILE)
 #define WATER_Y             (0)         /* the water surface: at the level of the floor (nothing of the floor in front of it) */
 #define COLUMN_HALF         (16)
 #define COLUMN_HEIGHT       (176)
+/* Distortion of the bricks of the columns (pixels on the screen) over which a face is drawn in parts: their joints are
+   straight lines, with the default of the engine (8) the joints of a narrow face lean from an edge to the other */
+#define COLUMN_DISTORTION   (4)
 /* The halos: above the top of the columns, drawn in front of their own column (its mask) */
 #define HALO_HEIGHT         (COLUMN_HEIGHT + 14)
 #define HALO_SCALE          (2)
@@ -241,13 +246,20 @@ static void                 create_meshes(void)
     static jo_color         *flame_images[FLAME_FRAMES] = { tex_flame0, tex_flame1, tex_flame2, tex_flame3 };
     int                     i;
     int                     k;
+    int                     bricks;
 
     floor_mesh = jo_3d_create_mesh_from_vertices(floor_quads.count, floor_vertices);
     jo_3d_set_mesh_texture(floor_mesh, jo_sprite_add_rgb(tex_floor, TEX_FLOOR_W, TEX_FLOOR_H));
     pool_mesh = jo_3d_create_mesh_from_vertices(pool_quads.count, pool_vertices);
     jo_3d_set_mesh_texture(pool_mesh, jo_sprite_add_rgb(tex_pool, TEX_POOL_W, TEX_POOL_H));
+    // The floor is under everything that stands on it: sorted on its farthest point (its parts next to the camera were
+    // drawn over the foot of a column)
+    jo_3d_set_mesh_sort(floor_mesh, JO_3D_SORT_MAX);
     column_mesh = jo_3d_create_mesh_from_vertices(column_quads.count, column_vertices);
-    jo_3d_set_mesh_texture(column_mesh, jo_sprite_add_rgb(tex_bricks, TEX_BRICKS_W, TEX_BRICKS_H));
+    bricks = jo_sprite_add_rgb(tex_bricks, TEX_BRICKS_W, TEX_BRICKS_H);
+    jo_3d_set_mesh_texture(column_mesh, bricks);
+    jo_3d_set_texture_subdivision(bricks);
+    jo_3d_set_texture_subdivision_error(bricks, COLUMN_DISTORTION);
     // Their front faces only: near the camera a big face is drawn in parts, sorted one by one, and the far ones went behind
     // the back faces of the column
     for (i = 0; i < column_quads.count; ++i)
@@ -334,7 +346,9 @@ static void                 draw(void)
 
     // The opaque scene
     jo_3d_mesh_draw(floor_mesh);
+    jo_3d_set_depth_bias(POOL_DEPTH_BIAS);
     jo_3d_mesh_draw(pool_mesh);
+    jo_3d_set_depth_bias(0);
     jo_3d_mesh_draw(column_mesh);
 
     if (uses_layer(mode))
