@@ -121,8 +121,8 @@ texture on each quad (no UV coordinates). Build the models for it:
   never built in C: its checks stop the build (overlapping quads, folded bands, the painter's sort from the cameras of
   the game, thin lines in the ground textures);
 - halos and lights come from the faces that emit light (`jo_mesh.emitters()`), never placed by hand; drawn at the pixel
-  in the additive transparency layer, with the walls and the vehicles as masks; soft shadows on the ground
-  (`jo_3d_create_soft_box_shadow()`). The full rules: `.claude/skills/jo-engine/references/3d.md`.
+  in the additive transparency layer, with the walls and the vehicles as masks; the shadows on the ground
+  are box shadows (`jo_3d_create_box_shadow()`, 2 polygons). The full rules: `.claude/skills/jo-engine/references/3d.md`.
 
 ## 4. Build, run, check
 
