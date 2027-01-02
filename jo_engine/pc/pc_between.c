@@ -18,7 +18,7 @@
 #define ONE             65536.0f
 #define DEPTHS          512.0f          // of a polygon, in a unit of jo
 typedef struct { float turn[3][3], to[3]; } way;
-typedef struct { const void *points; int count; float axes[4][3]; unsigned int serial; way back, forth; bool goes; bool moves, comes, bends; int kept; float was[4][3]; int window, camera, from, from_count; float steps[2][3]; bool has_steps, slid, stays, under; const void *water; int world[2]; } object;
+typedef struct { const void *points; int count; float axes[4][3]; unsigned int serial; way back, forth; bool goes; bool moves, comes, bends; int kept; float was[4][3]; int window, camera, from, from_count; float steps[2][3]; bool has_steps, slid, stays, under, listed; const void *water; int world[2]; } object;
 static object           objects[OBJECTS];
 static unsigned int     last_object = 0, serial = 1;
 /* The vertices themselves, for the objects whose points change (a shadow, a sea, an animation): a ring, big enough for 3 frames */
@@ -118,7 +118,7 @@ void                    pc_between_drawn_with(const void *matrix, const void *po
     o->count = count;
     o->window = window;
     o->serial = 0;
-    o->moves = o->bends = o->goes = o->has_steps = o->slid = o->stays = false;
+    o->moves = o->bends = o->goes = o->has_steps = o->slid = o->stays = o->listed = false;
     if (count > KEPT || !pc_set.smooth_motion)
         o->kept = -1;
     else
@@ -516,6 +516,70 @@ static bool             is_bent(const object *o)
     return false;
 }
 
+/* The points of the objects that bend, as they were in the frame before: found by what they are, and their places in its view */
+#define OLD_LINKS       (1 << 16)
+#define MOST_LINKS      64          // (the same place many times: the points that aren't used)
+#define LISTED          0.05f       // of the points, found with another number: the game has written a list again
+static int              old_first[OLD_LINKS], old_next[KEPT];
+static unsigned int     old_linked[OLD_LINKS], old_noted[KEPT], old_serial = 0;
+static float            old_places[KEPT][3];
+
+static bool             same_point(int a, int b) { return memcmp(kept[a], kept[b], POINT_BYTES) == 0; }
+
+static unsigned int     link_of_point(int at)
+{
+    const unsigned int  mixed = pc_get32(kept[at]) * 0x9E3779B1u ^ pc_get32(kept[at] + 4) * 0x85EBCA77u ^ pc_get32(kept[at] + 8) * 0xC2B2AE3Du;
+
+    return (mixed ^ mixed >> 15) % OLD_LINKS;
+}
+
+static int              first_old(int at)
+{
+    const unsigned int  link = link_of_point(at);
+
+    return old_linked[link] == old_serial ? old_first[link] : -1;
+}
+
+static void             note_old(const object *o)
+{
+    for (int at = o->from; at < o->from + o->from_count; ++at)
+    {
+        const unsigned int link = link_of_point(at);
+        float           p[3];
+
+        if (old_noted[at] == old_serial)
+            continue;
+        old_noted[at] = old_serial;
+        old_next[at] = old_linked[link] == old_serial ? old_first[link] : -1;
+        old_first[link] = at;
+        old_linked[link] = old_serial;
+        point_of(kept[at], p);
+        for (int i = 0; i < 3; ++i)
+            old_places[at][i] = p[0] * o->was[0][i] + p[1] * o->was[1][i] + p[2] * o->was[2][i] + o->was[3][i];
+    }
+}
+
+/* Its points have other numbers than before, or there are more or fewer of them */
+static bool             is_listed(const object *o)
+{
+    int                 others = 0;
+
+    for (int i = 0; i < o->count; ++i)
+    {
+        const int       is = o->kept + i;
+
+        if (was_kept[is] >= 0 && same_point(is, was_kept[is]))
+            continue;
+        for (int at = first_old(is), left = MOST_LINKS; at >= 0 && left > 0; at = old_next[at], --left)
+            if (at >= o->from && at < o->from + o->from_count && same_point(is, at))
+            {
+                ++others;
+                break;
+            }
+    }
+    return o->count != o->from_count || (float)others > LISTED * (float)o->count;
+}
+
 /* A grid that follows the camera goes from one of its steps to another one: each of its points takes the place of its neighbour, and
    none has moved. What a wave does, across the grid, isn't looked at */
 #define MOST_STEPS      8
@@ -816,6 +880,7 @@ bool                    pc_between_match(void)
         return true;
     }
     good = now.count > 0 && before.count > 0 && find_cameras();
+    ++old_serial;
     for (int k = 0; k < before.count; ++k)
         objects[before.of[k]].stays = false;        // (it was, for the frame before it)
     if (good)
@@ -872,6 +937,11 @@ bool                    pc_between_match(void)
             o->back = *camera;
             o->moves = false;
             continue;
+        }
+        if (o->bends && o->water == NULL)
+        {
+            note_old(o);
+            o->listed = is_listed(o);
         }
         if (found != NULL && !o->moves)
             found->goes = inverse_of(&o->back, &found->forth);
@@ -942,34 +1012,104 @@ _Bool                   pc_between_sways(unsigned int number)
     return number > 0 && number < OBJECTS && !objects[number].moves && objects[number].bends;
 }
 
-/* A list that the game sorts again (sprites that stand in the 3D): a polygon has the place of another one. It is found where it should be */
+/* A list that the game writes again (the sprites that stand in the 3D, sorted; only what is in the view): a polygon has the number of another
+   one. It is found by its 4 points if they are the same, else where it should be, with its shape */
 #define JUMP            1.0f        // of its size: farther is somewhere else
 #define FOUND_AGAIN     0.25f
 #define LOST            4.0f
+#define SAME_SHAPE      0.1f
 
-/* first: where the lowest of its vertices would have been kept */
-static float            apart_from_old(const object *o, const int vertices[4], int first, const float expected[4][3])
+static void             expected_in(const object *o, const int vertices[4], float here[4][3], float expected[4][3])
+{
+    for (int k = 0; k < 4; ++k)
+    {
+        float           p[3];
+
+        point_of(kept[o->kept + vertices[k]], p);
+        for (int i = 0; i < 3; ++i)
+            here[k][i] = p[0] * o->axes[0][i] + p[1] * o->axes[1][i] + p[2] * o->axes[2][i] + o->axes[3][i];
+        moved(&cameras[view_of(o)], here[k], expected[k]);
+    }
+}
+
+/* first: where the lowest of its vertices would have been kept. enough: farther, it doesn't matter how much */
+static float            apart_from_old(const int vertices[4], int first, const float expected[4][3], float enough)
 {
     float               most = 0;
 
-    for (int k = 0; k < 4; ++k)
-    {
-        float           at[3], there[3];
-
-        point_of(kept[first + vertices[k]], at);
-        for (int i = 0; i < 3; ++i)
-            there[i] = at[0] * o->was[0][i] + at[1] * o->was[1][i] + at[2] * o->was[2][i] + o->was[3][i];
-        most = fmaxf(most, length(there, expected[k]));
-    }
+    for (int k = 0; k < 4 && most < enough; ++k)
+        most = fmaxf(most, length(old_places[first + vertices[k]], expected[k]));
     return most;
+}
+
+/* Its 4 sides and its 2 diagonals */
+static bool             has_shape(const int vertices[4], int first, const float here[4][3], float size)
+{
+    for (int i = 0; i < 4; ++i)
+        for (int k = i + 1; k < 4; ++k)
+            if (fabsf(length(here[i], here[k]) - length(old_places[first + vertices[i]], old_places[first + vertices[k]])) > SAME_SHAPE * size)
+                return false;
+    return true;
+}
+
+static bool             has_points(const object *o, const int vertices[4], int first)
+{
+    for (int k = 0; k < 4; ++k)
+        if (!same_point(o->kept + vertices[k], first + vertices[k]))
+            return false;
+    return true;
+}
+
+static bool             is_in(const object *o, const int vertices[4], int first)
+{
+    for (int k = 0; k < 4; ++k)
+        if (first + vertices[k] < o->from || first + vertices[k] >= o->from + o->from_count)
+            return false;
+    return true;
+}
+
+/* -1: nowhere */
+static int              find_points(const object *o, const int vertices[4])
+{
+    const int           is = o->kept + vertices[0];
+
+    if (same_point(is, o->kept + vertices[1]) && same_point(is, o->kept + vertices[2]))     // (a polygon that isn't used)
+        return -1;
+    for (int at = first_old(is), left = MOST_LINKS; at >= 0 && left > 0; at = old_next[at], --left)
+        if (is_in(o, vertices, at - vertices[0]) && has_points(o, vertices, at - vertices[0]))
+            return at - vertices[0];
+    return -1;
+}
+
+/* The nearest to a place. shaped: only one with its shape */
+static int              find_place(const object *o, const int vertices[4], const float here[4][3], const float place[4][3], bool shaped, float size, float *best)
+{
+    int                 lowest = vertices[0], highest = vertices[0], found = -1;
+
+    for (int k = 1; k < 4; ++k)
+        lowest = vertices[k] < lowest ? vertices[k] : lowest, highest = vertices[k] > highest ? vertices[k] : highest;
+    for (int at = o->from - lowest; at + highest < o->from + o->from_count; ++at)
+    {
+        const float     there = apart_from_old(vertices, at, place, *best);
+
+        if (there < *best && (!shaped || has_shape(vertices, at, here, size)))
+            *best = there, found = at;
+    }
+    return found;
+}
+
+static void             was_at(const object *o, const int vertices[4], int first)
+{
+    for (int k = 0; k < 4; ++k)
+        was_kept[o->kept + vertices[k]] = first < 0 ? -1 : first + vertices[k];
 }
 
 void                    pc_between_settle(const unsigned int of[4], const int vertices[4])
 {
     const object        *o = &objects[of[0] < OBJECTS ? of[0] : 0];
-    float               expected[4][3], size, apart = FLT_MAX, best;
-    int                 lowest = vertices[0], highest = vertices[0], found = 0, first;
-    bool                known = true;
+    float               here[4][3], expected[4][3], size, apart = FLT_MAX, best;
+    int                 first, found;
+    bool                known = true, shaped;
 
     if (of[0] == 0 || of[0] >= OBJECTS || !o->bends || o->slid || o->water != NULL || o->kept < 0)
         return;
@@ -978,33 +1118,36 @@ void                    pc_between_settle(const unsigned int of[4], const int ve
             return;
     first = was_kept[o->kept + vertices[0]] - vertices[0];
     for (int k = 0; k < 4; ++k)
-    {
-        float           p[3], here[3];
-
         known = known && was_kept[o->kept + vertices[k]] >= 0 && was_kept[o->kept + vertices[k]] - vertices[k] == first;
-        lowest = vertices[k] < lowest ? vertices[k] : lowest, highest = vertices[k] > highest ? vertices[k] : highest;
-        point_of(kept[o->kept + vertices[k]], p);
-        for (int i = 0; i < 3; ++i)
-            here[i] = p[0] * o->axes[0][i] + p[1] * o->axes[1][i] + p[2] * o->axes[2][i] + o->axes[3][i];
-        moved(&cameras[view_of(o)], here, expected[k]);
+    if (known && has_points(o, vertices, first))
+        return;
+    if (o->listed && (found = find_points(o, vertices)) >= 0)
+    {
+        was_at(o, vertices, found);
+        return;
     }
+    expected_in(o, vertices, here, expected);
     size = fmaxf(length(expected[0], expected[2]), length(expected[1], expected[3]));
     if (known)
-        apart = apart_from_old(o, vertices, first, expected);
-    if (apart <= JUMP * size)
+        apart = apart_from_old(vertices, first, expected, FLT_MAX);
+    shaped = known && has_shape(vertices, first, here, size);
+    if (!o->listed && apart <= JUMP * size)
         return;
-    best = apart;
-    for (int at = o->from - lowest; at + highest < o->from + o->from_count; ++at)
+    best = o->listed && !shaped ? JUMP * size : apart;
+    found = find_place(o, vertices, here, expected, o->listed, size, &best);
+    if (found >= 0 && best <= FOUND_AGAIN * size)
     {
-        const float     there = apart_from_old(o, vertices, at, expected);
-
-        if (there < best)
-            best = there, found = at;
-    }
-    if (best > FOUND_AGAIN * size && apart <= LOST * size)
+        was_at(o, vertices, found);
         return;
-    for (int k = 0; k < 4; ++k)
-        was_kept[o->kept + vertices[k]] = best <= FOUND_AGAIN * size ? found + vertices[k] : -1;
+    }
+    /* (what goes with the camera: the arms of the player) */
+    if (shaped && apart_from_old(vertices, first, here, FLT_MAX) <= FOUND_AGAIN * size)
+        return;
+    best = FOUND_AGAIN * size;
+    if (o->listed && (found = find_place(o, vertices, here, here, true, size, &best)) >= 0)
+        was_at(o, vertices, found);
+    else if (o->listed ? !shaped || apart > JUMP * size : apart > LOST * size)
+        was_at(o, vertices, -1);
 }
 
 #define NEAREST         0.1f        // of its distance
