@@ -40,6 +40,11 @@ def shade(base, v, amount):
 
 # --- the road (4 m across a lane: 32 texels; 5 m along: 40 texels) ---
 LANE_W, LANE_H = 48, 40
+# The checks at the foot of a wall. Along the road, an even count in LANE_H: an odd one or a part of a check
+# left a line of one texel, or 2 checks of the same color, where a piece of the road meets the next one
+CHECK_W, CHECK_H = 3, 4
+CHECK_COLUMNS = 3
+assert LANE_H % (2 * CHECK_H) == 0
 
 
 def asphalt(seed):
@@ -54,8 +59,8 @@ def road_edge(seed, mirrored=False):
     img = asphalt(seed)
     y = np.arange(LANE_H)[:, None]
     x = np.arange(LANE_W)[None, :]
-    band = x < 9
-    checks = ((x // 3 + y // 3) % 2 == 0)
+    band = x < CHECK_COLUMNS * CHECK_W
+    checks = ((x // CHECK_W + y // CHECK_H) % 2 == 0)
     light = band & checks
     dark = band & ~checks
     grain = 0.9 + 0.1 * fbm(LANE_H, LANE_W, (4, 2), (0.6, 0.4), np.random.default_rng(seed + 50))

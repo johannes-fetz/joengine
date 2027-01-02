@@ -157,6 +157,32 @@ class Frames:
 LIGHT = None
 
 
+# The light of a corner: computed with the mean of the normals of the faces that share this corner (the faces within
+# SMOOTH_CREASE of the face lit), not with the normal of the face alone: 2 faces next to each other get the same color
+# at their common corners. With the normal of each face, the road showed a line between 2 of its quads (their normals
+# differ a little where the track turns or banks: a gouraud level of difference, seen on a plain texture).
+# The normals are collected by the first build (see main())
+SMOOTH_NORMALS = {}
+SMOOTH_COLLECT = False
+SMOOTH_WELD = 1e-3
+SMOOTH_CREASE = math.cos(math.radians(30.0))
+
+
+def smooth_key(p):
+    return tuple(int(round(float(v) / SMOOTH_WELD)) for v in p)
+
+
+def smooth_normal(p, unit):
+    """The normal of the light of a corner of a face of a normal (see SMOOTH_NORMALS), the normal of the face when no
+    other face was collected there"""
+    total = np.zeros(3)
+    for other in SMOOTH_NORMALS.get(smooth_key(p), ()):
+        if float(np.dot(other, unit)) >= SMOOTH_CREASE:
+            total = total + other
+    length = float(np.linalg.norm(total))
+    return total / length if length > 0.0 else unit
+
+
 def face(mesh, corners, material, front):
     """A quad whose corners are given in the order of its texture seen from the front (top left, top right, bottom right,
     bottom left): checked against the side it must face (a wrong order is an error of the generator, not fixed)"""
@@ -167,7 +193,10 @@ def face(mesh, corners, material, front):
     colors = None
     if LIGHT is not None and material.flags & jo_mesh.GOURAUD:
         unit = n / np.linalg.norm(n)
-        colors = [LIGHT.at(p, unit, material) for p in c]
+        if SMOOTH_COLLECT:
+            for p in c:
+                SMOOTH_NORMALS.setdefault(smooth_key(p), []).append(unit)
+        colors = [LIGHT.at(p, smooth_normal(p, unit), material) for p in c]
     mesh.quad(c, material, colors=colors, normal=n)
 
 
@@ -530,6 +559,8 @@ def build_chunk(fr, first, last, mat, near, gantries=()):
     see PYLON_DEPTH_SAMPLES)"""
     mesh = jo_mesh.Mesh(near=near)
     pylons = jo_mesh.Mesh(near=near)
+    # (pieces of the track, seen from the road with their neighbors: not objects seen from all around)
+    mesh.seen_around = pylons.seen_around = False
     step = 1 if near else FAR_STEP
     twisted = any(fr.twist[k % fr.n] for k in range(first, last + 1))
     i = first
@@ -707,6 +738,7 @@ def far_ship_mesh(mat_far):
         n = np.cross(c[1] - c[0], c[2] - c[0])
         # (the OBJ: counterclockwise from the front; its z turned: the front is the other side of the order)
         mesh.quad([tuple(p) for p in c], made[names.index(m)], normal=tuple(-n))
+    mesh.choose_sorts()
     return mesh
 
 
@@ -863,6 +895,22 @@ def write_track_bin(path, fr):
 
 
 # ------------------------------------------------------------------------------------------------------------------
+def collect_smooth_normals(fr, mat, mat_far, gantries):
+    """The normals of the faces at each corner (see SMOOTH_NORMALS): a build of the pieces as they are written (their
+    faces cut in their final parts), its meshes thrown away"""
+    global SMOOTH_COLLECT
+    SMOOTH_NORMALS.clear()
+    SMOOTH_COLLECT = True
+    for a, b in chunk_bounds(fr):
+        near, near_pylons = build_chunk(fr, a, b, mat, True)
+        far, far_pylons = build_chunk(fr, a, b, mat_far, False, gantries)
+        for g in gantries:
+            if a <= g < b - 1:
+                add_gantry(near, near_pylons, fr, g, mat)
+                add_gantry(far, far_pylons, fr, g, mat_far)
+    SMOOTH_COLLECT = False
+
+
 def main():
     os.makedirs(CD, exist_ok=True)
     os.makedirs(PREVIEW, exist_ok=True)
@@ -887,6 +935,7 @@ def main():
         build_chunk(fr, a, b, mat_far, False, gantries)
     pylon_bias = int(round(PYLON_DEPTH_SAMPLES * float(np.linalg.norm(fr.pos[1] - fr.pos[0])) / UNIT))
     FLAT_PARTS.update(FLAT_NEEDED)
+    collect_smooth_normals(fr, mat, mat_far, gantries)
     print('flat parts: %s' % FLAT_PARTS)
     check_views(fr, mat)
     pack = bytearray()
