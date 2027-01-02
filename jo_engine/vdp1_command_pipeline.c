@@ -1978,7 +1978,7 @@ static void                             jo_vdp1_send_frame(void *argument)
     current_window = -1;
     skip = false;
     JO_ZERO(skip_key);
-    if ((JO_VDP1_MANUAL_CHANGE || __jo_vdp1_rotation) && __jo_vdp1_frame_clear)
+    if ((JO_VDP1_MANUAL_CHANGE || __jo_vdp1_rotation) && (__jo_vdp1_frame_clear || frame->wireframe))
     {
         // The frame buffer is not erased by the VDP1 (manual change mode; read with a rotation, it is erased in the VBLANK
         // only, too short for all the lines): a polygon of the transparent color clears it

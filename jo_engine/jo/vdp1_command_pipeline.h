@@ -391,7 +391,7 @@ extern bool                 __jo_vdp1_frame_clear;
  *  the start: with Mednafen, 197 of 224 lines in NTSC, 114 of 240) and the lines left are cleared by a polygon of the transparent
  *  color (the whole screen: about 4 ms of VDP1 time; when the VBLANK erase can't be used, with a light gun)
  *  A program that covers the whole screen at each frame (the rooms of a first person game) does not need it. The last pixel of a line between 2 polygons is the one
- *  of the older frame instead of the background. With a frame rate of 1 the VDP1 erases the frame buffer itself
+ *  of the older frame instead of the background. The wireframe mode (jo_3d_set_wireframe()) clears it: its polygons cover nothing. With a frame rate of 1 the VDP1 erases the frame buffer itself
  *  @remarks From the next frame
  */
 static  __jo_force_inline void jo_3d_set_frame_clear(const bool enabled)
