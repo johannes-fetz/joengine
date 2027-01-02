@@ -69,9 +69,13 @@
 # define JO_SLAVE_WAKE_UP                   (*(volatile unsigned short *)0x21000000)
 /** @brief Any value can be written to wake up the slave CPU */
 # define JO_SLAVE_WAKE_UP_VALUE             (0xffff)
-/** @brief The wake-up written again by the master CPU that waits, every 16 reads of the end of the jobs (a pause each,
- *  see jo_core_wait_for_slave_jobs()) */
-# define JO_SLAVE_WAKE_UP_POLLS_MASK        (15)
+/** @brief The pauses (jo_cpu_pause()) of the master CPU that waits between 2 reads of the end of the jobs: the slave CPU keeps the
+ *  bus for its job (see jo_core_wait_for_slave_jobs()) */
+# ifndef JO_SLAVE_WAIT_PAUSES
+#  define JO_SLAVE_WAIT_PAUSES              (8)
+# endif
+/** @brief The wake-up written again by the master CPU that waits, every 2 reads of the end of the jobs */
+# define JO_SLAVE_WAKE_UP_POLLS_MASK        (1)
 /** @brief Maximum wait loop count for the slave CPU startup */
 # define JO_SLAVE_START_TIMEOUT             (0x100000)
 /** @brief Starts of the slave CPU tried (on a real console the command of the SMPC was sometimes lost or late at the
@@ -466,6 +470,7 @@ static __attribute__((noinline)) void jo_core_wait_for_slave_jobs(unsigned int a
 {
     unsigned int                    polls = 0;
     unsigned int                    done;
+    int                             pauses;
 
     do
     {
@@ -474,8 +479,10 @@ static __attribute__((noinline)) void jo_core_wait_for_slave_jobs(unsigned int a
             // Repeat the wake-up in case it arrived just before the slave CPU entered SLEEP.
             if ((polls++ & JO_SLAVE_WAKE_UP_POLLS_MASK) == JO_SLAVE_WAKE_UP_POLLS_MASK)
                 JO_SLAVE_WAKE_UP = JO_SLAVE_WAKE_UP_VALUE;
-            // (a pause without bus access between two reads of the word: the slave CPU takes the bus for its job)
-            jo_cpu_pause();
+            // (without bus access between two reads of the word: the slave CPU takes the bus for its job. A read after each
+            // pause slowed it down by a half in Mednafen: 9.6 ms for a job of 6.4 ms)
+            for (JO_ZERO(pauses); pauses < JO_SLAVE_WAIT_PAUSES; ++pauses)
+                jo_cpu_pause();
             done = JO_SLAVE_USER_DONE;
         }
         while ((int)(done - added) < 0);
@@ -528,26 +535,37 @@ int                                jo_core_master_wait_time(void)
 
 /** @brief jo_core_balance_share(): the share moves when the master CPU waited for the slave CPU more than JO_CORE_BALANCE_WAIT
  *  microseconds or when the slave CPU waited for its work more than JO_CORE_BALANCE_IDLE microseconds, then stays for
- *  JO_CORE_BALANCE_FRAMES frames */
+ *  JO_CORE_BALANCE_FRAMES frames. An item given to the slave CPU and taken back at once (the master CPU waited with it: one
+ *  item bigger than what is left to balance) is not given again for JO_CORE_BALANCE_HOLD frames: the share went up and
+ *  down every JO_CORE_BALANCE_FRAMES frames, half of the frames with the master CPU waiting for most of the frame */
 #define JO_CORE_BALANCE_WAIT            (3000)
 #define JO_CORE_BALANCE_IDLE            (9000)
 #define JO_CORE_BALANCE_FRAMES          (4)
+#define JO_CORE_BALANCE_HOLD            (120)
 
 int                                jo_core_balance_share(jo_core_balance * const balance, const int max)
 {
     balance->share = JO_MIN(JO_MAX(balance->share, 0), max);
+    if (balance->hold > 0)
+        --balance->hold;
     if (++balance->calm < JO_CORE_BALANCE_FRAMES)
         return (balance->share);
     if (__jo_slave_master_wait_time > JO_CORE_BALANCE_WAIT && balance->share > 0)
     {
         --balance->share;
         balance->calm = 0;
+        if (balance->given)
+            balance->hold = JO_CORE_BALANCE_HOLD;
+        balance->given = false;
     }
-    else if (__jo_slave_idle_time > JO_CORE_BALANCE_IDLE && balance->share < max)
+    else if (__jo_slave_idle_time > JO_CORE_BALANCE_IDLE && balance->share < max && balance->hold == 0)
     {
         ++balance->share;
         balance->calm = 0;
+        balance->given = true;
     }
+    else
+        balance->given = false;
     return (balance->share);
 }
 

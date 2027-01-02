@@ -249,11 +249,16 @@ typedef struct
     int     share;
     /** @brief Frames since its last move (Internal usage) */
     int     calm;
+    /** @brief Frames left before the slave CPU is given one more item again (Internal usage) */
+    int     hold;
+    /** @brief The last move gave an item to the slave CPU (Internal usage) */
+    bool    given;
 }           jo_core_balance;
 
 /** @brief Move the share of the slave CPU from the balance of the CPUs in the frame that ends (jo_core_master_wait_time(),
  *  jo_core_slave_idle_time()): one item less when the master CPU waited for it, one more when it waited for its work, then
- *  nothing for a few frames (the measures follow)
+ *  nothing for a few frames (the measures follow). An item that makes the master CPU wait as soon as it is given is taken
+ *  back and not given again for a while (one item bigger than what is left to balance)
  *  @param balance The share (zeroed before the first call: the slave CPU starts with nothing, or its share set by the game)
  *  @param max The most items the slave CPU can take
  *  @return The share of the next frame (0 to max)
