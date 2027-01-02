@@ -14,6 +14,7 @@ gets the top left corner of the texture, the second one its top right corner.
 A game grades its colors (a look: less vivid colors) with its own Texture and Material: subclasses that change the colors
 before they are given here.
 """
+import copy
 import math
 import os
 import sys
@@ -72,6 +73,12 @@ CROSSING_DEPTH = 0.03
 # of detail (or parts never drawn together) is checked as one piece here, the generator checks what is drawn together
 # (Mesh.drawn_together)
 CROSSING_FATAL = False
+# The painter's sort of a model seen from all around (check_sort(), called by write()): the part of its pixels that a polygon
+# behind them may cover. The writer refuses over it (a warning only when False, to find the faults of an old model)
+SORT_MAX_PART = 0.004
+SORT_FATAL = True
+# The pixels of a view under which a fault is not seen (a far edge, a sliver)
+SORT_MIN_PIXELS = 24
 OVERLAP_ANGLE = math.radians(2)
 OVERLAP_PART = 0.01
 # A decal (a lamp, a plate on a body, sorted on its nearest corner) this far in front of the quad under it at least (m)
@@ -92,21 +99,6 @@ GAME_SCREEN = (320, 224)
 GAME_FOCAL = 160.0
 GAME_NEAR = 4.0
 TINY_PIXELS = 6.0
-# The perspective of the textures (check_perspective()). The VDP1 maps a texture without perspective: the engine draws
-# the near polygons in parts for it (a material with SUBDIVISION: its tiles kept in the VRAM; a material without setting:
-# in bands, and with tiles made in the VRAM left when its polygons need them). A material with SUBDIVISION_NEAR turns
-# this off: its quads are cut only through the near plane, drawn as one from any distance. Next to the camera the
-# texture of a long quad slides: the lines of a window, of a door, of bricks bend and its parts are not the same size.
-# How near the camera of a game comes to the polygons of a near model (meters; Mesh.closest for a model)
-GAME_CLOSEST = 1.0
-# The slide of the texture of a quad drawn as one that stops write() (pixels, by the rule of the engine: its size on the
-# screen x the spread of its depths / (2 x their sum); 8 for a polygon drawn in 2 x 2 parts, 4 times more in 4 x 4)
-SLIDE_MOST = 32.0
-# A texture whose slide is seen: the difference between texels next to each other (levels of 255, the one that 5 % of
-# them pass: the frame of a window, the joints of bricks; the grain of asphalt, of sand, of plaster is under it)
-SLIDE_CONTRAST = 48
-# False: write() prints a warning instead of stopping
-PERSPECTIVE_FATAL = True
 
 
 def user(n):
@@ -298,8 +290,8 @@ def quantize_together(textures, apart=None, apart_colors=0):
 class Material:
     """A material: color (0 to 255, the polygons without texture), texture (Texture or None), flags (DUAL_PLANE...,
     user()), value (the value of the game), lut (a 16 colors Texture, or Texture.table(): the pixels of the texture drawn
-    with its color lookup table, the "MLUT" chunk; None: the table of the texture). slide_ok: the texture may slide on
-    its quads next to the camera (see check_perspective(): a texture whose lines must stay straight needs SUBDIVISION).
+    with its color lookup table, the "MLUT" chunk; None: the table of the texture). slide_ok: no effect (kept
+    for the generators that give it: the engine corrects the perspective of all the textures).
     palette: the color of the material in the palette of the game (jo_3d_set_model_palette(), the "MPAL" chunk: the models
     of the 640 and 704 pixels modes, whose VDP1 draws only palette colors): the index of its color (1 to 255) without
     texture, the first color of a bank of 16 colors (a multiple of 16) for a 16 colors texture, whose texel i takes the
@@ -379,13 +371,16 @@ class Mesh:
         # The camera can come near its polygons (a level, the near model of a scenery). False: a model seen from far only
         # (a far level of detail)
         self.near = near
-        # How near the camera comes to its polygons (meters, see check_perspective()). None: GAME_CLOSEST
+        # How near the camera comes to its polygons (meters): a note of the generators, no effect
         self.closest = None
         self.hidden_removed = 0         # The faces never seen removed by write()
         # The polygons that the game draws together: a list of sets of ranges (first, count), as given to
         # jo_3d_mesh_draw_ranges() (a wheel: its face or the blurred face spinning fast, never both); the overlaps and
         # crossings are checked inside each set only. None: the whole mesh, always
         self.drawn_together = None
+        # Where its painter's sort is checked from: True: from all around, by write() (an object). False: it is not an object by
+        # itself (a part of a scene, a mask), the generator checks the whole scene with check_game_views(), that sets it
+        self.seen_around = True
 
     def point(self, p):
         key = tuple(int(round(c / UNIT * 16)) for c in p)
@@ -541,6 +536,19 @@ class Mesh:
         for idx, m, col, n in other.quads:
             self.quad([other.points[i] for i in idx], m, col, n)
 
+    def seen_from(self, eyes, margin=0.):
+        """A mesh with the quads whose front is seen from one of these places at least (meters, n x 3): the places where the camera of the
+        game can be (the road near a piece of a track, behind a car). The others cost their points and their test at each frame for
+        nothing. margin: meters, the quads seen from this far behind their plane are kept too"""
+        out = Mesh(self.ground, self.near)
+        out.closest, out.seen_around = self.closest, self.seen_around
+        eyes = np.asarray(eyes, float)
+        for idx, m, col, n in self.quads:
+            corners = [self.points[i] for i in idx]
+            if any(((eyes - c) @ n).max() > -margin for c in corners):
+                out.quad(corners, m, col, n)
+        return out
+
     def bounds(self):
         p = np.array([saturn(q) for q in self.points])
         lo, hi = p.min(0), p.max(0)
@@ -555,6 +563,27 @@ class Mesh:
         center, radius = self.bounds()
         return jo_model.SortScene([saturn(p) for p in self.points], [q[0] for q in self.quads],
                                   [q[1].flags for q in self.quads], center, radius, elevations, azimuths, size, holes, vdp1)
+
+    def choose_sorts(self):
+        """The sort of each polygon chosen by the views all around the model, as the converter does (jo_model.auto_sort()): for a small
+        object. The sorts already set by its materials are kept. A material used with several sorts becomes as many materials. Returns
+        the pixels drawn wrong before and after (None: too many polygons)"""
+        check_winding(self)
+        center, radius = self.bounds()
+        flags = [q[1].flags for q in self.quads]
+        fixed = [bool(f & jo_model.SORT_MAT_SORT) for f in flags]
+        sorts, pixels = jo_model.auto_sort([saturn(p) for p in self.points], [q[0] for q in self.quads], flags, fixed, center, radius)
+        made = {}
+        for k, (idx, material, colors, normal) in enumerate(self.quads):
+            if sorts[k] == material.flags & jo_model.SORT_MAT_SORT:
+                continue
+            key = (id(material), sorts[k])
+            if key not in made:
+                made[key] = copy.copy(material)
+                made[key].name = '%s%s' % (material.name, {SORT_MIN: '_n', SORT_MAX: '_f'}.get(sorts[k], '_c'))
+                made[key].flags = (material.flags & ~jo_model.SORT_MAT_SORT) | sorts[k]
+            self.quads[k] = (idx, made[key], colors, normal)
+        return pixels
 
     def check_game_views(self, cameras, size=None, max_part=GAME_VIEW_MAX_PART, image=None, max_holes=GAME_VIEW_MAX_HOLES):
         """The model seen from the cameras of the game ([(eye, target)] in meters, world), drawn like the VDP1 (the
@@ -571,6 +600,7 @@ class Mesh:
         scene = jo_model.SortScene([saturn(p) for p in self.points], [q[0] for q in self.quads], flags, center, radius,
                                    size=size, vdp1=True, cameras=[(saturn(e), saturn(t)) for e, t in cameras])
         sorts = [f & jo_model.SORT_MAT_SORT for f in flags]
+        self.seen_around = False
         w, h = scene.size
         holes = []
         masks = []
@@ -801,6 +831,43 @@ def check_t_junctions(mesh):
             for i in on:
                 found.append((int(i), k, e))
     return found
+
+
+def _same_look(mesh, a, b):
+    """2 polygons of the same plain color (a mask, a silhouette): their order is not seen"""
+    (_, ma, ca, _), (_, mb, cb, _) = mesh.quads[a], mesh.quads[b]
+    return (ma.texture is None and mb.texture is None and tuple(ma.color) == tuple(mb.color) and
+            getattr(ma, 'palette', None) == getattr(mb, 'palette', None) and len({tuple(x) for x in list(ca) + list(cb)}) == 1)
+
+
+def check_sort(mesh):
+    """The painter's sort of an object, seen from all around it as the VDP1 draws it: one depth per polygon, no z-buffer. A long face sorted
+    on its center covers what stands in front of one of its ends. Each set of Mesh.drawn_together by itself. Returns the worst view (None:
+    no fault): (part of its pixels drawn wrong, elevation, azimuth, [(polygon drawn, polygon that it hides, pixels)] the worst first).
+    The backs of the faces are not drawn and not checked here: a face without thickness is not a fault of the sort"""
+    points = [saturn(p) for p in mesh.points]
+    center, radius = mesh.bounds()
+    worst = None
+    for ranges in mesh.drawn_together or [[(0, len(mesh.quads))]]:
+        ids = [k for first, count in ranges for k in range(first, first + count)]
+        flags = [mesh.quads[k][1].flags for k in ids]
+        sorts = [f & jo_model.SORT_MAT_SORT for f in flags]
+        scene = jo_model.SortScene(points, [mesh.quads[k][0] for k in ids], flags, center, radius, size=jo_model.AUTO_SORT_SIZE)
+        for view in scene.views:
+            painter = scene.draw(view, sorts)
+            wrong = scene.wrong(view, painter)
+            count, seen = int(wrong.sum()), int((view[3] >= 0).sum())
+            if count < SORT_MIN_PIXELS or count <= seen * SORT_MAX_PART or (worst is not None and count / seen <= worst[0]):
+                continue
+            pairs = {}
+            for a, b in zip(painter[wrong], view[3][wrong]):
+                pairs[(a, b)] = pairs.get((a, b), 0) + 1
+            pairs = [(ids[a], ids[b], n) for (a, b), n in sorted(pairs.items(), key=lambda x: -x[1]) if a < 0 or not _same_look(mesh, ids[a], ids[b])]
+            count = sum(n for _, _, n in pairs)
+            if count < SORT_MIN_PIXELS or count <= seen * SORT_MAX_PART or (worst is not None and count / seen <= worst[0]):
+                continue
+            worst = (count / seen, view[0], view[1], pairs)
+    return worst
 
 
 def check_overlap(mesh):
@@ -1471,69 +1538,6 @@ def check_strip(rows, name='strip'):
                          'the inside of the turns)' % (name, len(bad), bad[0][0], bad[0][1]))
 
 
-_EDGE_SLIDES = {}
-
-
-def edge_slide(length, closest, focal=GAME_FOCAL, half_screen=GAME_SCREEN[0] / 2, near=GAME_NEAR):
-    """The most the texture slides along an edge of a polygon drawn as one (pixels): the edge (its length in Saturn
-    units) seen whole on the screen from closest units or more, by the rule of the engine (its size on the screen x the
-    difference of the depths of its ends / (2 x their sum), see jo_3d_subdivision_level_unbudgeted() in 3d.c)"""
-    key = (int(round(length)), int(round(closest)), focal, half_screen, near)
-    if key in _EDGE_SLIDES:
-        return _EDGE_SLIDES[key]
-    length, closest = float(key[0]), max(float(key[1]), near)
-    best = 0.0
-    turns = np.linspace(0.0, 2.0 * math.pi, 73)
-    # (the eye at the origin, looking along z: an end of the edge at each place of the view, the other end all around it)
-    for d in np.geomspace(closest, closest * 8.0 + length * 4.0, 24):
-        for alpha in np.linspace(-math.pi / 2, math.pi / 2, 37):
-            ax, az = d * math.sin(alpha), d * math.cos(alpha)
-            if az < near or abs(focal * ax / az) > half_screen:
-                continue
-            bx, bz = ax + length * np.sin(turns), az + length * np.cos(turns)
-            seen = (bz >= near) & (np.abs(focal * bx / np.maximum(bz, 1e-6)) <= half_screen) & (np.hypot(bx, bz) >= closest)
-            if seen.any():
-                size = np.abs(focal * ax / az - focal * bx[seen] / bz[seen])
-                best = max(best, float((size * np.abs(az - bz[seen]) / (2.0 * (az + bz[seen]))).max()))
-    _EDGE_SLIDES[key] = best
-    return best
-
-
-def texture_contrast(texture):
-    """How much the texels of a texture differ from the ones next to them (levels of 255): the difference that 5 % of the
-    pairs of neighbors pass (see SLIDE_CONTRAST)"""
-    rgb = texture.rgb.astype(int)
-    diffs = [np.abs(rgb[:, 1:] - rgb[:, :-1]).max(axis=2).ravel(), np.abs(rgb[1:] - rgb[:-1]).max(axis=2).ravel()]
-    diffs = np.concatenate([d for d in diffs if d.size])
-    return float(np.percentile(diffs, 95)) if diffs.size else 0.0
-
-
-def check_perspective(mesh, closest=None, most=SLIDE_MOST):
-    """The quads whose texture slides next to the camera: drawn as one polygon whatever the distance (a material with
-    SUBDIVISION_NEAR: the promise of a model cut in small quads), longer than the camera is near (closest, meters:
-    Mesh.closest, else GAME_CLOSEST), with a texture whose slide is seen (texture_contrast() over SLIDE_CONTRAST; not
-    Material.slide_ok). Returns a list of (material, quads, the longest edge in meters, its slide in pixels)"""
-    if closest is None:
-        closest = mesh.closest if mesh.closest is not None else GAME_CLOSEST
-    found = {}
-    contrasts = {}
-    for idx, m, _, _ in mesh.quads:
-        if m.texture is None or getattr(m, 'slide_ok', False) or (m.flags & SUBDIVISION) or not (m.flags & SUBDIVISION_NEAR):
-            continue
-        if m.texture not in contrasts:
-            contrasts[m.texture] = texture_contrast(m.texture)
-        if contrasts[m.texture] < SLIDE_CONTRAST:
-            continue
-        pts = [mesh.points[i] for i in idx]
-        longest = max(float(np.linalg.norm(pts[k] - pts[(k + 1) % 4])) for k in range(4))
-        slide = edge_slide(longest / UNIT, closest / UNIT)
-        if slide <= most:
-            continue
-        count, length, worst = found.get(m, (0, 0.0, 0.0))
-        found[m] = (count + 1, max(length, longest), max(worst, slide))
-    return sorted(((m, c, l, s) for m, (c, l, s) in found.items()), key=lambda r: -r[3])
-
-
 # False: write() warns about the materials drawn in parts whose texture has no tiles and writes the mesh
 TILES_FATAL = True
 
@@ -1616,7 +1620,8 @@ def gour(c):
 
 def write(mesh, embed=True, embedded_names=(), in_place=False, keep_hidden=False):
     """The JOM file of a mesh (ValueError: a quad twisted more than jo_model.MAX_TWIST, a T-junction (check_t_junctions()),
-    2 quads over each other in the same plane (check_overlap()) or through each other (check_crossing()), a material drawn
+    2 quads over each other in the same plane (check_overlap()) or through each other (check_crossing()), a polygon that hides
+    another one in front of it from somewhere around the model (check_sort(), see Mesh.seen_around), a material drawn
     in parts whose texture has no tiles (check_tiles())). The faces never seen are removed
     (see check_hidden(); keep_hidden: kept, the game finds a polygon by its index). embed: the textures are embedded (TIMG chunk), except the ones in embedded_names
     (already embedded in another model: shared by name). in_place: a model created in place
@@ -1643,21 +1648,6 @@ def write(mesh, embed=True, embedded_names=(), in_place=False, keep_hidden=False
         raise ValueError('%d quads twisted more than %.2f (the first: %d, material %s, %.2f): a row of points more in the '
                          'model there' % (len(twisted), jo_model.MAX_TWIST, twisted[0][0], mesh.quads[twisted[0][0]][1].name,
                                           twisted[0][1]))
-    # (a texture drawn without perspective on a quad longer than the camera is near: its lines bend, see check_perspective())
-    if mesh.near:
-        rows = check_perspective(mesh)
-        if rows:
-            m, count, length, slide = rows[0]
-            text = ('%d materials with SUBDIVISION_NEAR have quads too long for a camera %.1f m away (the first: %s, %d quads '
-                    'up to %.1f m: its texture slides %d pixels, %d at most): their textures are drawn without perspective '
-                    'next to the camera, their lines bend. Give them SUBDIVISION (jo_subdivision 1), or cut their quads '
-                    'shorter than the camera is near, or set Mesh.closest (a model the camera never comes near) or '
-                    'Material.slide_ok (a texture without lines)' %
-                    (len(rows), mesh.closest if mesh.closest is not None else GAME_CLOSEST, m.name, count, length, slide,
-                     SLIDE_MOST))
-            if PERSPECTIVE_FATAL:
-                raise ValueError(text)
-            sys.stderr.write('warning: %s\n' % text)
     for m in check_tiles(mesh):
         h, w = m.texture.rgb.shape[:2]
         text = jo_model.no_tiles_text(m.name, m.texture.name, w, h)
@@ -1687,6 +1677,17 @@ def write(mesh, embed=True, embedded_names=(), in_place=False, keep_hidden=False
                 'no polygon in another one, the VDP1 shows one then the other as the camera moves' %
                 ((len(crossing), a, mesh.quads[a][1].name, b, mesh.quads[b][1].name) + tuple(p)))
         if CROSSING_FATAL:
+            raise ValueError(text)
+        sys.stderr.write('warning: %s\n' % text)
+    fault = check_sort(mesh) if mesh.seen_around else None
+    if fault:
+        part, elevation, azimuth, pairs = fault
+        a, b, pixels = pairs[0]
+        text = ('%.1f %% of the model is drawn in the wrong order, seen from the elevation %d, azimuth %d (the first: the quad %d, '
+                'material %s, hides %d pixels of the quad %d, material %s, that is in front of it): Mesh.choose_sorts(), or '
+                'SORT_MAX for the long one behind, SORT_MIN for the small one in front, or cut the long one. A part of a scene: see Mesh.seen_around' %
+                (part * 100, elevation, azimuth, a, mesh.quads[a][1].name, pixels, b, mesh.quads[b][1].name))
+        if SORT_FATAL:
             raise ValueError(text)
         sys.stderr.write('warning: %s\n' % text)
     mats = []

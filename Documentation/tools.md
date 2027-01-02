@@ -81,5 +81,6 @@ start of each file). On Windows: `Compiler\WINDOWS\python\python.exe -E -s Compi
 
 ## What still needs a program
 
-The levels of the engine (`.JOL`, `jo_level`), the sprite packs, and the sprites lit by pixel (`jo_normals.py`) are made by a
-short Python program: the start of each file shows how. The portable Python of Windows can run it (numpy and Pillow are in it).
+The levels of the engine (`.JOL`, `jo_level`), the sprite packs, the sprites lit by pixel (`jo_normals.py`) and the picture that
+a mirror or a car paint reflects (`jo_environment.py`) are made by a short Python program: the start of each file shows how. The
+portable Python of Windows can run it (numpy and Pillow are in it).

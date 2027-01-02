@@ -56,6 +56,8 @@ options.
   pixels: the anchor keeps it in place. The format: `Documentation/sprite_pack_format.md`, the sample
   `Samples/demo - sprite pack`.
 - **A map of tiles** made with Tiled: `jo_tiled.py` (`--colors16`: half the VRAM), a `.JTM` file (`Documentation/tilemap.md`).
+- **What an object reflects** (chrome, car paint): `jo_environment.py` makes the picture of a mirror ball from a panorama, or from a
+  function of a direction in a generator, and the 14 colors of a mirror or of a paint under a thick varnish (`3d.md`, "Reflections").
 - **Soft sprites** (smoke, light: a transparency for each pixel, from a PNG with its alpha): `jo_soft.py out.SFT image.png`,
   `jo_sprite_load_soft()`.
 - **An object that turns, lit by pixel**: `jo_normals.py`, `jo_lit_sprite_load()`. A texture with a relief: `jo_bump.py`, `bump.h`.

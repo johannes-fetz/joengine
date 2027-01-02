@@ -83,12 +83,11 @@ Material options (MTL, after newmtl, besides Kd, Ns, d and map_Kd):
     jo_subdivision 1        the polygons near the camera are drawn in parts (jo_3d_set_texture_subdivision())
     jo_high_speed_shrink 1  the VDP1 reads every other texel of the texture drawn smaller than it is: faster far away,
                             a little less sharp (all the textures: jo_3d_set_high_speed_shrink())
-    jo_subdivision 2        only the polygons that cross the near plane (jo_3d_set_texture_subdivision_near_only()):
-                            for a model cut in quads shorter than the camera is near. On longer quads the texture is
-                            drawn without perspective next to the camera (the lines of a window, of bricks bend): 1
+    jo_subdivision 2        the same, the parts sorted with the whole polygon (jo_3d_set_texture_subdivision_near_only()):
+                            for a model of small quads already in the right order (a lamp against a ceiling)
     jo_subdivision 3        with the finer tiles too (jo_3d_set_texture_subdivision_fine()): a ground next to the camera
-    jo_subdivision_error N  distortion in pixels over which the polygons are drawn in parts (1 to 255, default 8, see
-                            jo_3d_set_texture_subdivision_error()): 4 for a pattern with straight lines (a tiled floor)
+    jo_subdivision_error N  distortion in pixels over which the polygons are drawn in parts (1 to 255, see
+                            jo_3d_set_texture_subdivision_error()). Default: 4, up to 12 when the CPUs miss time
     jo_lut 1                the texture is embedded in 16 colors with a color lookup table (4 bits per pixel: 4 times
                             less VRAM, the same rendering as RGB: gouraud, half transparency), see jo_sprite_add_4bits_lut()
     jo_user N [N...]        flags of the program (0 to 15: JO_3D_MATERIAL_USER(N))

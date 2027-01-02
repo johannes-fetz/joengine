@@ -31,7 +31,7 @@ platforms.
 | Angles | `jo_angle`: 65536 per turn (`JO_ANGLE_TURN`, `JO_DEG_TO_ANGLE()`). 4096 per turn on the PlayStation | multiply by 16 |
 | Divisions and shifts | No barrel shifter, a division of 32 bits takes 39 cycles: a shift or a division by a variable calls a routine | Constants, an inverse computed once, `jo_fixed_div_start()` then `jo_fixed_div_result()` |
 | 3D axes | X to the right, Y down, Z into the screen (\ref coordinates_3d_guide) | Change the sign of Y of the models and of the camera of a game with Y up |
-| No z-buffer | The VDP1 draws the polygons from the farthest to the nearest: one depth per polygon | Quads, no polygon laid on another one, `jo_model.py --check-sort` |
+| No z-buffer | The VDP1 draws the polygons from the farthest to the nearest: one depth per polygon | Quads, no polygon laid on another one; `jo_mesh.write()` and `jo_model.py --check-sort` check the order |
 | Textures | The VDP1 maps the whole texture on each quad (no UV), its width a multiple of 8 | A texture per material: a texture atlas cut into textures of their own; `jo_model.py` uses the UV only to turn the texture on the quad |
 | Memory | 1 MB of fast work RAM, 1 MB of slow work RAM, 512 KB for the VDP1 (textures and commands), 512 KB for the VDP2 | \ref memory_guide; big data in files read when needed |
 | 2 CPUs and their caches | Each SH-2 has its 4 KB cache: what one CPU writes, the other one may not see | `JO_SHARED()` for the data shared, `jo_cpu_cache_purge()` after code written in RAM |
