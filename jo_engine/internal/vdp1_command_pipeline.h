@@ -99,6 +99,14 @@ typedef struct
  */
 void                        __jo_scu_dma_copy_lists_to_vram(const __jo_vram_copy_list * const lists, const int count);
 
+/** @brief The lines of the VBLANK that a copy of lists takes on a console (Internal usage) */
+int                         __jo_scu_dma_get_copy_lines(const __jo_vram_copy_list * const lists, const int count);
+
+/** @brief The same in the VBLANK-IN interrupt (see __jo_core_copy_vblank) (Internal usage)
+ *  @return false: nothing is copied. The program interrupted uses the B-bus, or there is no time for all of them in this VBLANK
+ */
+bool                        __jo_scu_dma_copy_lists_in_interrupt(const __jo_vram_copy_list * const lists, const int count);
+
 /** @brief Add a part to lists (Internal usage)
  *  @param list The last list, its count is 0 for the first part
  *  @return The last list now

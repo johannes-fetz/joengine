@@ -250,6 +250,14 @@ static  __jo_force_inline unsigned int  __jo_core_disable_interrupts(void)
     return (sr);
 }
 
+/** @brief Called at the end of the VBLANK-IN interrupt, out of the use of the B-bus: a big copy to the VRAM of the VDP2 has all the VBLANK. JO_NULL: none
+ *  (Internal usage)
+ */
+extern void                 (*__jo_core_copy_vblank)(void);
+
+/** @brief Called first in the VBLANK-IN interrupt (true), then in the VBLANK-OUT interrupt (false): what works line by line. JO_NULL: none (Internal usage) */
+extern void                 (*__jo_core_lines_vblank)(const bool in);
+
 /** @brief Around the accesses of a CPU to the VDP1 or the VDP2 (memory, registers) while the other CPU can use the SCU DMA: words are lost on a console
  *  when both use the bus (Internal usage: a game has jo_vdp2_begin_access()). Can be nested. The VBLANK interrupt does it for its callbacks
  */

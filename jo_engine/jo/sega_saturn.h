@@ -763,6 +763,10 @@ extern unsigned char                            __jo_low_work_ram_end[];
 # define JO_SCU_DMA_ADD_READ4_WRITE4    (0x102)
 /** @brief SCU DMA enable: enabled, started by its start factor (see the modes below) */
 # define JO_SCU_DMA_ENABLE_ONLY     (0x100)
+/** @brief SCU DMA mode: direct mode, started at the end of each line of the television (start factor "HBLANK-IN") */
+# define JO_SCU_DMA_MODE_EACH_LINE  (0x00000002)
+/** @brief SCU DMA mode: the read address goes on from a transfer to the next one (else: the same address each time) */
+# define JO_SCU_DMA_MODE_KEEP_READ  (0x00010000)
 /** @brief SCU DMA mode: indirect mode, started when the VDP1 ends its drawing (start factor "sprite draw end") */
 # define JO_SCU_DMA_MODE_INDIRECT_SPRITE_END    (0x01000006)
 #ifdef JO_PC

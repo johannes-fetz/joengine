@@ -469,6 +469,9 @@ static volatile bool                    __jo_vdp1_texture_copy = false;
 /** @brief The lines a list needs more (its start). A list that ends a little after the VBLANK only waits for the horizontal blankings, a list that waits
  *  for the next VBLANK loses a frame */
 # define JO_VDP2_COPY_LIST_LINES            (1)
+# define JO_VDP2_COPY_LATE_LINES            (6)
+/** @brief The parts of a list cost a console 2 us each, on top of their bytes (measured, the emulators count nothing): the ones for a line */
+# define JO_VDP2_COPY_LINE_PARTS            (30u)
 # define JO_VDP2_COPY_CHECK_LINES           (6)
 
 /*
@@ -2336,6 +2339,23 @@ __jo_vram_copy_list                     *__jo_vram_copy_add(__jo_vram_copy_list 
     return (list);
 }
 
+int                                     __jo_scu_dma_get_copy_lines(const __jo_vram_copy_list * const lists, const int count)
+{
+    unsigned int                        bytes;
+    unsigned int                        parts;
+    int                                 i;
+
+    JO_ZERO(bytes);
+    JO_ZERO(parts);
+    for (JO_ZERO(i); i < count; ++i)
+    {
+        bytes += lists[i].bytes;
+        parts += lists[i].count;
+    }
+    // (more than that: better a copy that ends a little late than an image lost)
+    return ((int)(bytes / JO_VDP2_COPY_LINE_BYTES) + JO_MAX((int)(parts / JO_VDP2_COPY_LINE_PARTS) - JO_VDP2_COPY_LATE_LINES, count * JO_VDP2_COPY_LIST_LINES));
+}
+
 void                                    __jo_scu_dma_copy_lists_to_vram(const __jo_vram_copy_list * const lists, const int count)
 {
     int                                 i;
@@ -2363,7 +2383,7 @@ void                                    __jo_scu_dma_copy_lists_to_vram(const __
     for (JO_ZERO(i); i < count; ++i)
     {
         // (the commands of a frame can be sent during a wait)
-        while (__jo_vdp2_is_vblank_needed((const void *)lists[i].parts[0][1]) && !jo_vdp1_is_vblank_left(lists[i].bytes / JO_VDP2_COPY_LINE_BYTES + JO_VDP2_COPY_LIST_LINES))
+        while (__jo_vdp2_is_vblank_needed((const void *)lists[i].parts[0][1]) && !jo_vdp1_is_vblank_left(__jo_scu_dma_get_copy_lines(&lists[i], 1)))
             jo_cpu_pause();
         jo_bus_begin_copy();
         JO_SHARED(__jo_vdp1_texture_copy) = true;
@@ -2383,6 +2403,17 @@ void                                    __jo_scu_dma_copy_lists_to_vram(const __
         jo_vdp1_check_copy_lists(lists, count);
 #endif
 #endif
+}
+
+bool                                    __jo_scu_dma_copy_lists_in_interrupt(const __jo_vram_copy_list * const lists, const int count)
+{
+    // (the program that is interrupted uses the bus or writes the registers of the DMA)
+    if (JO_SHARED(__jo_bus_users[0]) || JO_SHARED(__jo_bus_copies[0]))
+        return (false);
+    if (!jo_vdp1_is_vblank_left(__jo_scu_dma_get_copy_lines(lists, count)))
+        return (false);
+    __jo_scu_dma_copy_lists_to_vram(lists, count);
+    return (true);
 }
 
 bool                                    __jo_vdp1_copy_texture(const void * const src, void * const dest, const unsigned int size)

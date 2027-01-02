@@ -180,6 +180,9 @@ void                                        __jo_3d_set_screen_mode(void);
 #endif
 /** @brief The music streamed from the CD (see jo_audio_play_music()): its samples at each VBLANK, its reads at each frame */
 void                                        (*__jo_core_music_vblank)(void) = JO_NULL;
+/** @brief Called at the end of the VBLANK-IN interrupt, when nothing of it uses the B-bus any more: a big copy to the VRAM of the VDP2 (see voxel.c) */
+void                                        (*__jo_core_copy_vblank)(void) = JO_NULL;
+void                                        (*__jo_core_lines_vblank)(const bool in) = JO_NULL;
 void                                        (*__jo_core_music_update)(void) = JO_NULL;
 /** @brief The tunes of tones (see jo_audio_play_tune()): their next notes at each frame */
 void                                        (*__jo_core_tunes_update)(void) = JO_NULL;
@@ -562,6 +565,8 @@ static void __attribute__((interrupt_handler)) jo_core_vblank_in_handler(void)
 #endif
     jo_core_save_division(&division);
     ++__jo_core_vblank_count;
+    if (__jo_core_lines_vblank != JO_NULL)
+        __jo_core_lines_vblank(true);
     // (not during a copy of the slave CPU by the SCU DMA, the callbacks too)
     __jo_bus_begin();
     // (first: the light guns read TVSTAT, other reads would clear the flag of the latch)
@@ -577,6 +582,8 @@ static void __attribute__((interrupt_handler)) jo_core_vblank_in_handler(void)
     __jo_bus_end();
     // Requests the SMPC status and the peripheral data (like the Sega libraries, during the VBLANK)
     __jo_smpc_vblank_in();
+    if (__jo_core_copy_vblank != JO_NULL)
+        __jo_core_copy_vblank();
     jo_core_restore_division(&division);
     // The SCU masked its interrupts when this one was taken
     __jo_core_restore_scu_mask();
@@ -593,6 +600,8 @@ static void __attribute__((interrupt_handler)) jo_core_vblank_out_handler(void)
     __jo_bus_begin();
     __jo_vdp1_vblank_out();
     __jo_bus_end();
+    if (__jo_core_lines_vblank != JO_NULL)
+        __jo_core_lines_vblank(false);
     jo_core_restore_division(&division);
     // The SCU masked its interrupts when this one was taken
     __jo_core_restore_scu_mask();
