@@ -15,6 +15,8 @@
  *    --timing           how even the frames were, on the console at the end
  *    --only SCREENS     draw only these screens: S (the sprites, VDP1), R (RBG0), 0 1 2 3 (NBG0 to 3)
  *    --frames N         stop after N VBLANKs
+ *    --keep V           the game kept in its file at the VBLANK V, as with F5 (with --saves)
+ *    --give-back V      the game given back from it, as with F9
  *    --set NAME=VALUE   a setting for this run: full_screen, smooth_mesh, smooth_colors, draw_distance, full_models, resolution,
  *                       antialiasing, screen, volume (pc_config.c), port1, port2, players, language (pc_ports.c)
  *    --as-saturn        the picture of the Saturn, whatever the makefile chose
@@ -43,6 +45,7 @@ static size_t           disc_bytes = SIZE_MAX;    // in its file
 static bool             hidden = false;
 static unsigned int     last_vblank = 0;    // --frames
 static unsigned int     trace_vblank = 0;   // --trace
+static unsigned int     keep_vblank = 0, give_back_vblank = 0;  // --keep, --give-back
 static const char       *only = NULL;       // --only
 static bool             to_wav = false;     // --wav
 static struct { unsigned int at; const char *file; } shots[1024];
@@ -152,6 +155,10 @@ static void             read_options(int argc, char **argv, const char **disc_na
             only = value;
         else if (strcmp(option, "--trace") == 0)
             trace_vblank = (unsigned int)atoi(value);
+        else if (strcmp(option, "--keep") == 0)
+            keep_vblank = (unsigned int)atoi(value);
+        else if (strcmp(option, "--give-back") == 0)
+            give_back_vblank = (unsigned int)atoi(value);
         else if (strcmp(option, "--shot") == 0 && shot_count < 1024 && strchr(value, ':'))
         {
             shots[shot_count].at = (unsigned int)atoi(value);
@@ -223,6 +230,7 @@ void                    pc_machine_start(int argc, char **argv)
     if (saves != NULL || !hidden)
         pc_system_saves(saves, folder);
     pc_backup_open(folder);
+    pc_state_open(folder);
     if (disc_name != NULL)
         disc = fopen(disc_name, "rb");
     else
@@ -247,6 +255,8 @@ void                    pc_machine_start(int argc, char **argv)
     pc_cd_open(disc_name);
     hardware_status();
     pc_start_done("files");
+    if (!hidden && pc_set.drawing != PC_BY_PROCESSOR)
+        pc_system_warm_card();
     if (!hidden && !to_wav)
         pc_audio_open();
     pc_start_done("sound");
@@ -417,7 +427,8 @@ static const pc_vdp1_frame *shown_now(const pc_vdp1_frame *frame, int picture_of
 
     while (n < pc_between_count && between_times[n] <= time)
         ++n;
-    if (n == 0 || !frame->on_card || !next->on_card || pc_menu_open || frame->width != next->width || frame->height != next->height)
+    if (n == 0 || !frame->on_card || !next->on_card || pc_menu_open || frame->width != next->width || frame->height != next->height ||
+        !pc_vdp2_moves_between())
         return frame;
     *part = pc_between_parts[n - 1];
     between = *next;
@@ -502,6 +513,33 @@ static const pc_vdp1_frame *vdp1_frame(void)
     return &buffers[shown];
 }
 
+/* The game given back is somewhere else at once: what is between the frame before and its first one, or drawn from what the engine had
+   said of its polygons, means nothing. The old picture stays until 2 frames are whole */
+#define FRAMES_HIDDEN   2
+#define LONGEST_HIDDEN  12          // VBLANKs: it can show the same frame for long
+static int              hidden_frames = 0, hidden_vblanks = 0;
+
+static bool             is_hidden(void)
+{
+    if (hidden_vblanks == 0)
+        return false;
+    --hidden_vblanks;
+    if (since_change == 0)
+        --hidden_frames;
+    if (hidden_frames < 0)
+        hidden_vblanks = 0;
+    return hidden_vblanks > 0;
+}
+
+void                    pc_machine_given_back(void)
+{
+    pc_vdp2_mode();
+    draw_again(0);
+    draw_again(1);
+    hidden_frames = FRAMES_HIDDEN;
+    hidden_vblanks = LONGEST_HIDDEN;
+}
+
 double                  pc_drawing_time = 0;
 static unsigned int     picture[PC_MOST_PLAIN * PC_MOST_SCALE * PC_MOST_SCALE];    // (the fine modes: never bigger)
 
@@ -570,22 +608,28 @@ void                    __jo_pc_wait_vblank(void)
     int                 scale, samples;
     double              started, drawn;
     float               part = 0;       // of the way to the next frame
+    bool                old_picture;
 
     if (pc_slave_turn())
         return;
     ++pc_vblanks;
     if (!hidden)
     {
-        pc_frame_wait();
+        if (!pc_window_waits_first() || pc_sound_plays())     // (nothing seen nor heard yet: no reason to wait for a clock)
+            pc_frame_wait();
         pc_window_events();
     }
+    if (pc_vblanks == keep_vblank || pc_vblanks == give_back_vblank)
+        pc_state_ask(pc_vblanks == keep_vblank ? PC_STATE_KEEP : PC_STATE_GIVE_BACK);
+    pc_state_turn();
     interrupt(0x40);        // VBLANK-IN: jo gives the last command table to the VDP1
     interrupt(0x41);        // VBLANK-OUT
     pc_vdp1_trace = trace_vblank != 0 && pc_vblanks == trace_vblank;
     pc_vdp2_mode();
     started = pc_milliseconds();
     frame = vdp1_frame();
-    if (frame->drawn && !frame->whole && pc_vdp2_needs_dots(frame))
+    old_picture = is_hidden();
+    if (!old_picture && frame->drawn && !frame->whole && pc_vdp2_needs_dots(frame))
         draw_again(shown);
     sprites = shown_now(frame, 0, &part);
     number = sprites->number;
@@ -598,15 +642,21 @@ void                    __jo_pc_wait_vblank(void)
     if (pc_menu_open)
         keep(kept_screens, of_screens);
     started = pc_milliseconds();
-    pc_vdp2_draw(sprites, part, picture, only);
+    if (pc_vblanks == 1)
+        pc_start_done("game");
+    if (!old_picture)
+        pc_vdp2_draw(sprites, part, picture, only);
+    if (pc_vblanks == 1)
+        pc_start_done("first drawing");
     scale = pc_vdp2_scale(&samples);
     pc_drawing_time = drawn + pc_milliseconds() - started;
     pc_wav_vblank();
     hardware_status();
-    if (!hidden && !pc_window_show(picture, pc_mode.width * scale, pc_mode.height * scale))
+    if (!hidden && !pc_window_show(old_picture ? NULL : picture, pc_mode.width * scale, pc_mode.height * scale))
         exit(0);
     write_shots(0, scale);
-    show_more(frame, number);
+    if (!old_picture)
+        show_more(frame, number);
     ++since_change;
     if (last_vblank != 0 && pc_vblanks >= last_vblank)
         exit(0);
@@ -756,6 +806,7 @@ void                    __jo_pc_glasses(int first_eye, int second_eye)
 }
 
 _Bool                   __jo_pc_whole_eyes(void) { return pc_set.smooth_mesh; }
+_Bool                   __jo_pc_turns_smoothly(void) { return pc_set.wide || (pc_set.smooth_motion && pc_set.precise_3d && pc_card_there()); }
 
 #define SATURN_COMMANDS 1000
 #define AS_COUNTED      500         // up to there it is the count itself: some games show it, or check it
@@ -806,6 +857,21 @@ void                    __jo_pc_quit(void)
 #define LAST_YEAR       2099
 #define MINUTE          60          // in seconds
 static long long        clock_ahead;    // seconds that the clock of the game has more than the one of the PC
+
+void                    pc_machine_state(void)
+{
+    for (size_t i = 0; i < sizeof(map) / sizeof(map[0]); ++i)
+        pc_state_part((void *)PC_AT(map[i].address), map[i].size);
+    pc_state_part(kept_sprites, sizeof(kept_sprites));
+    pc_state_part(&shown, sizeof(shown));
+    pc_state_part(&since_change, sizeof(since_change));
+    pc_state_part(&vblanks_shown, sizeof(vblanks_shown));
+    pc_state_part(&pc_side, sizeof(pc_side));
+    pc_state_part(&pc_layer, sizeof(pc_layer));
+    pc_state_part(pc_eyes, sizeof(pc_eyes));
+    pc_state_part(&pc_no_light, sizeof(pc_no_light));
+    pc_state_part(&clock_ahead, sizeof(clock_ahead));
+}
 
 /* The clock of the PC, in seconds since the start of 1980 (hidden: always the same moment, as jo's random numbers start from it) */
 static long long        seconds_of_pc(void)

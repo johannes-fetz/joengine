@@ -685,6 +685,27 @@ static void             add_step(const command *c)
                                  pc_set.precise_3d && !frame->bytes && !frame->dense && !frame->turned && !frame->on_card ? pc_solid_make(c, origin_x, origin_y, scale) : -1};
 }
 
+#define POLYLINE        5           // a type of command
+
+/* (a halo, a smoke, a mark for a shadow: nothing to see in it) */
+static _Bool            is_see_through(const command *c) { return (c->ctrl & 15) < 4 && pc_solid_sprite_far(c) > 0 && (c->pmod & 0x8103); }
+
+static void             add_wires(const command *c)
+{
+    command             wires;
+
+    if (!pc_solid_wire(c, &wires))
+        add_step(c);
+    else if (!is_see_through(c))
+    {
+        if (frame->bytes)
+            wires.colr = BYTE;
+        if (!frame->on_card)
+            wires.ctrl = POLYLINE;
+        add_step(&wires);
+    }
+}
+
 /* The command table read from its start, from jump to jump, until the end mark. The commands that draw nothing set the clippings
    and the place of 0, 0 for the next ones */
 static void             read_table(void)
@@ -713,7 +734,9 @@ static void             read_table(void)
                 fprintf(stderr, "%05X %04X link %04X pmod %04X colr %04X srca %04X size %04X  %d,%d %d,%d %d,%d %d,%d  grda %04X\n", at, c->ctrl,
                         c->link, c->pmod, c->colr, c->srca, c->size, c->p[0][0], c->p[0][1], c->p[1][0], c->p[1][1], c->p[2][0], c->p[2][1],
                         c->p[3][0], c->p[3][1], c->grda);
-            if (type <= 7)
+            if (type <= 7 && pc_set.wireframe)
+                add_wires(c);
+            else if (type <= 7)
                 add_step(c);
             else if (type == 8 || type == 11)
                 user_clip = clip(c->p[0][0], c->p[0][1], c->p[2][0], c->p[2][1]);

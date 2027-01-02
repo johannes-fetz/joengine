@@ -441,6 +441,7 @@ static void             add_light(const light *l)
 /* Smoke, dust, spray: grey, and as bright everywhere. A halo or a flame has a color, or goes dark toward its sides */
 #define GREY            0.4f
 #define EVEN            0.6f
+#define CLOUD           0.1f        // of its dots are alone: they stand for less and less smoke, see pc_solid_scattered()
 
 static bool             is_dull(const float color[3], float even)
 {
@@ -657,9 +658,12 @@ static struct { float sum; int count; } shades;     // see measure_shade()
 
 static bool             of_bytes = false;
 
+static bool             places_gone = false;    // those of the textures in the picture of pc_atlas.c, of the frame before
+
 void                    pc_card_begin(_Bool bytes)
 {
     of_bytes = bytes;
+    places_gone = pc_atlas_start();
     lights.water[3] = 0;
     pc_card_has_3d = false;
     night = pc_vdp2_night();
@@ -1241,7 +1245,12 @@ static void             keep_scenery(void)
         if (m->objects[0] == 0 || m->objects[0] == PC_OF_SKY || m->layer || m->kind != PC_CARD_REPLACE)
             continue;
         if (m->command != last)
-            old_commands[old_command_count++] = commands[m->command];
+        {
+            old_commands[old_command_count] = commands[m->command];
+            if (commands[m->command].tiles == 0)        // (its place can have another one; a fine one of the project keeps its own)
+                old_commands[old_command_count].texture[2] &= ~((unsigned int)(PC_CARD_DECODED | PC_CARD_NUMBERED) << 16);
+            ++old_command_count;
+        }
         last = m->command;
         old_made[old_count] = *m;
         old_made[old_count++].command = old_command_count - 1;
@@ -1871,6 +1880,100 @@ static void             note_view(view *w, pc_rectangle in)
         --w->polygons;
 }
 
+/* The letter of the font of the engine that a sprite is (jo_font_create_printf()), 0: none. lit: one of its dots */
+/* What the shaders are told of a letter: its code, the other color of its font (pc_font_second), if it has shades, its weight, then where our
+   shapes go in it, in parts of a dot (0: at the same place) */
+#define SECOND_AT       8
+#define SHADED_AT       10
+#define WEIGHT_AT       11
+#define DOT_BITS        12          // of the place of a dot of the sprite
+#define PLACE_PART      16
+#define PLACE_MIDDLE    128
+#define SIZE_PART       128
+
+static int              eighth(float value, int part, int middle)
+{
+    const int           n = (int)(value * (float)part + 0.5f + (float)middle);
+
+    return n < 0 ? 0 : n > 255 ? 255 : n;
+}
+
+/* A letter of a font of the game */
+static int              letter_of_game(const pc_vdp1_command *c, int *lit, int *place)
+{
+    int                 letter, seen[2] = {-1, -1};
+    const pc_font * const f = pc_font_of_sprite(c, &letter);
+    const int           width = (c->size >> 8 & 63) * 8, height = c->size & 255;
+    unsigned short      color;
+    bool                shaded = false;
+
+    if (f == NULL || !f->good || f->letters[letter] == 0)
+        return 0;
+    for (int y = 1; y < height; ++y)
+        shaded |= f->rows[y] != f->rows[0];
+    for (int n = 0; n < width * height; ++n)
+        if (pc_vdp1_texel(c, n % width, n / width, &color))
+        {
+            const int   k = f->seconds != PC_FONT_ALONE && color == f->second_color;
+
+            seen[k] = seen[k] < 0 ? n : seen[k];
+        }
+    if (seen[0] < 0)
+        return 0;
+    *lit = seen[0] | (seen[1] < 0 ? 0 : seen[1]) << DOT_BITS;
+    *place = eighth(f->left, PLACE_PART, PLACE_MIDDLE) | eighth(f->top, PLACE_PART, PLACE_MIDDLE) << 8 | eighth(f->across, SIZE_PART, 0) << 16 | eighth(f->down, SIZE_PART, 0) << 24;
+    return f->letters[letter] | (seen[1] < 0 ? 0 : (int)f->seconds) << SECOND_AT | shaded << SHADED_AT | f->weights[f->letters[letter]] << WEIGHT_AT;
+}
+
+static int              letter_of(const pc_vdp1_command *c, int *lit)
+{
+    unsigned char       dots[PC_GLYPH] = {0};
+    unsigned short      color, first = 0;
+
+    if (c->size != (PC_GLYPH / 8 << 8 | PC_GLYPH))
+        return 0;
+    *lit = -1;
+    for (int n = 0; n < PC_GLYPH * PC_GLYPH; ++n)
+        if (pc_vdp1_texel(c, n % PC_GLYPH, n / PC_GLYPH, &color))
+        {
+            if (*lit < 0)
+                *lit = n, first = color;
+            if (color != first)
+                return 0;
+            dots[n / PC_GLYPH] |= (unsigned char)(0x80 >> n % PC_GLYPH);
+        }
+    for (int letter = PC_FIRST_GLYPH; *lit >= 0 && letter <= PC_LAST_GLYPH; ++letter)
+        if (memcmp(dots, pc_glyph(letter), PC_GLYPH) == 0)
+            return letter;
+    return 0;
+}
+
+/* The foot of a letter goes under its 8 dots, the top of a tall one over them */
+#define LETTER_OVER     0.25f       // of its height
+
+static void             make_taller(corner p[4])
+{
+    for (int k = 0; k < 2; ++k)
+    {
+        const corner    a = p[k], d = p[3 - k];
+
+        p[k].x += (a.x - d.x) * LETTER_OVER, p[k].y += (a.y - d.y) * LETTER_OVER, p[k].v += (a.v - d.v) * LETTER_OVER;
+        p[3 - k].x += (d.x - a.x) * LETTER_OVER, p[3 - k].y += (d.y - a.y) * LETTER_OVER, p[3 - k].v += (d.v - a.v) * LETTER_OVER;
+    }
+}
+
+/* Whether the fine texture of the project has no more than some texels for each dot of the picture: seen from afar, the one of the game does */
+#define MOST_TEXELS     2.0f        // for a dot
+
+static bool             is_near(const float x[4], const float y[4], const pc_atlas_place *fine)
+{
+    int                 samples;
+    const float         dots = (float)pc_vdp2_scale(&samples), across = fmaxf(hypotf(x[1] - x[0], y[1] - y[0]), hypotf(x[2] - x[3], y[2] - y[3]));
+    const float         down = fmaxf(hypotf(x[3] - x[0], y[3] - y[0]), hypotf(x[2] - x[1], y[2] - y[1]));
+
+    return (float)fine->width <= across * dots * MOST_TEXELS || (float)fine->height <= down * dots * MOST_TEXELS;
+}
+
 /* A command that draws. q: its corners on the screen, A B C D (a line: A and B). in: where it can draw */
 void                    pc_card_add(const pc_vdp1_command *c, const int q[4][2], pc_rectangle in, pc_rectangle user, int origin_x, int origin_y, bool layer)
 {
@@ -1882,13 +1985,17 @@ void                    pc_card_add(const pc_vdp1_command *c, const int q[4][2],
     float               under = 0;
     const float         width = (float)((c->size >> 8 & 63) * 8), height = (float)(c->size & 255);
     corner              p[4];
-    bool                dull = false;
+    bool                dull = false, cloud = false, of_rgb;
+    int                 letter = 0, lit = 0, place = 0, place_x, place_y;
     pc_vdp1_thin        thin;
+    pc_atlas_place      fine = {0, 0, 0, 0, 0};
+    bool                finer = false;
     float               x[4], y[4], z[4], middle_x, middle_y, wider = 0;
-    const bool          line = type >= 5, textured = type < 4;
+    const bool          line = type >= 5;
     pc_shine            shine;
-    const bool          solid = pc_set.precise_3d && (type == 2 || type == 4) && pc_solid_corners(c, x, y, z, &wider);
+    const bool          solid = (pc_set.precise_3d || pc_set.wireframe) && (type == 2 || type == 4) && pc_solid_corners(c, x, y, z, &wider);
 
+    const bool          wire = pc_set.wireframe && (solid || pc_solid_sprite_far(c) > 0), textured = type < 4 && !wire;
     const bool          shiny = solid && textured && pc_solid_shine(c, &shine);
 
     if (textured && (width == 0 || height == 0))
@@ -1914,8 +2021,8 @@ void                    pc_card_add(const pc_vdp1_command *c, const int q[4][2],
         if (pc_between_wanted > 0)
             pc_between_corners(made_objects, made_vertices);
         made_view = window;
-        water = pc_set.water && !pc_no_light && kind == PC_CARD_REPLACE && pc_between_water(made_objects[0], lights.water, lights.water_across);
-        under = pc_set.water && !pc_no_light ? pc_between_under_water(made_objects[0]) : 0;
+        water = pc_set.water && !wire && !pc_no_light && kind == PC_CARD_REPLACE && pc_between_water(made_objects[0], lights.water, lights.water_across);
+        under = pc_set.water && !wire && !pc_no_light ? pc_between_under_water(made_objects[0]) : 0;
         if (pc_between_wanted <= 0)
             memset(made_objects, 0, sizeof(made_objects));
     }
@@ -1925,14 +2032,38 @@ void                    pc_card_add(const pc_vdp1_command *c, const int q[4][2],
 
         dull = pc_solid_mean(c, color, &part, &even) && is_dull(color, even);
         rim = !dull && pc_set.smooth_textures && pc_set.smooth_mesh ? pc_solid_rim(c, &most) : 0;
-        if (rim > 0)        // (half transparent, it can't be less and less)
+        cloud = dull && !solid && !in_layer && pc_set.smooth_textures && pc_set.smooth_mesh && pc_solid_scattered(c) > CLOUD;
+        if (rim > 0 || cloud)       // (half transparent, it can't be less and less)
             kind = PC_CARD_VEIL;
     }
     shade = solid && kind == PC_CARD_VEIL && pc_set.soft_shadows && !in_layer && !pc_no_light && is_shade(c);
     if (shade)
         measure_shade(c, x, y, z);
-    add_command(c, kind, (mirror_left > 0 && pc_set.reflections && solid && textured && kind == PC_CARD_VEIL ? PC_CARD_POLISHED : 0) | (shiny ? PC_CARD_SHINY : 0) | (water ? PC_CARD_WATER : 0) | (under > 0 ? PC_CARD_UNDER : 0) | (dull ? PC_CARD_DULL : 0) | (rim > 0 ? PC_CARD_FADES : 0) | (shade ? PC_CARD_SHADE : 0) | (textured ? PC_CARD_TEXTURED : 0) | (solid ? PC_CARD_SOLID : 0) | (pc_set.smooth_textures ? solid || in_layer ? PC_CARD_SMOOTH : PC_CARD_ROUNDED : 0), rim, in, user);
+    if (pc_set.smooth_text && kind == PC_CARD_REPLACE && textured && !solid && !in_layer)
+        letter = letter_of(c, &lit);
+    if (pc_set.smooth_text && kind == PC_CARD_REPLACE && textured && !solid && !in_layer && letter == 0)
+        letter = letter_of_game(c, &lit, &place);
+    add_command(c, kind, (wire ? PC_CARD_WIRE : 0) | (letter != 0 ? PC_CARD_LETTER : 0) | (mirror_left > 0 && pc_set.reflections && solid && textured && kind == PC_CARD_VEIL ? PC_CARD_POLISHED : 0) | (shiny ? PC_CARD_SHINY : 0) | (water ? PC_CARD_WATER : 0) | (under > 0 ? PC_CARD_UNDER : 0) | (dull ? PC_CARD_DULL : 0) | (cloud ? PC_CARD_CLOUD : 0) | (rim > 0 ? PC_CARD_FADES : 0) | (shade ? PC_CARD_SHADE : 0) | (textured ? PC_CARD_TEXTURED : 0) | (solid ? PC_CARD_SOLID : 0) | (pc_set.smooth_textures ? solid || in_layer ? PC_CARD_SMOOTH : PC_CARD_ROUNDED : 0), rim, in, user);
     commands[command_count - 1].under = (int)(under * ONE);
+    if (textured && letter == 0 && !shiny && !of_bytes && pc_atlas_has(c, &place_x, &place_y, &of_rgb, &fine))
+    {
+        finer = solid && of_rgb && fine.width > 0 && pc_set.detailed_textures && pc_set.smooth_textures && is_near(x, y, &fine);
+        if (finer)
+        {
+            commands[command_count - 1].texture[1] = (unsigned int)fine.width | (unsigned int)fine.height << 16;
+            commands[command_count - 1].tiles = (int)fine.light;
+            place_x = fine.x;
+            place_y = fine.y;
+        }
+        commands[command_count - 1].texture[2] |= (unsigned int)(of_rgb ? PC_CARD_DECODED : PC_CARD_NUMBERED) << 16;
+        commands[command_count - 1].step = place_x | place_y << 16;
+    }
+    if (letter != 0)
+    {
+        commands[command_count - 1].tiles = letter;
+        commands[command_count - 1].step = lit;
+        commands[command_count - 1].rim = place;
+    }
     if (shiny)
     {
         pc_card_command * const to = &commands[command_count - 1];
@@ -1942,7 +2073,7 @@ void                    pc_card_add(const pc_vdp1_command *c, const int q[4][2],
         to->tiles = shine.tiles;
         to->step = shine.step;
     }
-    if (pc_set.sunlight && !solid && !in_layer && type < 3 && middle_of(q, 1) < pc_mode.height * 2 / 3 && pc_solid_is_sun(c))
+    if (pc_set.sunlight && !wire && !solid && !in_layer && type < 3 && middle_of(q, 1) < pc_mode.height * 2 / 3 && pc_solid_is_sun(c))
     {
         __jo_pc_sun_seen(middle_of(q, 0), middle_of(q, 1));
         for (int k = 0; k < 4; ++k)
@@ -1968,6 +2099,10 @@ void                    pc_card_add(const pc_vdp1_command *c, const int q[4][2],
 
         p[k] = (corner){(float)q[k][0], (float)q[k][1], 1, (right != ((c->ctrl & 0x10) != 0)) ? width : 0, (bottom != ((c->ctrl & 0x20) != 0)) ? height : 0,
                         {(float)(g & 31) - 16, (float)(g >> 5 & 31) - 16, (float)(g >> 10 & 31) - 16}};
+        if (finer)
+            p[k].u *= (float)fine.width / width, p[k].v *= (float)fine.height / height;
+        if (wire)
+            p[k].u = right, p[k].v = bottom;
         if (shiny)
             p[k].u = shine.u[k], p[k].v = shine.v[k];
         if (solid)
@@ -1979,7 +2114,9 @@ void                    pc_card_add(const pc_vdp1_command *c, const int q[4][2],
         else if (!line)
             p[k].x = end_of_dot(p[k].x, middle_x), p[k].y = end_of_dot(p[k].y, middle_y);
     }
-    if (solid && kind == PC_CARD_REPLACE)
+    if (letter != 0)
+        make_taller(p);
+    if (solid && kind == PC_CARD_REPLACE && !wire)
     {
         if (water && (c->pmod & GOURAUD))
             note_wave(p);
@@ -1999,7 +2136,7 @@ void                    pc_card_add(const pc_vdp1_command *c, const int q[4][2],
         for (int k = 0; k < 4; ++k)
             add_line(&p[k], &p[(k + 1) & 3]);
     else if (solid)
-        add_quad(p, SOLID_PARTS, kind == PC_CARD_REPLACE ? in_layer ? wider / pc_layer.bigger : wider : 0);
+        add_quad(p, SOLID_PARTS, kind == PC_CARD_REPLACE && !wire ? in_layer ? wider / pc_layer.bigger : wider : 0);
     else
         add_quad(p, q[0][0] + q[2][0] == q[1][0] + q[3][0] && q[0][1] + q[2][1] == q[1][1] + q[3][1] ? 1 : BENT_PARTS, 0);
 }
@@ -2067,6 +2204,8 @@ void                    pc_card_end(int frame)
     bool                together;
 
     mirror_left -= mirror_left > 0;
+    if (places_gone)
+        old_count = 0;
     find_middle();
     find_day();
     find_haze();

@@ -83,7 +83,7 @@ static void             show_window(void)
     SDL_RaiseWindow(window);
     pc_splash_close();
     draw_all();
-    pc_start_done("game, to its first picture");
+    pc_start_done("first picture");
 }
 
 /* A game reads its files with nothing on the screen: until there is something, what is seen is pc_sdl_splash.c. Not longer than that: it
@@ -105,6 +105,8 @@ static bool             is_empty(const unsigned int *picture, int width, int hei
     return true;
 }
 
+_Bool                   pc_window_waits_first(void) { return pc_splash_shows(); }
+
 /* A key that's the window's own, not the game's */
 static void             window_key(const SDL_KeyboardEvent *k)
 {
@@ -118,6 +120,8 @@ static void             window_key(const SDL_KeyboardEvent *k)
         return;
     if (key == SDLK_F12)
         shot_asked = true;
+    if (key == SDLK_F5 || key == SDLK_F9)
+        pc_state_ask(key == SDLK_F5 ? PC_STATE_KEEP : PC_STATE_GIVE_BACK);
     if (!change)
         return;
     pc_window_set_full(!pc_window_is_full());
@@ -146,6 +150,7 @@ void                    pc_window_open(void)
     check(window != NULL, "no window");
     pc_start_done("window");
     pc_card_open_window(open_shared_renderer);
+    pc_start_done("its drawing");
     if (pc_renderer == NULL)
         pc_renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_PRESENTVSYNC);
     if (pc_renderer == NULL)
@@ -293,16 +298,17 @@ static void             crosses(void)
     SDL_SetRenderDrawColor(pc_renderer, 0, 0, 0, 255);
 }
 
-/* F12: what is in the window, written by a thread for the game not to wait. A short flash tells that it is done */
+/* F12: the game as it is in the window, written by a thread for the game not to wait. A short flash tells that it is done */
 #define FLASH           8           // pictures
 #define FLASH_LIGHT     160         // of 255
-static struct { unsigned int *dots; int width, height; SDL_Thread *thread; } shot;
+static struct { unsigned int *dots; int width, height; SDL_Thread *thread; char name[PC_PATH]; bool good; SDL_atomic_t written; } shot;
 static int              flash = 0;
 
 static int              write_shot(void *unused)
 {
     (void)unused;
-    pc_screenshot(shot.dots, shot.width, shot.height);
+    shot.good = pc_screenshot(shot.dots, shot.width, shot.height, shot.name);
+    SDL_AtomicSet(&shot.written, 1);
     return 0;
 }
 
@@ -315,12 +321,22 @@ static void             end_shot(void)
     shot.dots = NULL;
 }
 
+/* Its name, once it is on the disk */
+static void             tell_shot(void)
+{
+    if (!SDL_AtomicCAS(&shot.written, 1, 0))
+        return;
+    end_shot();
+    pc_menu_say(shot.good ? "Screenshot" : "No screenshot: the file can't be written", shot.good ? shot.name : NULL);
+}
+
 static void             take_shot(void)
 {
     SDL_Rect            place;
     float               x, y;
 
     end_shot();
+    SDL_AtomicSet(&shot.written, 0);
     shot_asked = false;
     SDL_RenderGetViewport(pc_renderer, &place);
     SDL_RenderGetScale(pc_renderer, &x, &y);
@@ -343,26 +359,56 @@ static void             draw_flash(void)
 
 static void             draw_menu(void);
 
+/* The picture of the game, to the right: the menu is on the left of the window. Gives what is left to move, less than the dot of a TV */
+static float            move_aside(void)
+{
+    const float         by = (pc_menu_glass ? pc_glass_aside() : (float)pc_menu_aside()) * PC_HEIGHT / PC_MENU_DOWN_TO;
+    SDL_Rect            place;
+
+    SDL_RenderGetViewport(pc_renderer, &place);
+    place.x += (int)by;
+    SDL_RenderSetViewport(pc_renderer, &place);
+    return pc_menu_glass ? by - SDL_floorf(by) : 0;
+}
+
+static void             draw_game(int width, float aside)
+{
+    const float         size = pc_menu_open && pc_menu_glass ? pc_glass_nearer() : 1;
+    const SDL_FRect     place = {aside - (float)width * (size - 1) / 2, -PC_HEIGHT * (size - 1) / 2, (float)width * size, PC_HEIGHT * size};
+
+    if (size > 1)
+        SDL_SetTextureScaleMode(screen, SDL_ScaleModeLinear);
+    SDL_RenderCopyF(pc_renderer, screen, NULL, &place);
+}
+
 static void             draw_all(void)
 {
     const int           side = pc_window_side();
+    float               aside = 0;
 
+    pc_menu_glass = pc_glass_can();
+    if (!pc_menu_open)
+        pc_glass_close();
+    SDL_GL_UnbindTexture(screen);       // (OpenGL is for the window again, not for the card's pictures: SDL_SetTextureScaleMode() doesn't look)
     SDL_RenderClear(pc_renderer);
     SDL_RenderSetLogicalSize(pc_renderer, PC_WIDTH + 2 * side, PC_HEIGHT);
+    if (pc_menu_open)
+        aside = move_aside();
     SDL_SetTextureScaleMode(screen, pc_set.screen == PC_SHARP ? SDL_ScaleModeNearest : SDL_ScaleModeLinear);
     if (pc_set.screen == PC_TUBE)
         tube();
     else
-        SDL_RenderCopy(pc_renderer, screen, NULL, NULL);
+        draw_game(PC_WIDTH + 2 * side, aside);
     if (pc_set.screen == PC_SCANLINES)
         scanlines();
     crosses();
-    if (pc_menu_shows())
-        draw_menu();
-    if (shot_asked)
+    if (shot_asked)     // (the game, without the menu)
         take_shot();
     else if (flash > 0)
         draw_flash();
+    tell_shot();
+    if (pc_menu_shows())
+        draw_menu();
 }
 
 /* As many dots as it takes on the screen: its letters stay sharp */
@@ -387,27 +433,31 @@ static unsigned int     *room_for_menu(int width, int height)
 
 static void             draw_menu(void)
 {
-    const int           side = pc_window_side();
-    const SDL_Rect      middle = {side, 0, PC_WIDTH, PC_HEIGHT};
+    const SDL_Rect      middle = {pc_window_side(), 0, PC_WIDTH, PC_HEIGHT};
     unsigned int        *menu;
     float               x, y;
     int                 width, height;
 
+    if (pc_menu_open)                   // (in the whole window, over its black sides too)
+    {
+        SDL_RenderSetLogicalSize(pc_renderer, 0, 0);
+        if (SDL_GetRendererOutputSize(pc_renderer, &width, &height) != 0)
+            return;
+        menu = room_for_menu(width, height);
+        if (pc_menu_draw(menu, width, height))
+            SDL_UpdateTexture(over, NULL, menu, width * (int)sizeof(*menu));
+        if (pc_menu_glass)
+            pc_glass_draw(screen, over, width, height);
+        else
+            SDL_RenderCopy(pc_renderer, over, NULL, NULL);
+        return;
+    }
     SDL_RenderGetScale(pc_renderer, &x, &y);
     width = SDL_max((int)(PC_WIDTH * x + 0.5f), 1);
     height = SDL_max((int)(PC_HEIGHT * y + 0.5f), 1);
     menu = room_for_menu(width, height);
     if (pc_menu_draw(menu, width, height))
         SDL_UpdateTexture(over, NULL, menu, width * (int)sizeof(*menu));
-    if (pc_menu_open && side > 0)       // (its shade goes on beside it, over a wide screen)
-    {
-        const SDL_Rect  beside[2] = {{0, 0, side, PC_HEIGHT}, {side + PC_WIDTH, 0, side, PC_HEIGHT}};
-
-        SDL_SetRenderDrawBlendMode(pc_renderer, SDL_BLENDMODE_BLEND);
-        SDL_SetRenderDrawColor(pc_renderer, PC_MENU_SHADE >> 16 & 255, PC_MENU_SHADE >> 8 & 255, PC_MENU_SHADE & 255, PC_MENU_SHADE >> 24);
-        SDL_RenderFillRects(pc_renderer, beside, 2);
-        SDL_SetRenderDrawColor(pc_renderer, 0, 0, 0, 255);
-    }
     SDL_RenderCopy(pc_renderer, over, NULL, &middle);
 }
 
@@ -455,6 +505,7 @@ int                     pc_window_language(void)
 }
 
 #define MENU_WAIT       15      // ms, a turn of the menu when the screen doesn't give the time
+#define GLASS_TURN      7       // (what moves in it: as often as the screen)
 
 /* The name of a texture for OpenGL. 0: the window is drawn by something else */
 static unsigned int     name_of(SDL_Texture *t)
@@ -470,29 +521,55 @@ static unsigned int     name_of(SDL_Texture *t)
     return (unsigned int)name;
 }
 
+/* The picture for the window, 1 x 1: as many dots as it has there */
+static SDL_Point        dots_of_window(void)
+{
+    SDL_Rect            place;
+    float               x, y;
+
+    SDL_RenderSetLogicalSize(pc_renderer, PC_WIDTH + 2 * pc_window_side(), PC_HEIGHT);
+    SDL_RenderGetViewport(pc_renderer, &place);
+    SDL_RenderGetScale(pc_renderer, &x, &y);
+    return (SDL_Point){SDL_max((int)((float)place.w * x + 0.5f), 1), SDL_max((int)((float)place.h * y + 0.5f), 1)};
+}
+
+/* The first picture, or another screen mode, or another resolution, or another window */
+static unsigned int     make_screen(SDL_Point size)
+{
+    unsigned int        name;
+
+    if (screen != NULL)
+        SDL_DestroyTexture(screen);
+    screen = SDL_CreateTexture(pc_renderer, SDL_PIXELFORMAT_RGB888, SDL_TEXTUREACCESS_STREAMING, size.x, size.y);
+    check(screen != NULL, "no picture for the window");
+    name = name_of(screen);
+    return pc_card_can_show(name) ? name : 0;
+}
+
+/* The card puts it at the size of the window, with its text as sharp as it can be there */
 static void             upload(const unsigned int *picture, int width, int height)
 {
     static unsigned int name = 0;
-    static int          had_width = 0, had_height = 0;
+    static SDL_Point    had = {0, 0};
+    static bool         on_card = false;        // the last one was
 
-    if (width != had_width || height != had_height)     // (the first picture, or another screen mode, or another resolution)
+    /* (from the size of the picture to the one of the window, or back) */
+    for (int turn = 0; turn < 2; ++turn)
     {
-        if (screen != NULL)
-            SDL_DestroyTexture(screen);
-        screen = SDL_CreateTexture(pc_renderer, SDL_PIXELFORMAT_RGB888, SDL_TEXTUREACCESS_STREAMING, width, height);
-        check(screen != NULL, "no picture for the window");
-        had_width = width;
-        had_height = height;
-        name = name_of(screen);
-        if (!pc_card_can_show(name))
-            name = 0;
+        const SDL_Point size = on_card ? dots_of_window() : (SDL_Point){width, height};
+        const bool      was_on_card = on_card;
+
+        if (size.x != had.x || size.y != had.y)
+            name = make_screen(size);
+        had = size;
+        on_card = name != 0 && pc_card_show(name, size.x, size.y);
+        if (on_card)
+            SDL_GL_UnbindTexture(screen);       // (for SDL to take it again, with what is new in it)
+        if (on_card == was_on_card)
+            break;
     }
-    if (name != 0 && pc_card_show(name))
-    {
-        SDL_GL_UnbindTexture(screen);       // (for SDL to take it again, with what is new in it)
-        return;
-    }
-    SDL_UpdateTexture(screen, NULL, picture, width * (int)sizeof(*picture));
+    if (!on_card)
+        SDL_UpdateTexture(screen, NULL, picture, width * (int)sizeof(*picture));
 }
 
 /* What the drawing has taken, and all of a picture with the game's own work: for who looks for what is slow */
@@ -527,21 +604,34 @@ static void             note_times(void)
         pc_config_note("The card, for a picture (ms)", pc_card_times());
 }
 
-/* The menu open, the game stays here: nothing moves. A setting of the picture is seen on this same one, drawn again */
+/* Another window is in front. (Never before this one has been: it can start behind, and its player would see nothing move) */
+static bool             is_away(void)
+{
+    static bool         was_in_front = false;
+    const bool          in_front = (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS) != 0;
+
+    was_in_front |= in_front;
+    return pc_set.pause_away && was_in_front && !in_front;
+}
+
+/* The menu open, or the window left, the game stays here: nothing moves. A setting of the picture is seen on this same one, drawn again */
 _Bool                   pc_window_show(const unsigned int *picture, int width, int height)
 {
-    const bool          stopped = pc_menu_open;
+    const bool          stopped = pc_menu_open || is_away();
     double              started = pc_milliseconds();
 
-    const bool          empty = is_empty(picture, width, height);
+    const bool          empty = picture != NULL && is_empty(picture, width, height);
 
-    upload(picture, width, height);
-    while (pc_menu_open && !closed)
+    if (picture != NULL)
+        upload(picture, width, height);
+    while ((pc_menu_open || is_away()) && !closed)
     {
         paused = true;
+        pc_menu_waits = !pc_menu_open;
+        started = pc_milliseconds();
         draw_all();
         SDL_RenderPresent(pc_renderer);
-        SDL_Delay(MENU_WAIT);
+        SDL_Delay(pc_menu_open && pc_menu_glass ? (Uint32)SDL_max(GLASS_TURN - (pc_milliseconds() - started), 0) : MENU_WAIT);
         pc_window_events();
         if (pc_menu_changed_picture())
         {
@@ -551,10 +641,11 @@ _Bool                   pc_window_show(const unsigned int *picture, int width, i
         started = pc_milliseconds();
     }
     paused = false;
+    pc_menu_waits = false;
     draw_all();
     if (!empty)
         show_window();
-    if (!follow)
+    if (!follow && !empty)
         SDL_RenderPresent(pc_renderer);
     pc_part_done(PC_PART_WINDOW, started);
     if (closed)
@@ -596,6 +687,8 @@ static void             more_sound(void *unused, Uint8 *out, int bytes)
         samples[i] = (short)(samples[i] * pc_set.volume / PC_FULL_VOLUME);
 }
 
+_Bool                   pc_audio_live = false;
+
 void                    pc_audio_open(void)
 {
     const SDL_AudioSpec asked = {.freq = PC_SOUND_RATE, .format = AUDIO_S16SYS, .channels = 2, .samples = 512,  // (12 ms)
@@ -609,5 +702,6 @@ void                    pc_audio_open(void)
         fprintf(stderr, "PC: no sound: %s\n", SDL_GetError());  // (the game goes on in silence)
         return;
     }
+    pc_audio_live = true;
     SDL_PauseAudioDevice(card, 0);
 }

@@ -13,7 +13,17 @@ What it does:
 In the makefile, all optional:
     JO_PC_PROGRAM = my-game         the name of the program (default: the name of the folder)
     JO_PC_TITLE = My Game           the title of the window (default: JO_GAME_TITLE, or the folder)
+    JO_PC_PICTURE = art.png         a picture of the game, while it starts and in its menu (png, jpg, tga, bmp...)
+    JO_PC_SPLASH_PICTURE = a.png    another one while it starts, or none
+    JO_PC_MENU_PICTURE = b.png      another one in the menu, or none: the game itself is seen beside the menu
+    JO_PC_MENU_COLOR = 06243f       the color of the menu, red green blue, without # (default: 12161f, nearly black)
+    JO_PC_MENU_ACCENT = ff9a1f      the one of what is chosen (default: 2468e0, blue)
+    JO_PC_MENU_TEXT = ffffff        the one of the texts
+    JO_PC_MENU_SLANTED = 0          the letters and the side of the menu upright
     JO_PC_ICON = icon.png           the icon (default: icon.png or icon.ico in the project, else the one of the Jo Engine)
+
+The folder pc_textures of the project, if there is one: finer textures, shown in place of the ones of the game. NAME.game.png is the one of the
+game, NAME.png the fine one, 2, 4 or 8 times as big.
 
 The picture is as good as it can be, without a line in the makefile. To keep the one of the Saturn, all of it or a part (the
 player can change them in the menu, Escape):
@@ -79,6 +89,7 @@ ENGINE = os.path.join(ROOT, 'jo_engine')
 TOOLS = os.path.join(ROOT, 'Compiler', '.pc')
 LOGO = os.path.join(ROOT, 'Logos', 'logo-mark.png')
 COPIED = ('*.c', '*.cpp', '*.h', 'jo/*.h', 'internal/*.h', 'sound_driver/*.c', 'sound_driver/*.h')
+OF_GAME = ('pc_sound.c', 'pc_dsp.c', 'pc_sound_dsp.c')     # of jo_engine/pc: their variables are kept with those of the game (pc_state.c)
 SATURN_SIDE = ('pc_sound_driver.c',)       # of jo_engine/pc: compiled as the engine (it is a source of the engine)
 SATURN_PROGRAM = '0.bin'          # in the folder cd once the game is compiled for the Saturn: nothing to do in a PC program
 SECTOR = 2048               # bytes of a sector of the disc
@@ -149,6 +160,7 @@ IMPROVEMENTS = (('smooth_mesh', '1', YES_NO), ('smooth_colors', '1', YES_NO),
 OF_PLAYER = ('full_screen',)
 
 # the memories of the Saturn are in the program for Windows (jo_engine/pc/windows/pc_system.c)
+BUILD_LENGTH = 32                   # PC_BUILD_LENGTH
 PROGRAM_START, FIRST_MEMORY, MEMORIES_END = 0x00400000, 0x05800000, 0x26000000
 ANTIVIRUS_WAIT = 1.5                # seconds before a look at the new program: is it still there?
 TAKEN_AWAY = '''Your antivirus took the program away as soon as it was made:
@@ -365,7 +377,8 @@ class Target:
             # (the libraries of the system have their own `new`: without that, they would use the one of the engine)
             self.saturn = [zig(), 'cc', '-target', 'x86_64-linux-gnu', '-fvisibility-global-new-delete=force-hidden']
             self.own = ['pc/posix/*.c', 'pc/sdl/*.c']
-            self.flags = ['-fno-pie', '-fvisibility=hidden'] + sdl[0]
+            # (no guard in the stack: it has another value each time, and pc_state.c gives back a stack of another time)
+            self.flags = ['-fno-pie', '-fno-stack-protector', '-fvisibility=hidden'] + sdl[0]
             # (over the memories of the Saturn: Linux puts the memory of malloc() after the program)
             self.link = ['-no-pie', '-Wl,-Ttext-segment=0x30000000', '-Wl,--gc-sections', '-pthread', '-s']
             self.libraries = sdl[1] + ['-lm']
@@ -537,9 +550,70 @@ def compile_for_saturn(target, folder, source, flags, path):
     return done
 
 
+def is_of_game(source, saturn):
+    return saturn or os.path.basename(source) in OF_GAME or os.path.basename(source).startswith(MARK_FILE)
+
+
+MARK_FILE = 'pc_state_mark_'
+
+
+def write_marks(folder):
+    """What is before and after the variables of the game: pc_state.c copies all that is between them"""
+    out = []
+    for names in MARKS:
+        path = 'build_pc/%s%d.c' % (MARK_FILE, len(out))
+        write(os.path.join(folder, path), '/* Written by jo_pc.py */\nchar %s[16] = {1}, %s[16];\n' % tuple(x.decode() for x in names))
+        out.append(path)
+    return out
+
+
+def digest_of_files(folder):
+    """All that the game reads on its disc"""
+    digest = hashlib.sha256()
+    for top in ('cd', 'cd_pc'):
+        for path in sorted(glob.glob(os.path.join(glob.escape(folder), top, '**'), recursive=True)):
+            if os.path.isfile(path) and os.path.basename(path).lower() != SATURN_PROGRAM:
+                digest.update(os.path.relpath(path, folder).encode() + b'\0')
+                with open(path, 'rb') as f:
+                    digest.update(hashlib.file_digest(f, 'sha256').digest())
+    return digest.hexdigest()
+
+
 def reads_frame(folder, objects):
     """Whether the game looks at the frame buffer of the VDP1 by itself: else the graphics card draws alone, far faster"""
     return any(read(os.path.join(folder, path + '.reads')) == '1' for path in objects)
+
+
+GAME_SECTION, FIRST_SECTION, LAST_SECTION = '~jo', '~', '~~'      # after all the names of C, in the order that the linker gives to what follows the $
+MARKS = (b'pc_state_data_from', b'pc_state_bss_from'), (b'pc_state_data_to', b'pc_state_bss_to')
+
+
+def together(path):
+    """Of an object for Windows: its variables, in sections whose names put them beside those of the other files of the game, between the
+    two marks. (For Linux the order of the files is enough)"""
+    with open(path, 'rb') as f:
+        data = bytearray(f.read())
+    sections, _, symbols, count, header = struct.unpack_from('<HIIIH', data, 2)
+    texts = symbols + count * 18
+    room = struct.unpack_from('<I', data, texts)[0]
+    names = {}
+    for at in range(20 + header, 20 + header + sections * 40, 40):
+        name = bytes(data[at:at + 8]).rstrip(b'\0')
+        if name[:1] == b'/':
+            start = texts + int(name[1:])
+            name = bytes(data[start:data.index(0, start)])
+        kind, _, own = name.partition(b'$')
+        if kind not in (b'.data', b'.bss'):
+            continue
+        new = kind + b'$' + (FIRST_SECTION if own in MARKS[0] else LAST_SECTION if own in MARKS[1] else GAME_SECTION).encode()
+        if new not in names:
+            names[new] = room
+            data += new + b'\0'
+            room += len(new) + 1
+        data[at:at + 8] = (b'/%d' % names[new]).ljust(8, b'\0')
+    struct.pack_into('<I', data, texts, room)
+    with open(path, 'wb') as f:
+        f.write(data)
 
 
 def compile_all(target, folder, jobs, options, engine, headers):
@@ -552,19 +626,22 @@ def compile_all(target, folder, jobs, options, engine, headers):
     for source, more, saturn in jobs:
         flags = FLAGS + (CPP_FLAGS if source.endswith('.cpp') else ['-std=gnu99']) + (SATURN_FLAGS if saturn else target.flags) + options + ['-I' + engine] + more
         files = [digest for _, digest in included(folder, source, options + more, known)]
-        key = hashlib.sha256(repr((target.saturn + [converter] if saturn else target.compiler, flags, headers, files)).encode()).hexdigest()[:24]
+        of_game = target.system == 'windows' and is_of_game(source, saturn)
+        key = hashlib.sha256(repr((target.saturn + [converter] if saturn else target.compiler, flags, headers, files, of_game)).encode()).hexdigest()[:24]
         path = 'build_pc/objects/%s-%s.o' % (os.path.basename(source), key)
         objects.append(path)
         if not os.path.exists(os.path.join(folder, path)):
-            todo.append((source, flags, path, saturn))
+            todo.append((source, flags, path, saturn, of_game))
 
     def one(job):
-        source, flags, path, saturn = job
+        source, flags, path, saturn, of_game = job
         if saturn:
             done = compile_for_saturn(target, folder, source, flags, path)
         else:
             done = target.run(flags + ['-c', source, '-o', path + '.new'], folder)
         if done.returncode == 0:
+            if of_game:
+                together(os.path.join(folder, path + '.new'))
             patiently(lambda: os.replace(os.path.join(folder, path + '.new'), os.path.join(folder, path)))
         return source, done
 
@@ -645,15 +722,15 @@ def find_music(folder, values):
     return out
 
 
-def carried(folder, system, values):
-    """What goes after the program, in its file: the disc image, then the music. [(file, place, bytes)]"""
+def carried(folder, system, values, pictures, fine):
+    """What goes after the program, in its file: the disc image, the pictures, the fine textures, then the music. [(file, place, bytes)]"""
     cue = os.path.join(folder, 'build_pc', system, 'game.cue')
     if os.path.exists(cue):     # (of an export before: it would come first)
         os.remove(cue)
     tracks = find_music(folder, values)
     if tracks:
         say('Music: %d track%s of the CD' % (len(tracks), 's' if len(tracks) > 1 else ''))
-    return [('build_pc/game.iso', 0, os.path.getsize(os.path.join(folder, 'build_pc', 'game.iso')))] + tracks
+    return [('build_pc/game.iso', 0, os.path.getsize(os.path.join(folder, 'build_pc', 'game.iso')))] + [(path, 0, width * height * 3) for path, width, height in pictures if path] + ([(FINE_FILE, 0, fine)] if fine else []) + tracks
 
 
 def places_of(parts):
@@ -673,13 +750,126 @@ def title_of(values, folder):
     return title if title and title != NO_TITLE else os.path.basename(os.path.abspath(folder))
 
 
-def write_data(folder, title, name, chosen, kept, parts):
-    """The title, the settings of the makefile, and where the disc image and the music are, as a source"""
-    disc, *tracks = places_of(parts)
+def write_data(folder, title, name, chosen, kept, parts, pictures, fine, colors, slanted):
+    """The title, the settings of the makefile, and where the disc image, the pictures and the music are, as a source"""
+    disc, *others = places_of(parts)
+    shown = ['{%s, %d, %d}' % (others.pop(0) if path else '{0, 0}', width, height) for path, width, height in pictures]
+    fine = others.pop(0) if fine else '{0, 0}'
+    tracks = others
     write(os.path.join(folder, 'build_pc', 'pc_data.c'),
           '/* Written by jo_pc.py */\nconst char pc_title[] = "%s", pc_program[] = "%s", pc_choices[] = "%s", pc_locked[] = "%s";\n'
           'typedef struct { long long from_end; unsigned int bytes; } pc_carried;\nconst pc_carried pc_disc = %s, pc_tracks[] = {%s};\nconst int pc_track_count = %d;\n'
-          % (title.replace('\\', '\\\\').replace('"', '\\"'), name, chosen, kept, disc, ', '.join(tracks) or '{0, 0}', len(tracks)))
+          'typedef struct { pc_carried at; int width, height; } pc_carried_picture;\nconst pc_carried_picture pc_splash_picture = %s, pc_menu_picture = %s;\nconst pc_carried pc_fine_file = %s;\n'
+          'typedef struct { unsigned int panel, accent, text, soft, ink; } pc_menu_palette;\nconst pc_menu_palette pc_menu_colors = {%s};\nconst _Bool pc_menu_slanted = %d;\n'
+          % (title.replace('\\', '\\\\').replace('"', '\\"'), name, chosen, kept, disc, ', '.join(tracks) or '{0, 0}', len(tracks),
+             *shown, fine, ', '.join('0xFF%02X%02X%02Xu' % tuple(round(x * 255) for x in c) for c in colors), slanted))
+
+
+def one_of(name, value, allowed):
+    if value not in allowed:
+        raise Problem('JO_PC_%s = %s, in the makefile: it can be %s.' % (name, value, ' '.join(allowed)))
+    return value
+
+
+# ---- The pictures and the colors of the menu ------------------------------------------------------------------------
+
+PICTURES_SHOWN = (('SPLASH_PICTURE', 960, 540), ('MENU_PICTURE', 1920, 1080))    # (the most dots that are kept of each one)
+NO_PICTURE = 'none'
+
+
+def menu_pictures(folder, values):
+    """The one of the start, the one of the menu, as the program reads them: [(file or None, width, height)]"""
+    out = []
+    for name, most_width, most_height in PICTURES_SHOWN:
+        given = values.get(name) or values.get('PICTURE') or NO_PICTURE
+        if given == NO_PICTURE:
+            out.append((None, 0, 0))
+            continue
+        from PIL import Image
+        path = os.path.join(folder, given)
+        try:
+            image = Image.open(path)
+            image.load()
+        except FileNotFoundError:
+            raise Problem('The picture %s (JO_PC_%s, in the makefile) does not exist.' % (given, name if values.get(name) else 'PICTURE'))
+        except (OSError, SyntaxError, ValueError):
+            raise Problem('%s is not a picture that can be read: png, jpg, tga, bmp...' % given)
+        ground = Image.new('RGBA', image.size, (0, 0, 0, 255))
+        image = Image.alpha_composite(ground, image.convert('RGBA')).convert('RGB')
+        scale = min(1, max(most_width / image.width, most_height / image.height))
+        image = image.resize((max(1, round(image.width * scale)), max(1, round(image.height * scale))), Image.LANCZOS)
+        out.append(('build_pc/%s.rgb' % name.lower(), image.width, image.height))
+        with open(os.path.join(folder, *out[-1][0].split('/')), 'wb') as f:
+            f.write(image.tobytes())
+    return out
+
+
+# ---- The fine textures ----------------------------------------------------------------------------------------------
+
+FINE_FOLDER, FINE_FILE = 'pc_textures', 'build_pc/fine.bin'
+GAME_ONE = '.game.png'       # NAME.game.png: a texture of the game, all its texels. NAME.png: the one to show in its place
+MOST_FINE = 1024            # dots of a side: the card keeps them all in one picture
+
+
+def fine_textures(folder):
+    """Those of the project, for pc_fine.c: how many, then for each the sizes, the texels of the game (15 bits), the fine ones (RGB). Gives the bytes"""
+    names = sorted(glob.glob(os.path.join(glob.escape(folder), FINE_FOLDER, '*' + GAME_ONE)))
+    out = []
+    for name in names:
+        from PIL import Image
+        fine = name[:-len(GAME_ONE)] + '.png'
+        if not os.path.exists(fine):
+            raise Problem('%s: %s is missing beside it.' % (os.path.relpath(name, folder), os.path.basename(fine)))
+        small, big = Image.open(name).convert('RGB'), Image.open(fine).convert('RGB')
+        if big.width % small.width or big.height % small.height or max(big.size) > MOST_FINE:
+            raise Problem('%s is %d x %d: each side has to be so many times the one of the texture of the game (%d x %d), and %d at most.' %
+                          (os.path.relpath(fine, folder), *big.size, *small.size, MOST_FINE))
+        dots = small.tobytes()
+        texels = [dots[i] >> 3 | dots[i + 1] >> 3 << 5 | dots[i + 2] >> 3 << 10 for i in range(0, len(dots), 3)]
+        out.append(struct.pack('<4i', *small.size, *big.size) + struct.pack('<%dH' % len(texels), *texels) + big.tobytes())
+    if not out:
+        return 0
+    say('Fine textures: %d' % len(out))
+    data = struct.pack('<i', len(out)) + b''.join(out)
+    with open(os.path.join(folder, *FINE_FILE.split('/')), 'wb') as f:
+        f.write(data)
+    return len(data)
+
+
+USUAL_COLORS = (0.071, 0.086, 0.122), (0.141, 0.408, 0.878)       # of the menu, the same for all the games: panel, accent
+LEAST_CONTRAST = 4.5        # under it, a text is hard to read
+WHITE, BLACK = (1.0, 1.0, 1.0), (0.04, 0.05, 0.08)
+
+
+def light_of(color):
+    return sum(k * (x / 12.92 if x <= 0.03928 else ((x + 0.055) / 1.055) ** 2.4) for k, x in zip((0.2126, 0.7152, 0.0722), color))
+
+
+def contrast(a, b):
+    low, high = sorted((light_of(a), light_of(b)))
+    return (high + 0.05) / (low + 0.05)
+
+
+def menu_colors(values):
+    """Panel, accent, text, soft text, text on the accent: those of the makefile, else the usual ones"""
+    def given(name):
+        text = values.get(name) or ''
+        if text and not re.fullmatch(r'#?[0-9a-fA-F]{6}', text):
+            raise Problem('JO_PC_%s = %s, in the makefile: it is 6 figures, red, green, blue, as ff9a1f.' % (name, text))
+        return tuple(int(text[-6:][i:i + 2], 16) / 255 for i in (0, 2, 4)) if text else None
+
+    panel, accent, text = given('MENU_COLOR'), given('MENU_ACCENT'), given('MENU_TEXT')
+    panel, accent = panel or USUAL_COLORS[0], accent or USUAL_COLORS[1]
+    text = text or max(WHITE, BLACK, key=lambda c: contrast(c, panel))
+    ink = max(panel, text, BLACK, WHITE, key=lambda c: (contrast(c, accent) >= LEAST_CONTRAST and c in (panel, text), contrast(c, accent)))
+    soft = tuple(0.74 * t + 0.26 * p for t, p in zip(text, panel))
+    for name, one, other in (('MENU_TEXT', text, panel), ('MENU_ACCENT', accent, panel)):
+        if contrast(one, other) < (LEAST_CONTRAST if name == 'MENU_TEXT' else 2):
+            say('The colors of the menu: JO_PC_%s is hard to see on JO_PC_MENU_COLOR' % name)
+    return panel, accent, text, soft, ink
+
+
+ICONS = ('icon.png', 'icon.ico')
 
 
 def icon_image(folder, values):
@@ -687,7 +877,7 @@ def icon_image(folder, values):
     path = values.get('ICON') and os.path.join(folder, values['ICON'])
     if path and not os.path.exists(path):
         raise Problem('The icon %s (JO_PC_ICON, in the makefile) does not exist.' % values['ICON'])
-    for name in ('icon.png', 'icon.ico'):
+    for name in ICONS:
         if not path and os.path.exists(os.path.join(folder, name)):
             path = os.path.join(folder, name)
     image = Image.open(path or LOGO).convert('RGBA')
@@ -874,17 +1064,23 @@ def export(project, system=None, options=()):
             sources.append((source, []))
     target = Target(system, folder)
     make_disc(folder)
-    parts = carried(folder, system, values)
-    write_data(folder, title_of(values, folder), name, choices(values, folder), locked(values), parts)
-    rename = ['-Dmain=pc_game_main'] if system == 'linux' else []
+    pictures = menu_pictures(folder, values)
+    fine = fine_textures(folder)
+    parts = carried(folder, system, values, pictures, fine)
+    write_data(folder, title_of(values, folder), name, choices(values, folder), locked(values), parts, pictures, fine, menu_colors(values),
+               one_of('MENU_SLANTED', values.get('MENU_SLANTED') or '1', YES_NO) == '1')
+    rename = ['-Dmain=pc_game_main']
     sources = [(s, rename if s.endswith('engine/core.c') else m, True) for s, m in sources]
     fast = ['-O3', '-fbuiltin']     # (the drawing of each pixel)
     for pattern in ['pc/*.c'] + target.own:
         for path in sorted(glob.glob(os.path.join(glob.escape(ENGINE), *pattern.split('/')))):
             sources.append(('build_pc/engine/' + os.path.relpath(path, ENGINE).replace(os.sep, '/'), fast, os.path.basename(path) in SATURN_SIDE))
+    first, last = write_marks(folder)
     sources.append(('build_pc/pc_data.c', [], False))
     seen = {}
     sources = [seen.setdefault(job[0], job) for job in sources if job[0] not in seen]
+    of_game = [job for job in sources if is_of_game(job[0], job[2])]
+    sources = [(first, [], False)] + of_game + [(last, [], False)] + [job for job in sources if job not in of_game]
     headers = hashlib.sha256()
     for path in sorted(glob.glob(os.path.join(glob.escape(engine), '**', '*.h'), recursive=True)):
         with open(path, 'rb') as f:
@@ -893,7 +1089,8 @@ def export(project, system=None, options=()):
     flags += ['-D' + x for x in option_list(values.get('DEFINES') or '')]
     objects = compile_all(target, folder, sources, flags + list(options), 'build_pc/engine', headers.hexdigest())
     own = [path for path, job in zip(objects, sources) if not job[0].startswith('build_pc/')]
-    write(os.path.join(folder, 'build_pc', 'pc_reads.c'), '/* Written by jo_pc.py */\nconst _Bool pc_reads_frame = %d;\n' % reads_frame(folder, own))
+    write(os.path.join(folder, 'build_pc', 'pc_reads.c'), '/* Written by jo_pc.py */\nconst _Bool pc_reads_frame = %d;\nconst char pc_build[] = "%s";\n'
+          % (reads_frame(folder, own), hashlib.sha256(repr((ZIG, target.link, objects, digest_of_files(folder))).encode()).hexdigest()[:BUILD_LENGTH]))
     objects += compile_all(target, folder, [('build_pc/pc_reads.c', [], False)], [], 'build_pc/engine', '')
     if system == 'windows':
         write_resources(folder, values, name)

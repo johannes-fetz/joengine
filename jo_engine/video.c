@@ -122,6 +122,13 @@
 /** @brief The sound queued this many VBLANKs before it plays, ahead of its frames when they are decoded late (see
  *  jo_video_queue_audio_ahead()) */
 # define JO_VIDEO_AUDIO_AHEAD_TICKS         (8)
+#ifdef JO_PC
+/** @brief The same on a computer: its sound card doesn't wait for a late image (a window that opens). Then the part of the ring */
+# define JO_VIDEO_PC_AHEAD_TICKS            (16)
+# define JO_VIDEO_PC_AHEAD_DIVISOR          (2)
+/** @brief The time of the movie follows the sound card when it is this many VBLANKs away */
+# define JO_VIDEO_PC_AWAY_TICKS             (2)
+#endif
 
 typedef struct
 {
@@ -404,6 +411,17 @@ static unsigned int             jo_video_audio_played(const jo_video_movie * con
 /** @brief Movie timer (VBLANK callback) */
 static void                     jo_video_vblank(void)
 {
+#ifdef JO_PC
+    const jo_video_movie * const m = &__jo_video_movie;
+    const int                   heard = m->playing && !m->paused && m->audio_started ?
+                                        __jo_pc_sound_played(JO_VIDEO_AUDIO_SLOT, m->header.audio_frequency) : -1;
+    const int                   away = JO_VIDEO_PC_AWAY_TICKS * (int)(m->audio_rate >> 16);
+
+    if (heard >= 0 && (int)jo_video_audio_played(m) > heard + away)
+        return;
+    while (heard >= 0 && (int)jo_video_audio_played(m) + away < heard)
+        ++__jo_video_movie.ticks;
+#endif
     if (__jo_video_movie.playing && !__jo_video_movie.paused)
         ++__jo_video_movie.ticks;
 }
@@ -921,7 +939,11 @@ static void                     jo_video_queue_audio_ahead(void)
     m = &__jo_video_movie;
     if (!m->audio_started)
         return;
+#ifdef JO_PC
+    limit = jo_video_audio_played(m) + JO_MIN(JO_VIDEO_PC_AHEAD_TICKS * (m->audio_rate >> 16), m->audio_samples / JO_VIDEO_PC_AHEAD_DIVISOR);
+#else
     limit = jo_video_audio_played(m) + JO_MIN(JO_VIDEO_AUDIO_AHEAD_TICKS * (m->audio_rate >> 16), m->audio_samples / 4);
+#endif
     if (m->next_audio < m->next_sample)
         m->next_audio = m->next_sample;
     for (; m->audio_queued < limit && m->next_audio < m->sample_count; ++m->next_audio)

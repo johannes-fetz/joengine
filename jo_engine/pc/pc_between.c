@@ -415,13 +415,71 @@ static bool             has_followed(int view, const way *camera)
     return along > 0 && (float)along >= LEAST_ASKED * (float)all;
 }
 
+/* How far two ways are one from the other, for a thing at its distance */
+static float            ways_apart(const way *a, const way *b, const object *o)
+{
+    const float         none[3] = {0, 0, 0};
+    float               here[3], there[3];
+
+    moved(a, o->axes[3], here);
+    moved(b, o->axes[3], there);
+    return turned_apart(a, b) + length(here, there) / (length(o->axes[3], none) + 1);
+}
+
+/* They agree for both things: a piece of the ground whose middle is far away would go with a car right before the camera, not the car with
+   it. Something that turns very slowly (a big wheel) has the votes of the scenery too: of those, the closest to all the others */
+typedef struct { const way *ways; const int *votes; const float *apart; const object * const *of; int count; } vote;
+
+static bool             agree(const vote *v, int i, int k) { return go_together(&v->ways[i], &v->ways[k], v->of[k]) && go_together(&v->ways[i], &v->ways[k], v->of[i]); }
+
+/* with: only those that agree with that one (-1: any) */
+static int              most_voted(const vote *v, int with)
+{
+    int                 best = -1;
+
+    for (int i = 0; i < v->count; ++i)
+        if ((with < 0 || agree(v, i, with)) && (best < 0 || v->votes[i] > v->votes[best] || (v->votes[i] == v->votes[best] && v->apart[i] < v->apart[best])))
+            best = i;
+    return best;
+}
+
+/* A car right before the camera can have more points than the scenery that is seen. The camera goes on as in the frame before: of two that
+   have enough votes, it is that one (not with far fewer votes: the frame before can have been wrong) */
+#define OUTVOTED        2
+#define GOES_ON         0.5f        // closer than the other one, of a whole change
+#define LEAST_WAY       0.01f
+static way              cameras_before[PC_VIEWS];
+static bool             had_camera[PC_VIEWS];
+
+/* 0: the same speed and the same turn. 2: nothing in common */
+static float            changed(const way *from, const way *to)
+{
+    const way           still = {.turn = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}};
+
+    return length(from->to, to->to) / (length(from->to, still.to) + length(to->to, still.to) + LEAST_WAY) +
+           turned_apart(from, to) / (turned_apart(from, &still) + turned_apart(to, &still) + LEAST_WAY);
+}
+
+static int              find_going_on(const vote *v, int view, int best, int all)
+{
+    float               least = had_camera[view] ? changed(&cameras_before[view], &v->ways[best]) - GOES_ON : 0;
+    int                 found = -1;
+
+    for (int i = 0; i < v->count && had_camera[view]; ++i)
+        if ((float)v->votes[i] >= LEAST_VOTES * (float)all && v->votes[i] * OUTVOTED >= v->votes[best] && changed(&cameras_before[view], &v->ways[i]) < least)
+            found = i, least = changed(&cameras_before[view], &v->ways[i]);
+    return found < 0 ? best : most_voted(v, found);
+}
+
 static bool             find_camera(int view)
 {
     static way          ways[VOTES];
     static const object *of[VOTES];
     static int          votes[VOTES];
-    int                 count = 0, all = 0, best = -1;
+    static float        apart[VOTES];
+    int                 count = 0, all = 0, best;
     way                 from;
+    vote                v = {ways, votes, apart, of, 0};
 
     for (int i = 0, k = 0; i < now.count && count < VOTES; ++i)
     {
@@ -436,24 +494,28 @@ static bool             find_camera(int view)
         if (way_back(of[count], &objects[before.of[k]], &ways[count]))
             ++count;
     }
+    v.count = count;
     for (int i = 0; i < count; ++i)
     {
         votes[i] = 0;
+        apart[i] = 0;
         all += of[i]->count;
         for (int k = 0; k < count; ++k)
-            if (go_together(&ways[i], &ways[k], of[k]))
+            if (agree(&v, i, k))
+            {
                 votes[i] += of[k]->count;
-        if (best < 0 || votes[i] > votes[best])
-            best = i;
+                apart[i] += ways_apart(&ways[i], &ways[k], of[k]) * (float)of[k]->count;
+            }
     }
     if (find_asked(view, &from) && has_followed(view, &from))
     {
         cameras[view] = from;
         return is_a_turn(view);
     }
+    best = most_voted(&v, -1);
     if (best < 0 || (float)votes[best] < LEAST_VOTES * (float)all)
         return false;
-    cameras[view] = ways[best];
+    cameras[view] = ways[find_going_on(&v, view, best, all)];
     return (split || !__jo_vdp1_windows_apart || !has_two_cameras(ways, of, votes, count, all)) && is_a_turn(view);
 }
 
@@ -880,6 +942,11 @@ bool                    pc_between_match(void)
         return true;
     }
     good = now.count > 0 && before.count > 0 && find_cameras();
+    for (int view = 0; view < PC_VIEWS; ++view)
+    {
+        cameras_before[view] = cameras[view];
+        had_camera[view] = good && (split || view == 0);
+    }
     ++old_serial;
     for (int k = 0; k < before.count; ++k)
         objects[before.of[k]].stays = false;        // (it was, for the frame before it)

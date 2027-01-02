@@ -53,7 +53,7 @@ extern const char       pc_locked[];
 typedef enum { PC_BY_AUTO, PC_BY_CARD, PC_BY_PROCESSOR, PC_DRAWINGS } pc_drawn_by;
 typedef enum { PC_SHARP, PC_SMOOTH, PC_SCANLINES, PC_TUBE, PC_SCREENS } pc_screen_look;
 /* resolution, antialiasing: 1 to PC_MOST_SCALE. screen: pc_screen_look */
-typedef struct { _Bool full_screen, smooth_mesh, smooth_colors, full_models, precise_3d, smooth_textures, smooth_motion, wide, soft_shadows, glow, lights, sunlight, water, air, reflections, sharp_details, smooth_text, fine_2d, detailed_textures, vsync, light_antialiasing, show_key; int colors, draw_distance, resolution, antialiasing, screen, volume, menu_language, drawing; } pc_settings;
+typedef struct { _Bool full_screen, smooth_mesh, smooth_colors, full_models, precise_3d, smooth_textures, smooth_motion, wide, soft_shadows, glow, lights, sunlight, water, air, reflections, sharp_details, smooth_text, fine_2d, detailed_textures, vsync, light_antialiasing, show_key, pause_away, menu_effects, wireframe; int colors, draw_distance, resolution, antialiasing, screen, volume, menu_language, drawing; } pc_settings;
 #define PC_FULL_VOLUME  100
 extern pc_settings      pc_set;
 void                    pc_config_open(const char *asked, _Bool none);  // asked: --config, or NULL. none: no file (a hidden run)
@@ -69,8 +69,10 @@ const char              *pc_config_shown(int k);
 void                    pc_config_change(int k, int step);
 _Bool                   pc_config_waits(int k);                 // its effect is seen once the game goes on
 _Bool                   pc_config_starts_part(int k);           // of its page, in the menu
-typedef enum { PC_IMAGE_DEFAULT, PC_IMAGE_SATURN, PC_IMAGE_MOST } pc_image;
+typedef enum { PC_IMAGE_DEFAULT, PC_IMAGE_SATURN, PC_IMAGE_LIGHT, PC_IMAGE_MIDDLE, PC_IMAGE_MOST, PC_IMAGE_OWN } pc_image;
 void                    pc_config_image(pc_image all);
+pc_image                pc_config_image_now(void);              // PC_IMAGE_OWN: none of them
+_Bool                   pc_config_is_usual(int k);              // else it is for the advanced settings
 int                     pc_config_count(void);                  // how many settings
 
 /* What the same script puts after the program, in its file: read from there, it takes no memory. from_end: where it starts, before the end of the file */
@@ -78,6 +80,11 @@ typedef struct { long long from_end; unsigned int bytes; } pc_carried;
 extern const pc_carried pc_disc;        // the disc image
 extern const pc_carried pc_tracks[];    // its music tracks, the track 2 first: 44100 Hz, 16 bits, left and right
 extern const int        pc_track_count;
+/* The pictures of the makers: 3 bytes a dot, red first. width 0: none */
+typedef struct { pc_carried at; int width, height; } pc_carried_picture;
+extern const pc_carried_picture pc_splash_picture, pc_menu_picture;
+extern const pc_carried pc_fine_file;  // see pc_fine.c
+unsigned char           *pc_carried_read(const pc_carried *what);       // NULL: it can't be
 #define PC_SECTOR       2048
 
 /* pc_vdp1.c: draws the command table that starts at VDP1's address 0 in a frame buffer. A pixel: 0x8000 | BGR 5:5:5, a number
@@ -134,7 +141,29 @@ int                     pc_solid_window(const pc_vdp1_command *c, float middle[2
 _Bool                   pc_solid_is_sun(const pc_vdp1_command *c);      // the picture of a sun: white in its middle, less and less around
 _Bool                   pc_solid_mean(const pc_vdp1_command *c, float color[3], float *part, float *even);   // the color of its bright texels (0 to 1), how bright it is as a whole, and how even (1: one brightness)
 float                   pc_solid_sprite_far(const pc_vdp1_command *c);      // how far a sprite of the 3D is, 0: not one
+_Bool                   pc_solid_wire(const pc_vdp1_command *c, pc_vdp1_command *to);    // the setting `wireframe`: the same with the color of its sides alone. false: it isn't of the 3D
 float                   pc_solid_rim(const pc_vdp1_command *c, float *most);     // most: how bright its brightest texel of RGB is. Of a halo: how bright it is (0 to 1) where it is cut, 0: it isn't one
+float                   pc_solid_scattered(const pc_vdp1_command *c);
+#define PC_SOLID_TEXTURES 2048
+/* Its texture, if it has been the same for some frames. number: of what keeps it, version: another one for another picture. of_rgb: no number of
+   color in it */
+typedef struct { int number; unsigned int version; int width, height; _Bool of_rgb; } pc_solid_picture;
+_Bool                   pc_solid_colors(const pc_vdp1_command *c, pc_solid_picture *to);
+void                    pc_solid_write(const pc_solid_picture *from, unsigned int *to, int stride);     // 0xAARRGGBB, 0: nothing there
+
+/* pc_atlas.c: the textures, decoded, for the card */
+#define PC_ATLAS_SIDE   2048
+typedef struct { int x, y, width, height; const unsigned int *pixels; } pc_atlas_part;     // PC_ATLAS_SIDE from a row to the next
+_Bool                   pc_atlas_start(void);           // a frame begins
+typedef struct { int x, y, width, height; unsigned int light; } pc_atlas_place;     // light: on its colors, 10 bits each, PC_ATLAS_LIGHT is none
+#define PC_ATLAS_LIGHT  256
+_Bool                   pc_atlas_has(const pc_vdp1_command *c, int *x, int *y, _Bool *of_rgb, pc_atlas_place *fine);     // fine: the one of the project for it, width 0: none
+/* pc_fine.c: the textures that the project gives for a PC, finer than the ones of the game */
+typedef struct { int number, x, y, width, height; float light[3]; } pc_fine_part;      // of which one, and where in it. light: on its colors, red first
+_Bool                   pc_fine_find(const unsigned int *texels, int stride, int width, int height, pc_fine_part *to);   // 0xAARRGGBB
+void                    pc_fine_size(int number, int *width, int *height);
+void                    pc_fine_write(int number, unsigned int *to, int stride);
+int                     pc_atlas_parts(const pc_atlas_part **parts);
 void                    pc_solid_draw(int solid, pc_vdp1_pixel *dots, int stride, pc_rectangle in);
 
 /* pc_facets.c: the shades of the polygons of a frame, given then asked for */
@@ -144,9 +173,9 @@ _Bool                   pc_facets_smooth(int number, float color[4][3]);
 
 /* pc_card.c: the commands for the graphics card. Its shaders know these numbers (sdl/pc_sdl_card.c) */
 typedef enum { PC_CARD_REPLACE, PC_CARD_HALF, PC_CARD_SHADOW, PC_CARD_VEIL, PC_CARD_MARK, PC_CARD_DEPTH } pc_card_kind;
-enum { PC_CARD_TEXTURED = 1, PC_CARD_SOLID = 2, PC_CARD_SMOOTH = 4, PC_CARD_ROUNDED = 8, PC_CARD_DULL = 16, PC_CARD_FADES = 32, PC_CARD_SHADE = 64, PC_CARD_WATER = 128, PC_CARD_UNDER = 256, PC_CARD_SHINY = 512, PC_CARD_POLISHED = 1024 };      // POLISHED: a floor over what it reflects. SHINY: its texture is a picture in tiles, see pc_shine. WATER: its surface. UNDER: seen through it. FADES: to its rim. SHADE: a shadow on the ground
+enum { PC_CARD_TEXTURED = 1, PC_CARD_SOLID = 2, PC_CARD_SMOOTH = 4, PC_CARD_ROUNDED = 8, PC_CARD_DULL = 16, PC_CARD_FADES = 32, PC_CARD_SHADE = 64, PC_CARD_WATER = 128, PC_CARD_UNDER = 256, PC_CARD_SHINY = 512, PC_CARD_POLISHED = 1024, PC_CARD_LETTER = 2048, PC_CARD_CLOUD = 4096, PC_CARD_DECODED = 8192, PC_CARD_NUMBERED = 16384, PC_CARD_WIRE = 32768 };      // WIRE: only its sides, u and v go from 0 to 1 between them. DECODED: its texture is in the picture of pc_atlas.c too, step is its place. Then tiles, if it isn't 0: it is a fine one of the project, with this light on its colors (see pc_atlas_place). NUMBERED: the same, with numbers of color in it: as the VDP2 shows them. CLOUD: less and less toward its sides. LETTER: of the font of the engine. POLISHED: a floor over what it reflects. SHINY: its texture is a picture in tiles, see pc_shine. WATER: its surface. UNDER: seen through it. FADES: to its rim. SHADE: a shadow on the ground
 typedef struct { float x, y, z, u, v, shade[3], command; } pc_card_vertex;      // in dots of the Saturn
-typedef struct { unsigned int texture[4]; int in[4], user[4], rim, under, tiles, step; } pc_card_command;    // address, size, PMOD | flags << 16, COLR; where it can draw; of what fades, 0 to 255
+typedef struct { unsigned int texture[4]; int in[4], user[4], rim, under, tiles, step; } pc_card_command;        // address, size, PMOD | flags << 16, COLR; where it can draw; of what fades, 0 to 255. A letter: tiles is its code, step one of its dots
 typedef struct { pc_card_kind kind; int first, quads, seen; _Bool layer, before; } pc_card_batch;    // seen: the colors of the eye that it is for. layer: it is in pc_layer. before: of the frame before, without a shadow
 /* What lights the 3D of a frame. In the view, in the units of the depths of its polygons */
 typedef struct { float place[3], reach, inside, part; } pc_card_bulb;       // a lamp of the engine, its light and its shadows. inside: what is nearer is the lamp itself. part: of its light
@@ -218,6 +247,9 @@ typedef struct { unsigned char x, y, screen, unused; } pc_card_shift;
 typedef struct { float priority, part, under, unused; } pc_card_class;
 /* The text of jo_printf(): the cells of a screen that hold a letter of the font of the engine. They aren't in `empty`, the card draws them
    with real outlines */
+#define PC_TEXT_LAYERS  3
+#define PC_TEXT_SHADES  16
+#define PC_TEXT_SHADE_ROWS 8
 #define PC_TEXT_COLUMNS (PC_MOST_WIDTH / 8 + 2)
 #define PC_TEXT_LINES   (PC_MOST_HEIGHT / 8 + 2)
 typedef struct
@@ -225,7 +257,10 @@ typedef struct
     _Bool               on;
     int                 screen, priority, first_column, first_line;     // first: the cell of the map at the top left
     float               left, top, wide, high;                          // where it is, and the size of a cell, in dots
-    unsigned int        cells[2][PC_TEXT_LINES][PC_TEXT_COLUMNS];       // 0xLLRRGGBB, L: the letter, 0: none. Then its border, L: not 0
+#define PC_TEXT_BORDER  0xFFu
+#define PC_TEXT_SHADOW  0x80u
+    unsigned int        cells[PC_TEXT_LAYERS][PC_TEXT_LINES][PC_TEXT_COLUMNS];     // 0xLLRRGGBB, L: the letter, 0: none. Then its border or its shadow, L: which one, 0: none. Then 0xSSWWTT, S: its shade + 1, 0: one color, W: its weight, T: pc_font.turn
+    unsigned int        shades[PC_TEXT_SHADES][PC_TEXT_SHADE_ROWS];     // 0xRRGGBB: of a font of the game, the colors from the top of a letter to its foot
 } pc_card_text;
 typedef struct
 {
@@ -261,6 +296,7 @@ const char              *pc_part_times(void);
 void                    pc_start_done(const char *what);
 const char              *pc_start_times(void);
 void                    pc_system_start_again(unsigned int address, char *who, int room);        // a memory of the Saturn is taken. It comes back when that can't help: what has taken it
+void                    pc_system_warm_card(void);      // the system loads what drives the graphics card, while the rest starts
 double                  pc_system_age(void);            // of the program, in ms: before its first line, the system has loaded it. 0: not known
 
 const char              *pc_card_times(void);                    // how long each part of its work takes, in ms. Empty: it has drawn nothing
@@ -294,6 +330,36 @@ int                     pc_vdp2_scale(int *samples);
 /* The picture of the TV, 0xRRGGBB a pixel, pc_mode.width x pc_mode.height of them, times pc_vdp2_scale(). only: the screens to draw, of
    "SR0123" (NULL: all) */
 void                    pc_vdp2_mode(void);     // reads pc_mode
+const unsigned char     *pc_glyph(int letter);          // of the font of the engine, FIRST to LAST: a byte a line
+#define PC_GLYPH        8           // dots of a side
+#define PC_FIRST_GLYPH  33
+#define PC_LAST_GLYPH   126
+/* pc_fonts.c: the fonts of the games */
+#define PC_FONT_LETTERS 128
+#define PC_FONT_MOST_WIDE 8         // (wider or higher, a font has enough dots by itself)
+#define PC_FONT_MOST_HIGH 12
+#define PC_FONT_WEIGHTS 8
+#define PC_CELL_FONTS   4           // one for each screen of the VDP2
+#define PC_CELL_UNIT    32u         // bytes: what the numbers of the characters count
+typedef enum { PC_FONT_ALONE, PC_FONT_BORDER, PC_FONT_SHADOW } pc_font_second;
+typedef struct
+{
+    _Bool               good;
+    int                 sure;                   // how much more its letters are like ours than like others
+    pc_font_second      seconds;                // the other color: what it draws
+    unsigned char       second, rows[PC_FONT_MOST_HIGH], letters[PC_FONT_LETTERS];     // the number of this color, of the one of each row, and what is drawn for each letter (0: it stays as it is)
+    unsigned short      second_color;           // of the sprites: as they have it
+    unsigned char       weights[PC_FONT_LETTERS];       // how much thicker than our shapes, for each one: 0 to PC_FONT_WEIGHTS - 1
+    int                 height, turn;           // turn: quarters of a turn, clockwise (jo_tate_set())
+    float               left, top, across, down;        // a place of ours: left + across times the place in the picture of the letter
+} pc_font;
+_Bool                   pc_font_has_cells(int screen);  // jo_vdp2_set_nbg2_8bits_font()
+const pc_font           *pc_font_of_cell(int screen, _Bool of_16, unsigned int number, int *letter);
+const pc_font           *pc_font_of_sprite(const pc_vdp1_command *c, int *letter);
+void                    pc_fonts_state(void);
+
+#define PC_COPYRIGHT    127         // the last shape of pc_text_letters
+_Bool                   pc_vdp2_moves_between(void);
 void                    pc_vdp2_draw(const pc_vdp1_frame *sprites, float part, unsigned int *picture, const char *only);     // part: of the way to the next frame
 void                    pc_vdp2_trace(void);
 
@@ -310,6 +376,7 @@ _Bool                   pc_hblank_waited(void);         // something is to happe
 /* pc_sound.c: the next samples of the sound chip, left and right */
 #define PC_SOUND_RATE   44100
 void                    pc_sound_render(short *out, int count);
+_Bool                   pc_sound_plays(void);
 /* (these ones with the sound card's lock held) */
 void                    pc_sound_keys(void);
 typedef void            (*pc_sound_clock)(int samples);
@@ -318,6 +385,10 @@ _Bool                   pc_sound_dsp(float (*in)[16], float (*out)[2], int count
 /* pc_cd_audio.c: the CD's music tracks. image: the disc's; the cue sheet is beside it */
 void                    pc_cd_open(const char *image);
 _Bool                   pc_cd_audio(short *out, int count);
+_Bool                   pc_cd_plays(void);
+void                    pc_cd_stop(void);               // (both: with the lock of the sound)
+void                    pc_cd_goes_on(void);            // from the place that pc_cd_state() has given back
+void                    pc_cd_state(void);
 
 /* pc_wav.c */
 #define PC_VBLANKS_A_SECOND 59.826      // the Saturn's: 263 lines of the NTSC timing
@@ -445,6 +516,18 @@ void                    pc_write_bmp(const char *file, const unsigned int *pictu
 /* pc_backup.c */
 void                    pc_backup_open(const char *in);
 
+/* pc_state.c: the whole game kept in a file, and given back */
+typedef enum { PC_STATE_NOTHING, PC_STATE_KEEP, PC_STATE_GIVE_BACK } pc_state_wish;
+void                    pc_state_open(const char *in);          // the folder of the saves, "": none
+void                    pc_state_ask(pc_state_wish what);       // done at the next VBLANK
+void                    pc_state_turn(void);                    // each VBLANK
+void                    pc_state_part(void *at, size_t bytes);  // for pc_..._state(): what a file of pc/ knows of the game, that isn't in the memories of the Saturn
+void                    pc_machine_state(void);
+void                    pc_machine_given_back(void);
+void                    pc_ports_state(void);
+#define PC_BUILD_LENGTH 32
+extern const char       pc_build[];                             // another one for each other program (jo_pc.py)
+
 /* A date of the Saturn, its year from 1980 (0 to 119), and the minutes since the start of 1980 */
 typedef struct { unsigned char year, month, day, hour, minute, week; } pc_date;
 void                    pc_date_of(unsigned int minutes, pc_date *d);
@@ -456,15 +539,23 @@ unsigned int            pc_minutes_of(pc_date *d);
 */
 
 /* pc_slave.c */
+_Bool                   pc_slave_busy(void);            // a job isn't finished
 _Bool                   pc_slave_turn(void);            // before a VBLANK. In a job: it has happened, true. Else the job goes on a bit
 
+#define PC_PATH         1024
+
 /* pc_screenshot.c */
-_Bool                   pc_screenshot(const unsigned int *picture, int width, int height);
+_Bool                   pc_screenshot(const unsigned int *picture, int width, int height, char name[PC_PATH]);     // name: of its file, without the folder
 
 /* pc_system.c. Paths: UTF-8 */
-#define PC_PATH         1024
 _Bool                   pc_system_map(unsigned int address, unsigned int size);     // memory there, all zeros
 void                    pc_system_change(void (*second)(void));     // the program has two stacks: goes on with the other one, where it was (first in second(), that never ends)
+/* The stack of the game: always at the same place. Calls work() on another one, while the registers wait on this one, from pc_stack_now to
+   its end: then both can be copied, or put back, and the game goes on from there. false: this system can't */
+extern char             *pc_stack_now;
+char                    *pc_system_stack_start(void);
+char                    *pc_system_stack_end(void);
+_Bool                   pc_system_aside(void (*work)(void));
 void                    pc_system_watch(void);          // hidden runs: says where the program is stuck
 void                    pc_system_clock(int now[7]);    // year, month, day, day of the week, hour, minute, second
 void                    pc_system_saves(const char *asked, char folder[PC_PATH]);   // asked: --saves, or NULL
@@ -488,7 +579,9 @@ int                     pc_parallel_helped(void);           // percent of the pa
 void                    pc_parallel(pc_job to_do, const void *data);
 
 /* The sound card */
+_Bool                   pc_window_waits_first(void);    // the game has shown nothing yet
 void                    pc_audio_open(void);
+extern _Bool            pc_audio_live;          // a sound card asks for the samples, at its own pace
 void                    pc_audio_lock(void);
 void                    pc_audio_unlock(void);
 
@@ -506,7 +599,7 @@ void                    pc_window_error(const char *text);  // in a box of its o
 void                    pc_window_set_full(_Bool full);
 _Bool                   pc_window_is_full(void);
 /* false: the window was closed. scale: the picture has so many dots for one of pc_mode, both ways */
-_Bool                   pc_window_show(const unsigned int *picture, int width, int height);
+_Bool                   pc_window_show(const unsigned int *picture, int width, int height);     // NULL: the same picture
 int                     pc_window_language(void);   // of the computer, as jo_language
 const char              *pc_window_locale(void);    // of the computer: "fr_FR", "pt_BR"; "": not known
 void                    pc_window_show_more(const unsigned int *picture, int width, int height);  // of the same frame, at the next pc_window_present(). NULL: the same picture
@@ -536,15 +629,31 @@ const char              *pc_text(const char *english);
 
 /* pc_menu.c: over the game's picture. What is pressed in it, a bit each: only as it starts, or repeated when held */
 enum { PC_MENU_UP = 1, PC_MENU_DOWN = 2, PC_MENU_LEFT = 4, PC_MENU_RIGHT = 8, PC_MENU_OK = 16, PC_MENU_BACK = 32, PC_MENU_KEY = 64 };
+#define PC_KEY_SCREENSHOT "F12"
+#define PC_KEY_KEEP     "F5"
+#define PC_KEY_GIVE_BACK "F9"
+#ifdef __APPLE__                    // (a Mac keeps F11 for itself)
+# define PC_KEY_FULL_SCREEN "Cmd F"
+#else
+# define PC_KEY_FULL_SCREEN "F11"
+#endif
 #define PC_MENU_ACROSS  640         // its places, whatever the dots it is drawn with
 #define PC_MENU_DOWN_TO 480
-#define PC_MENU_SHADE   0xF2101420u     // over the picture: ARGB
+/* Of the menu and of what is said over the game: ARGB (jo_pc.py: of the makefile, else found in the picture of the game). text and soft are on
+   the panel, ink is on the accent */
+typedef struct { unsigned int panel, accent, text, soft, ink; } pc_menu_palette;
+extern const pc_menu_palette pc_menu_colors;
+extern const _Bool      pc_menu_slanted;                        // its letters and its side
+int                     pc_menu_aside(void);                    // places to the right, for the picture of the game to be seen beside the menu
 extern _Bool            pc_menu_open;
 void                    pc_menu_step(unsigned int pressed);     // each turn
+extern _Bool            pc_menu_glass;                          // the window draws the slab and the bar with its effects: pc_menu_draw() gives the texts only
 _Bool                   pc_menu_draw(unsigned int *to, int width, int height);  // 0xAARRGGBB, as many dots as it has on the screen. false: the same as before
 void                    pc_menu_splash(unsigned int *to, int width, int height, float part);    // the name of the game, and a bar: part is 0 to 1
 void                    pc_splash_read(unsigned int bytes);     // of the disc: the bar goes on
 _Bool                   pc_menu_changed_picture(void);          // since the last time: it is to be drawn again
+void                    pc_menu_say(const char *english, const char *detail);   // over the game, for a moment. detail: a line more, not translated, or NULL
+extern _Bool            pc_menu_waits;                          // the game waits for its window to be in front: this is said too
 _Bool                   pc_menu_shows(void);                    // something to draw: the menu, or its key as the game starts
 /* pc_letters.c (made by Compiler/COMMON/jo_pc_letters.py): the letters of the menu. dots: how far from the outline, from
    PC_LETTER_REACH dots outside to as much inside, in PC_LETTER_LEVELS steps, as characters (pc_menu.c reads them) */
@@ -557,6 +666,42 @@ _Bool                   pc_menu_shows(void);                    // something to 
 #define PC_LETTER_FIRST 40          // the character of the first step; 'z' takes the place of '\\'
 typedef struct { unsigned short code; unsigned char chinese, width; char dots[PC_LETTER_SIDE * PC_LETTER_SIDE + 1]; } pc_letter;
 extern const pc_letter  pc_letters[];
+/* What pc_menu_draw() has just drawn, in places. still: the settings of the picture, nothing moves beside them */
+typedef struct { float above, below, bar_left, bar_top, bar_width, bar_height, title_x, title_y, title_width, title_height; int page, chosen; _Bool has_picture, still; } pc_menu_shape;
+const pc_menu_shape     *pc_menu_shape_now(void);
+_Bool                   pc_menu_strip(int n, float *top, _Bool *is_chosen);     // its texts, from the top: each goes down to the next one. false: no more
+int                     pc_menu_behind(unsigned int *to, int width, int height);    // the picture of the makers, if there is one. Gives where it starts
+float                   pc_menu_fine(int width, int height);    // dots of a place
+/* pc_glass.c: what moves in the menu. The window draws its triangles, from the first part to the last one, then the texts */
+typedef enum { PC_GLASS_FLAT, PC_GLASS_BLUR, PC_GLASS_SOFT } pc_glass_look;     // colors alone; with what is behind, blurred; with a soft spot
+#define PC_GLASS_PARTS  8
+typedef struct { float x, y, u, v; unsigned int color; } pc_corner;
+typedef struct { pc_glass_look look; int first, count; } pc_glass_part;         // of the corners, 3 for a triangle
+void                    pc_glass_close(void);                   // the menu is closed: it will come from the side again
+void                    pc_glass_step(const pc_menu_shape *wanted);
+float                   pc_glass_aside(void);                   // places to the right, as pc_menu_aside()
+float                   pc_glass_nearer(void);                  // 1: the picture at its own size
+float                   pc_glass_picture_seen(void);            // the one of the makers: 0 to 1
+void                    pc_glass_strip(int n, _Bool is_chosen, float *aside, float *alpha);
+const pc_corner         *pc_glass_make(float places_across, float places_down, float dot, float shift, const pc_glass_part **made, int *count);
+/* pc_canvas.c: what the menu is drawn with. Everything is in places: the canvas is `down` of them high */
+typedef struct { float size, bold; _Bool slanted; } pc_writing;     // bold: dots of a letter of PC_LETTER_EM, all around it
+void                    pc_canvas_start(unsigned int *to, int width, int height, float dots_of_place);
+void                    pc_canvas_clear(void);
+void                    pc_canvas_box(float x, float y, float width, float height, unsigned int color);
+void                    pc_canvas_slab(float y, float height, float right_above, float right_below, unsigned int color);   // from the left side
+void                    pc_canvas_arrow(float x, float y, float side, int way_x, int way_y, unsigned int color);    // x, y: its middle
+void                    pc_canvas_picture(const pc_carried_picture *picture, float left);   // over all that is on the right of left
+int                     pc_canvas_width_of(const char *text, const pc_writing *how);
+void                    pc_canvas_write(float x, float baseline, const char *text, float room, unsigned int color, const pc_writing *how);  // narrower if the room is too small
 extern const int        pc_letter_count;
+
+/* pc_text_letters.c (made by it too): the letters of the texts of the games, from PC_FIRST_GLYPH. Each one in its cell of 8 x 8 dots of the
+   Saturn, with some room around */
+#define PC_TEXT_LETTER_SIDE 56
+#define PC_TEXT_LETTER_DOT 5        // a dot of the Saturn, in these ones
+#define PC_TEXT_LETTER_AROUND 8     // the room around the cell
+#define PC_TEXT_LETTER_REACH 4      // as PC_LETTER_REACH
+extern const char       pc_text_letters[][PC_TEXT_LETTER_SIDE * PC_TEXT_LETTER_SIDE + 1];
 
 #endif

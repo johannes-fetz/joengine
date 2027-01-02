@@ -167,7 +167,10 @@ jo_font             *jo_font_load(const char * const sub_dir, const char * const
     for (JO_ZERO(i); i <= font->end_ascii - font->start_ascii; ++i)
         font->lookup_table[i] = first_sprite_id;
     for (JO_ZERO(i); i < char_count; ++i)
+    {
         font->lookup_table[(charmap[i] -  font->start_ascii)] = first_sprite_id + i;
+        __jo_pc_letter(JO_MULT_BY_8(__jo_sprite_def[first_sprite_id + i].adr), letter_width, letter_height, charmap[i], i == 0);
+    }
     jo_free(font_tileset);
     return (font);
 }

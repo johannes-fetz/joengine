@@ -44,6 +44,12 @@ static int              asked_players = 0;      // jo_input_set_player_count(), 
 static int              language = -1;          // -1: the computer's
 static int              language_of_game = -1;  // set by the game (-1: it did not), not kept after it
 
+void                    pc_ports_state(void)
+{
+    pc_state_part(&asked_players, sizeof(asked_players));
+    pc_state_part(&language_of_game, sizeof(language_of_game));
+}
+
 /* What is in each slot now */
 typedef struct { kind kind; int who, player; _Bool there; } slot;
 static slot             slots[PC_SLOTS];

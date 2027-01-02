@@ -118,6 +118,10 @@ void                    __jo_pc_point_light(const int *place, int radius, int po
  *  @param z The same
  */
 void                    __jo_pc_water(const void *grid, int x, int z);
+/** @brief The letters of a font of the game: where they are in the VRAM of the VDP2 (jo_vdp2_set_nbg2_8bits_font()), and each one that is a
+ *         sprite (jo_font_load()): its place in the VRAM of the VDP1 */
+void                    __jo_pc_text_font(int screen, const void *cells, const char *letters);
+void                    __jo_pc_letter(unsigned int at, int width, int height, int letter, int first);
 /** @brief What is drawn from now on is under it (the objects of water.h), or not any more */
 void                    __jo_pc_under_water(_Bool on);
 /** @brief How far the screen is from the eye, in pixels (16.16) */
@@ -154,6 +158,9 @@ void                    __jo_pc_glasses(int first_eye, int second_eye);
 /** @brief Whether the eyes are drawn like that, or in a mesh as on the Saturn (the setting smooth_mesh)
  */
 _Bool                   __jo_pc_whole_eyes(void);
+/** @brief Whether the view turns smoothly without smooth_camera.h: the 3D is drawn again for each picture between 2 frames (the setting
+ *         smooth_motion), or the screen is wide and nothing is left beside it for a slide */
+_Bool                   __jo_pc_turns_smoothly(void);
 /** @brief The transparency layer (transparency.h): its place in the frame buffer, and the screen of the VDP2 that shows it zoomed
  *  @param screen 0: NBG0, 1: NBG1, -1: no layer
  *  @param left First dot of the layer in a line of the frame buffer
@@ -242,6 +249,11 @@ void                    __jo_pc_clock(unsigned char clock[7]);
 void                    __jo_pc_set_clock(const unsigned char clock[7]);
 /** @brief The keys of the sound chip executed (a slot's register written with KYONEX): the slots start or stop */
 void                    __jo_pc_sound_keys(void);
+/** @brief How far a slot is in its sound, by the sound card
+ *  @param samples_a_second The rate of its sound
+ *  @return Samples since it was started, -1: nothing plays them (no sound card)
+ */
+int                     __jo_pc_sound_played(int slot_number, unsigned int samples_a_second);
 /** @brief The register of the sound chip that tells where a slot is: up to date, for the slot written in it */
 void                    __jo_pc_sound_monitor(void);
 /** @brief The driver of the 68000 (JO_COMPILE_WITH_AUDIO_DRIVER_MODULE): it starts; it does now what's in its queues */
@@ -333,6 +345,8 @@ void                    __jo_pc_written(unsigned int at);
 # define __jo_pc_lamp(PLACE, RADIUS, R, G, B, INTENSITY)    ((void)0)
 # define __jo_pc_layer(SCREEN, LEFT, BESIDE, SCALE, SCROLL_X, SCROLL_Y) ((void)0)
 # define __jo_pc_water(GRID, X, Z)            ((void)0)
+# define __jo_pc_text_font(SCREEN, CELLS, LETTERS)          ((void)0)
+# define __jo_pc_letter(AT, WIDTH, HEIGHT, LETTER, FIRST)   ((void)0)
 # define __jo_pc_under_water(ON)            ((void)0)
 # define __jo_pc_glasses(FIRST_EYE, SECOND_EYE)     ((void)0)
 # define __jo_pc_shine_end()                 ((void)0)

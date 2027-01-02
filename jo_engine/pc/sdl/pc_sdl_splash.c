@@ -8,6 +8,8 @@
 
 #define SPLASH_WIDTH    560
 #define SPLASH_HEIGHT   180
+#define PICTURE_WIDTH   640         // with a picture of the game
+#define PICTURE_HEIGHT  360
 #define CARD_READY      0.7f        // of the bar: the programs of the card are made
 #define FILES_READ      0.2f        // of it: what the game reads before its first picture, how much isn't known
 #define USUAL_READ      8000000.0f  // bytes
@@ -36,7 +38,8 @@ static void             draw(void)
 void                    pc_splash_open(void)
 {
     SDL_SetHint(SDL_HINT_FRAMEBUFFER_ACCELERATION, "0");
-    splash = SDL_CreateWindow(pc_title, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, SPLASH_WIDTH, SPLASH_HEIGHT, SDL_WINDOW_BORDERLESS | SDL_WINDOW_ALLOW_HIGHDPI);
+    splash = SDL_CreateWindow(pc_title, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, pc_splash_picture.width > 0 ? PICTURE_WIDTH : SPLASH_WIDTH,
+                              pc_splash_picture.width > 0 ? PICTURE_HEIGHT : SPLASH_HEIGHT, SDL_WINDOW_BORDERLESS | SDL_WINDOW_ALLOW_HIGHDPI);
     if (splash != NULL)
         draw();
 }

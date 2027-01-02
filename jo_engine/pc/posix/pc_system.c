@@ -97,13 +97,17 @@ _Bool                   pc_system_map(unsigned int address, unsigned int size)
 extern int              pc_game_main(void);
 static int              count;
 static char             **values;
-static int              answer;
 
+/* (it never goes back to the first stack: a game given back by pc_state.c has no way to it) */
 static void             on_our_stack(void)
 {
     pc_machine_start(count, values);
-    answer = pc_game_main();
+    exit(pc_game_main());
 }
+
+char                    *pc_stack_now;
+char                    *pc_system_stack_start(void) { return (char *)((size_t)PC_WINDOW << 32 | STACK); }
+char                    *pc_system_stack_end(void) { return pc_system_stack_start() + STACK_SIZE; }
 
 /* Calls it with the stack pointer at `top`, then puts it back. The old one waits in a register that a called function gives
    back as it was; all those that it may change are named, so the compiler keeps nothing in them */
@@ -123,6 +127,28 @@ static __attribute__((noinline)) void call_on(size_t top, void (*function)(void)
                         "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7", "v8", "v9", "v10", "v11", "v12", "v13", "v14", "v15",
                         "v16", "v17", "v18", "v19", "v20", "v21", "v22", "v23", "v24", "v25", "v26", "v27", "v28", "v29",
                         "v30", "v31");
+#endif
+}
+
+#define ASIDE_SIZE      0x100000u
+
+/* (128: what a function may have under its stack pointer without saying it) */
+__attribute__((noinline)) _Bool pc_system_aside(void (*work)(void))
+{
+#ifdef __x86_64__
+    static char         aside[ASIDE_SIZE] __attribute__((aligned(16)));
+    char                *top = aside + sizeof(aside);
+
+    __asm__ volatile ("subq $128, %%rsp\n\tpushq %%rbp\n\tmovq %%rsp, %2\n\tmovq %0, %%rsp\n\tcallq *%1\n\t"
+                      "movq %2, %%rsp\n\tpopq %%rbp\n\taddq $128, %%rsp"
+                      : "+a" (top), "+d" (work), "+m" (pc_stack_now) :
+                      : "rbx", "rcx", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "memory", "cc",
+                        "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7", "xmm8", "xmm9", "xmm10", "xmm11",
+                        "xmm12", "xmm13", "xmm14", "xmm15");
+    return true;
+#else
+    (void)work;
+    return false;
 #endif
 }
 
@@ -183,7 +209,7 @@ int                     main(int argc, char **argv)
     count = argc;
     values = argv;
     call_on(((size_t)PC_WINDOW << 32 | STACK) + STACK_SIZE, on_our_stack);
-    return answer;
+    return 0;
 }
 
 /* Hidden runs: no VBLANK for 3 seconds, so a loop waits for hardware that isn't imitated. Says where: the program's
@@ -300,6 +326,8 @@ void                    pc_system_beside(const char *name, char path[PC_PATH])
 
 /* Where programs keep a user's data (Linux: $XDG_DATA_HOME, else ~/.local/share; a Mac: ~/Library/Application Support), then
    the program's name (not its folder: Steam deletes that one with the game) */
+void                    pc_system_warm_card(void) { }
+
 double                  pc_system_age(void) { return 0; }
 
 void                    pc_system_start_again(unsigned int address, char *who, int room) { snprintf(who, (size_t)room, "%08X", address); }

@@ -59,6 +59,7 @@ typedef struct
     float               down;
     float               attack, decay, decay_to, sustain;   // octaves a sample; octaves
     bool                fades;          // the envelope changes something
+    unsigned int        since;          // `rendered` when it was started
     float               loudness, quiet;    // of the slot, as a factor, and in octaves down
     unsigned int        lfo, lfo_step;  // the place in a turn: 2^32 for the whole turn
     int                 tremolo_wave, vibrato_wave;
@@ -77,6 +78,7 @@ static float            fall_of[32];    // the envelope's rates: octaves a sampl
 static float            outputs[64];
 static unsigned int     output_at;
 static unsigned int     random_bits = 1;
+static unsigned int     rendered;       // samples since the program started
 
 pc_sound_clock          pc_sound_driver;    // jo's driver for the 68000, when the game has it
 
@@ -164,6 +166,7 @@ void                    pc_sound_keys(void)
             s->loop_start = SLOT(n, 4);
             s->end = SLOT(n, 6);
             s->position = 0;
+            s->since = rendered;
             s->release = 1;
             s->stage = (SLOT(n, 0x08) & 31) == 31 ? DECAY : ATTACK;
             s->down = s->stage == ATTACK ? SILENT : 0;
@@ -182,6 +185,30 @@ void                    __jo_pc_sound_keys(void)
     pc_audio_lock();
     pc_sound_keys();
     pc_audio_unlock();
+}
+
+_Bool                   pc_sound_plays(void)
+{
+    bool                plays = pc_cd_plays();
+
+    pc_audio_lock();
+    for (int n = 0; n < SLOTS; ++n)
+        plays |= slots[n].playing;
+    pc_audio_unlock();
+    return plays;
+}
+
+/* The sound card goes on when a picture is late: the time of a slot isn't the one of the VBLANKs then */
+int                     __jo_pc_sound_played(int slot_number, unsigned int samples_a_second)
+{
+    unsigned int        played;
+
+    if (!pc_audio_live)
+        return -1;
+    pc_audio_lock();
+    played = rendered - slots[slot_number].since;
+    pc_audio_unlock();
+    return (int)((unsigned long long)played * samples_a_second / PC_SOUND_RATE);
 }
 
 /* The chip can say where a slot is in its sound, in blocks of 4096 samples: jo's music from the CD follows it */
@@ -385,6 +412,7 @@ void                    pc_sound_render(short *out, int count)
                 mix_effect(CD_SLOT, cd[i * 2], sum + i * 2);
                 mix_effect(CD_SLOT + 1, cd[i * 2 + 1], sum + i * 2);
             }
+        rendered += (unsigned int)some;
         pc_audio_unlock();
         for (int i = 0; i < some * 2; ++i)
         {

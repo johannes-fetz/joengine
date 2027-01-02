@@ -570,6 +570,14 @@ static int              size_of(const rotation *r, bool high)
 #define TURN_JUMP       0.35f       // of its steps
 #define LINES_JUMP      64          // in the table of the coefficients
 
+/* Its coefficients for the next picture are in another place of the memory: 2 tables that take turns, nothing between them */
+static bool             is_table_changed(const rotation *here, const rotation *there)
+{
+    const long long     lines = (int)(there->ka - here->ka);     // (half of the memory apart: its opposite isn't an int)
+
+    return here->coefficients && llabs(lines) > (long long)LINES_JUMP << 16;
+}
+
 static bool             turns_on(int b)
 {
     rotation            here, there;
@@ -582,7 +590,7 @@ static bool             turns_on(int b)
     if (here.coefficients != there.coefficients || here.mode != there.mode || here.words != there.words || here.over != there.over || here.table != there.table || here.dka != there.dka ||
         fabsf((float)(there.dx - here.dx)) > most || fabsf((float)(there.dy - here.dy)) > most)
         return false;
-    if (here.coefficients && here.ka != there.ka && (here.dka != 0 || abs((int)(there.ka - here.ka)) > LINES_JUMP << 16))
+    if (is_table_changed(&here, &there) || (here.coefficients && here.ka != there.ka && here.dka != 0))
         return false;
     return is_near(here.xp, there.xp, size_of(&here, false), &step) && is_near(here.yp, there.yp, size_of(&here, true), &step);
 }
@@ -1056,7 +1064,7 @@ static unsigned int     with_offset(unsigned int color, const int offset[3])
 
 /* A dot of the picture: the two highest priorities, and how they are mixed. best: the screen on top, whose offset is to be added;
    shadow: then it is half as bright */
-typedef struct { unsigned int color; int best, top, shadow, most; } composed;       // most: the one that its color comes from, mostly
+typedef struct { unsigned int color; int best, top, shadow, most, next; } composed;     // most: the one that its color comes from, mostly. next: the one under it
 
 static composed         mixed(const int x)
 {
@@ -1122,7 +1130,7 @@ static composed         mixed(const int x)
         if (!line && ((now.blend & 0x100) || ratio >= PARTS / 2))
             most = next;
     }
-    return (composed){color, best, top, shadow, most};
+    return (composed){color, best, top, shadow, most, next};
 }
 
 static unsigned int     finished(const composed *m)
@@ -1300,7 +1308,7 @@ static pc_card_change   ground_of(int i, int x, const composed *m)
 static bool             narrow = false;     // only the screen of the game on a wide one: without 3D, it has nothing beside it
 
 /* What there is at each place of the line without the VDP1: all that its dots become comes from it, whatever their class */
-typedef struct { pc_card_change cut, hidden, shaded; unsigned int color; unsigned char top, ratio; bool is_cut, blends; } place_under;
+typedef struct { pc_card_change cut, hidden, shaded; unsigned int color; unsigned char top, ratio; bool is_cut, blends; } place_under;     // color: of what is there, with what it is mixed with when 3 screens can be
 static _Thread_local place_under unders[PC_MOST_WIDTH];
 
 static void             look_under(int x, const composed *m, bool cut, unsigned int color)
@@ -1318,7 +1326,7 @@ static void             look_under(int x, const composed *m, bool cut, unsigned 
     }
     u->hidden = only_added(m->color, m->best, 0, false);
     u->shaded = only_added(m->color, m->best, 0, (now.shadowed >> color_bit[m->best]) & 1);
-    u->color = d->color;
+    u->color = now.extended ? mix_under(d, m->next == BACK ? &now.back : &lines[m->next][x], false, 0) : d->color;
     u->top = (unsigned char)m->top;
     u->ratio = m->best == BACK ? (now.line_ratio >> 8) & 31 : d->ratio;
     u->blends = m->best != BACK && d->blend;
@@ -1328,7 +1336,7 @@ static void             look_under(int x, const composed *m, bool cut, unsigned 
 
 static void             changes_of(const dot *d, pc_card_change *to)
 {
-    const bool          usual = !now.extended && now.blur < 0 && !((now.with_line >> line_bit[SPRITE]) & 1) && !(now.no_blend & 0x2A);
+    const bool          usual = now.blur < 0 && !((now.with_line >> line_bit[SPRITE]) & 1) && !(now.no_blend & 0x2A);
     const bool          adds = now.blend & 0x100, by_under = now.blend & 0x200, half = d->shadow == ITSELF;
     const pc_card_change plain = only_added(0, SPRITE, PC_CARD_WHOLE, half);
 
@@ -1795,25 +1803,22 @@ static void             draw_bands(int part, int parts, const void *data)
 }
 
 /*
-** The text of jo_printf(). Its cells are found by what is in them: a font that a game put there instead is left as it is
+** The text of jo_printf(). Its cells are found by what is in them, or by their place for a font that a game has put there instead
 */
-#define GLYPH           8           // dots of a side
-#define FIRST_LETTER    33
-#define LAST_LETTER     126
 #define ENTRIES         0x10000     // of a map of 1 word
 #define CODES           16
-typedef struct { unsigned char known, letter, code, border; } entry_letter;
+typedef struct { unsigned char known, letter, code, border; const pc_font *font; } entry_letter;     // font: of the game, NULL: of the engine
 
 #ifdef JO_COMPILE_WITH_PRINTF_SUPPORT
 const unsigned char     *__jo_vdp2_get_printf_glyph(const char c);     // vdp2.c of the engine
 #endif
 
-static const unsigned char *glyph_of(int letter)
+const unsigned char     *pc_glyph(int letter)
 {
 #ifdef JO_COMPILE_WITH_PRINTF_SUPPORT
     return __jo_vdp2_get_printf_glyph((char)letter);
 #else
-    static const unsigned char none[GLYPH];
+    static const unsigned char none[PC_GLYPH];
 
     (void)letter;
     return none;
@@ -1828,45 +1833,83 @@ static bool             is_letter(int n, int x, int y)
     return text->on && by_card && n == text->screen && column >= 0 && column < PC_TEXT_COLUMNS && line >= 0 && line < PC_TEXT_LINES && text->cells[0][line][column] != 0;
 }
 
-/* The letter that a cell is, its color, and the one around it (jo_set_printf_outline()) */
-static entry_letter     letter_of(const screen *s, unsigned int entry)
+/* (an entry of 1 word: see character()) */
+static entry_letter     letter_of_game(int n, const screen *s, unsigned int entry)
 {
-    unsigned char       dots[CODES][GLYPH] = {{0}};
-    entry_letter        l = {1, 0, 0, 0};
+    const unsigned int  extra = s->pattern & 31;
+    const bool          flips = !(s->pattern & 0x4000) && (entry & 0xC00);
+    const unsigned int  number = s->pattern & 0x4000 ? (entry & 0xFFF) | (extra & 28) << 10 : (entry & 0x3FF) | extra << 10;
+    int                 letter;
+    const pc_font * const f = flips ? NULL : pc_font_of_cell(s->colors == 0 ? 0 : n, s->colors == 0, number, &letter);
+
+    if (f == NULL || !f->good)
+        return (entry_letter){1, 0, 0, 0, NULL};
+    return (entry_letter){1, f->letters[letter], 0, f->second, f};
+}
+
+/* The letter that a cell is, its color, and the one around it (jo_set_printf_outline()) */
+static entry_letter     letter_of(int n, const screen *s, unsigned int entry)
+{
+    unsigned char       dots[CODES][PC_GLYPH] = {{0}};
+    const entry_letter  other = letter_of_game(n, s, entry);
     int                 count = 0, codes[2] = {0, 0};
     texel               t;
 
-    for (int y = 0; y < GLYPH; ++y)
-        for (int x = 0; x < GLYPH; ++x)
+    if (s->colors != 0 || (other.font != NULL && other.font->turn != 0))
+        return other;
+    for (int y = 0; y < PC_GLYPH; ++y)
+        for (int x = 0; x < PC_GLYPH; ++x)
             if (character(s, entry, 0, x, y, &t))
                 dots[t.code][y] |= (unsigned char)(0x80 >> x);
     for (int c = 1; c < CODES; ++c)
     {
-        static const unsigned char none[GLYPH];
+        static const unsigned char none[PC_GLYPH];
 
-        if (memcmp(dots[c], none, GLYPH) == 0)
+        if (memcmp(dots[c], none, PC_GLYPH) == 0)
             continue;
         if (count == 2)
-            return l;
+            return other;
         codes[count++] = c;
     }
     for (int k = 0; k < count; ++k)
-        for (int c = FIRST_LETTER; c <= LAST_LETTER; ++c)
-            if (memcmp(dots[codes[k]], glyph_of(c), GLYPH) == 0)
-                return (entry_letter){1, (unsigned char)c, (unsigned char)codes[k], (unsigned char)(count == 2 ? codes[1 - k] : 0)};
-    return l;
+        for (int c = PC_FIRST_GLYPH; c <= PC_LAST_GLYPH; ++c)
+            if (memcmp(dots[codes[k]], pc_glyph(c), PC_GLYPH) == 0)
+                return (entry_letter){1, (unsigned char)c, (unsigned char)codes[k], (unsigned char)(count == 2 ? codes[1 - k] : 0), NULL};
+    return other;
 }
 
 /* Only where nothing special is asked of the screen: all its lines the same, no window, no mix */
+#ifdef JO_COMPILE_WITH_PRINTF_SUPPORT
+# define HAS_PRINTF     true
+#else
+# define HAS_PRINTF     false        // (jo_vdp2_set_nbg2_8bits_font() goes without it)
+#endif
 static bool             can_be_text(int n, const screen *s, const scrolled *here)
 {
     const int           priority = (REG(0xF8 + 2 * (n >> 1)) >> (8 * (n & 1))) & 7;
     const unsigned int  window = REG(0xD0 + 2 * (n >> 1)) >> (8 * (n & 1)), bit = 1u << n;
 
-    return priority > 0 && (REG(0x20) & bit) && !(n == 0 && (REG(0x20) & 0x20)) && !s->bitmap && !s->opaque && !s->big && s->colors == 0 && (s->pattern & 0x8000) &&
+    return priority > 0 && (REG(0x20) & bit) && !(n == 0 && (REG(0x20) & 0x20)) && !s->bitmap && !s->opaque && !s->big && s->colors == (n >= 2 && pc_font_has_cells(n)) && (HAS_PRINTF || s->colors != 0) && (s->pattern & 0x8000) &&
            !(window & 0x2A) && !(REG(0xEC) & bit) && !(REG(0xE8) & bit) && ((REG(0xEA) >> (2 * n)) & 3) == 0 && mosaic_width(n) == 1 &&
            mosaic_height(n) == 1 << pc_mode.interlace && here->columns == 0 && (n >= 2 || !((REG(0x9A) >> (8 * n)) & 0x0E)) && here->step_x > 0 && here->step_y > 0 &&
            !((REG(0x20) & 0x10) && (int)(REG(0xFC) & 7) == priority);
+}
+
+/* The number of the shades of these colors, + 1. 0: too many */
+static unsigned int     shade_of(pc_card_text *text, int *count, const pc_font *f, unsigned int from, const int more[3])
+{
+    unsigned int        shade[PC_TEXT_SHADE_ROWS];
+    int                 n = 0, msb;
+
+    for (int y = 0; y < PC_TEXT_SHADE_ROWS; ++y)
+        shade[y] = with_offset(color_ram(from + f->rows[y], &msb), more);
+    while (n < *count && memcmp(text->shades[n], shade, sizeof(shade)) != 0)
+        ++n;
+    if (n == PC_TEXT_SHADES)
+        return 0;
+    memcpy(text->shades[n], shade, sizeof(shade));
+    *count = n == *count ? n + 1 : *count;
+    return (unsigned int)n + 1;
 }
 
 /* The registers that a text depends on don't change from a line to the next (a game can change others: a sky, a ground) */
@@ -1887,9 +1930,6 @@ static void             find_text(bool wanted)
     pc_card_text * const text = &screens.text;
 
     text->on = false;
-#ifndef JO_COMPILE_WITH_PRINTF_SUPPORT
-    wanted = false;
-#endif
     if (!wanted)
         return;
     for (int n = 0; n < 4 && !text->on; ++n)
@@ -1898,7 +1938,7 @@ static void             find_text(bool wanted)
         scrolled        next;
         const scrolled  here = scroll_now(n, 0, &s, &next);
         const unsigned int offsets = 0x114 + (REG(0x112) >> n & 1 ? 6 : 0);
-        int             more[3] = {0, 0, 0}, msb;
+        int             more[3] = {0, 0, 0}, msb, shades = 0;
 
         if (!can_be_text(n, &s, &here))
             continue;
@@ -1906,28 +1946,37 @@ static void             find_text(bool wanted)
             more[k] = extend(REG(offsets + 2 * k), 9);
         memset(known, 0, sizeof(known));
         memset(text->cells, 0, sizeof(text->cells));
+        memset(text->shades, 0, sizeof(text->shades));
         text->screen = n;
         text->priority = (REG(0xF8 + 2 * (n >> 1)) >> (8 * (n & 1))) & 7;
         text->first_column = here.x >> 19;
         text->first_line = here.y >> 19;
         text->left = -(float)(here.x & 0x7FFFF) / (float)here.step_x;
         text->top = -(float)(here.y & 0x7FFFF) / (float)here.step_y;
-        text->wide = (float)(GLYPH << 16) / (float)here.step_x;
-        text->high = (float)(GLYPH << 16) / (float)here.step_y;
+        text->wide = (float)(PC_GLYPH << 16) / (float)here.step_x;
+        text->high = (float)(PC_GLYPH << 16) / (float)here.step_y;
         for (int y = 0; y < PC_TEXT_LINES && text->top + (float)y * text->high < (float)pc_mode.height; ++y)
             for (int x = 0; x < PC_TEXT_COLUMNS && text->left + (float)x * text->wide < (float)pc_mode.width; ++x)
             {
-                const unsigned int entry = vram16(entry_of(&s, (text->first_column + x) * GLYPH, (text->first_line + y) * GLYPH));
+                const unsigned int entry = vram16(entry_of(&s, (text->first_column + x) * PC_GLYPH, (text->first_line + y) * PC_GLYPH));
                 entry_letter * const l = &known[entry];
 
                 if (!l->known)
-                    *l = letter_of(&s, entry);
+                    *l = letter_of(n, &s, entry);
                 if (l->letter == 0)
                     continue;
-                const unsigned int from = s.offset + ((entry >> 12) | ((s.pattern >> 5) & 7) << 4) * CODES;
+                const unsigned int from = s.offset + (s.colors == 0 ? ((entry >> 12) | ((s.pattern >> 5) & 7) << 4) * CODES : (entry >> 12 & 7) << 8);
 
+                if (l->font != NULL)
+                {
+                    const unsigned int shade = shade_of(text, &shades, l->font, from, more);
+
+                    if (shade == 0)
+                        continue;
+                    text->cells[2][y][x] = shade << 16 | (unsigned int)l->font->weights[l->letter] << 8 | (unsigned int)l->font->turn;
+                }
                 text->cells[0][y][x] = (unsigned int)l->letter << 24 | with_offset(color_ram(from + l->code, &msb), more);
-                text->cells[1][y][x] = l->border != 0 ? 0xFF000000 | with_offset(color_ram(from + l->border, &msb), more) : 0;
+                text->cells[1][y][x] = l->border != 0 ? (l->font != NULL && l->font->seconds == PC_FONT_SHADOW ? PC_TEXT_SHADOW : PC_TEXT_BORDER) << 24 | with_offset(color_ram(from + l->border, &msb), more) : 0;
                 text->on = true;
             }
     }
@@ -2111,6 +2160,28 @@ static bool             next_screens(void)
         return false;
     for (unsigned int i = 0; i < REGISTERS; ++i)
         between.registers[i] = pc_get16((const unsigned char *)&kept[i]);
+    return true;
+}
+
+/* Whether something can move between this picture and the next one. Not when the rotation screen waits for its other table: the sprites
+   would leave it */
+_Bool                   pc_vdp2_moves_between(void)
+{
+    rotation            here, there;
+    int                 which;
+
+    read_registers(current);
+    registers = current;
+    which = REG(0xB0) & 3;
+    if (!(REG(0x20) & 0x10) || !next_screens())
+        return true;
+    for (int i = which == 1; i <= (which != 0); ++i)
+    {
+        set_rotation(&here, i, pc_mode.height / 2);
+        there = next_rotation(i, pc_mode.height / 2);
+        if (is_table_changed(&here, &there))
+            return false;
+    }
     return true;
 }
 

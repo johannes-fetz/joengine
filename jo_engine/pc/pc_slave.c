@@ -39,6 +39,8 @@ static void             master_goes_on(void)
     pc_system_change(slave_cpu);
 }
 
+_Bool                   pc_slave_busy(void) { return job.function != NULL; }
+
 _Bool                   pc_slave_turn(void)
 {
     const unsigned int  now = pc_vblanks;

@@ -10,6 +10,7 @@
  *  A quad is a surface in the space: cut in 4 parts, its corners and middles as they are in the space, then 2 triangles each.
  */
 #include <stdbool.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include "../jo/pc.h"
@@ -138,11 +139,14 @@ unsigned int            __jo_pc_sprite(const void *points, int middle_x, int mid
 /*
 ** The textures, decoded: kept as long as the VRAM has the same bytes
 */
-#define TEXTURES        2048
+#define TEXTURES        PC_SOLID_TEXTURES
 #define TRIES           8
+#define SPREAD          2654435761u // (2^32 / the golden ratio): textures are often at multiples of 1024, their places must not be the same
+#define SPREAD_SHIFT    16
 #define TEXEL_DRAWN     (1u << 24)
 #define TEXEL_RGB       (1u << 25)
 #define PALETTE_BYTES   32
+#define CODES           64
 typedef struct
 {
     unsigned int        address, bytes, palette, modes;     // of the command
@@ -153,17 +157,25 @@ typedef struct
     unsigned short      *numbers;       // as in the frame buffer
     size_t              room;
     float               rim, brightest; // see pc_solid_rim(). rim less than 0: not looked for
+    unsigned int        version, since; // since: the frame when it was decoded
+    bool                of_rgb;         // all that is drawn of it
+    unsigned short      codes[CODES];   // the numbers of color that it has, if it isn't
+    int                 code_count;     // more than CODES: too many of them
+    unsigned int        looked, shown;  // the frame when their colors were looked at, and a sum of them. 0: one of them isn't a color
+    float               scattered;      // see pc_solid_scattered(). Less than 0: not looked for
 } texture;
 static texture          textures[TEXTURES];
+static unsigned int     versions = 0;
 static unsigned int     frame_number = 0;
 
 static texture          *texture_of(const pc_vdp1_command *c)
 {
+
     const unsigned int  mode = c->pmod >> 3 & 7, address = c->srca * 8u;
     const int           width = (c->size >> 8 & 63) * 8, height = c->size & 255;
     const unsigned int  bytes = (unsigned int)(width * height) * (mode < 2 ? 1 : mode < 5 ? 2 : 4) / 2;
     const unsigned int  palette = mode == 1 ? c->colr * 8u : 0x80000000u | c->colr, modes = c->pmod & 0xF8;
-    const unsigned int  key = (address * 31 + palette) * 31 + c->size * 7 + modes;
+    const unsigned int  key = (((address * 31 + palette) * 31 + c->size * 7 + modes) * SPREAD) >> SPREAD_SHIFT;
     const unsigned char *vram = PC_VDP1_VRAM;
     texture             *t = NULL, *oldest = NULL;
 
@@ -208,6 +220,13 @@ static texture          *texture_of(const pc_vdp1_command *c)
     t->height = height;
     t->seen = frame_number;
     t->rim = -1;
+    t->scattered = -1;
+    t->version = ++versions;
+    t->since = frame_number;
+    t->of_rgb = true;
+    t->code_count = 0;
+    t->looked = frame_number - 1;
+    t->shown = 0;
     memcpy(t->raw, vram + address, bytes);
     if (mode == 1)
         memcpy(t->colors, vram + palette, PALETTE_BYTES);
@@ -219,6 +238,17 @@ static texture          *texture_of(const pc_vdp1_command *c)
         t->numbers[i] = color;
         if (color & 0x8000)
             t->texels[i] |= TEXEL_RGB | pc_vdp1_shown(color);
+        if ((t->texels[i] & (TEXEL_DRAWN | TEXEL_RGB)) == TEXEL_DRAWN)
+        {
+            int         k = 0;
+
+            while (k < t->code_count && k < CODES && t->codes[k] != color)
+                ++k;
+            if (k == t->code_count && k < CODES)
+                t->codes[k] = color;
+            t->code_count += k == t->code_count && k <= CODES;
+            t->of_rgb = false;
+        }
     }
     return t;
 }
@@ -462,6 +492,117 @@ _Bool                   pc_solid_mean(const pc_vdp1_command *c, float color[3], 
     *part = sum / (LOOKED * LOOKED);
     *even = drawn > 0 && highest > 0 ? sum / (float)drawn / highest : 0;
     return all > 0;
+}
+
+/* The wires: in the color of the texture, as bright as it can be. A game without any color of RGB keeps a number of its own */
+#define BLACK           0.02f
+#define CLIPPED         0x600       // of the draw mode: the rectangle of the user
+#define MOST_PART       31          // of a color of 15 bits
+
+_Bool                   pc_solid_wire(const pc_vdp1_command *c, pc_vdp1_command *to)
+{
+    const int           type = c->ctrl & 15;
+    float               x[4], y[4], z[4], wider, color[3] = {1, 1, 1}, part, even, most;
+    unsigned int        shown = 0;
+    int                 priority;
+
+    if (pc_solid_sprite_far(c) <= 0 && ((type != 2 && type != 4) || !pc_solid_corners(c, x, y, z, &wider)))
+        return false;
+    *to = *c;
+    to->pmod = c->pmod & (CLIPPED | PC_EYES);
+    if (type == 4)
+    {
+        if (c->colr & 0x8000)
+            shown = pc_vdp1_shown(c->colr);
+        else
+            pc_vdp2_sprite_color(c->colr, &shown, &priority);
+        for (int k = 0; k < 3; ++k)
+            color[k] = (float)(shown >> (16 - 8 * k) & 255) / 255;
+    }
+    else if (!pc_solid_mean(c, color, &part, &even))
+        color[0] = color[1] = color[2] = 1;
+    most = fmaxf(color[0], fmaxf(color[1], color[2]));
+    to->colr = 0x8000;
+    for (int k = 0; k < 3; ++k)
+        to->colr |= (unsigned short)((unsigned int)((most > BLACK ? color[k] / most : 1) * MOST_PART + 0.5f) << 5 * k);
+    return true;
+}
+
+#define STEADY          2           // frames
+
+/* The VDP2 gives their colors to the numbers: it can change them at any time (a fade, a water). That makes another picture then */
+static void             look_at_codes(texture *t)
+{
+    unsigned int        sum = 1, color = 0;
+    int                 priority;
+
+    if (t->looked == frame_number)
+        return;
+    t->looked = frame_number;
+    if (t->code_count > CODES)
+        sum = 0;
+    for (int k = 0; k < t->code_count && sum != 0; ++k)
+        sum = pc_vdp2_sprite_color(t->codes[k], &color, &priority) ? (sum * 31 + (color & 0xFFFFFF)) | 1 : 0;
+    if (sum == t->shown)
+        return;
+    t->shown = sum;
+    t->since = frame_number;
+    t->version = ++versions;
+}
+
+_Bool                   pc_solid_colors(const pc_vdp1_command *c, pc_solid_picture *to)
+{
+    texture * const     t = texture_of(c);
+
+    if (t == NULL)
+        return false;
+    if (!t->of_rgb)
+        look_at_codes(t);
+    if (frame_number - t->since < STEADY || (!t->of_rgb && t->shown == 0))
+        return false;
+    *to = (pc_solid_picture){(int)(t - textures), t->version, t->width, t->height, t->of_rgb};
+    return true;
+}
+
+void                    pc_solid_write(const pc_solid_picture *from, unsigned int *to, int stride)
+{
+    const texture * const t = &textures[from->number];
+
+    for (int j = 0; j < t->height; ++j)
+        for (int i = 0; i < t->width; ++i)
+        {
+            const unsigned int texel = t->texels[j * t->width + i];
+            unsigned int color = texel;
+            int         priority;
+
+            if (!(texel & TEXEL_RGB) && (texel & TEXEL_DRAWN))
+                pc_vdp2_sprite_color(t->numbers[j * t->width + i], &color, &priority);
+            to[j * stride + i] = (texel & TEXEL_DRAWN) ? 0xFF000000u | (color & 0xFFFFFF) : 0;
+        }
+}
+
+/* A cloud of the Saturn has fewer and fewer dots toward its sides: how many there are alone, a dot drawn or a hole, for one drawn */
+#define ALONE           3           // of its 4 neighbors aren't as it is
+
+float                   pc_solid_scattered(const pc_vdp1_command *c)
+{
+    texture * const     t = texture_of(c);
+    int                 alone = 0, drawn = 0;
+
+    if (t == NULL || t->scattered >= 0)
+        return t == NULL ? 0 : t->scattered;
+    for (int at = 0; at < t->width * t->height; ++at)
+    {
+        const int       x = at % t->width, y = at / t->width;
+        const unsigned int here = t->texels[at] & TEXEL_DRAWN;
+        const int       others = (x > 0 && (t->texels[at - 1] & TEXEL_DRAWN) != here) + (x < t->width - 1 && (t->texels[at + 1] & TEXEL_DRAWN) != here) +
+                                 (y > 0 && (t->texels[at - t->width] & TEXEL_DRAWN) != here) + (y < t->height - 1 && (t->texels[at + t->width] & TEXEL_DRAWN) != here);
+
+        drawn += here != 0;
+        alone += others >= ALONE;
+    }
+    t->scattered = drawn > 0 ? (float)alone / (float)drawn : 0;
+    return t->scattered;
 }
 
 /* A command with a number: what it is, or -1. x, y: the origin of the coordinates */

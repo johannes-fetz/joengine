@@ -244,11 +244,11 @@ void                    pc_effects(pc_vdp1_frame *f)
 {
     const bool          can = !f->on_card && !f->bytes && !f->dense && !f->turned && !pc_mode.fine && !pc_mode.interlace;
 
-    if (can && pc_set.precise_3d)
+    if (can && pc_set.precise_3d && !pc_set.wireframe)
         mend_holes(f);
-    if (can && pc_set.soft_shadows && !pc_no_light)
+    if (can && pc_set.soft_shadows && !pc_no_light && !pc_set.wireframe)
         pc_parallel(shadows, f);
-    pc_glows = can && pc_set.glow && !pc_no_light;
+    pc_glows = can && pc_set.glow && !pc_no_light && !pc_set.wireframe;
     if (!pc_glows)
         return;
     pc_parallel(find_bright, f);

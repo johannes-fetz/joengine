@@ -5152,6 +5152,7 @@ void			                jo_vdp2_set_nbg2_8bits_font(jo_img_8bits *img, char *mapp
     jo_vdp2_set_font(&nbg2_font, mapping, palette_id);
     __jo_set_nbg2_8bits_image(img, vertical_flip);
     nbg2_font.map_offset = JO_VDP2_CELL_TO_MAP_OFFSET(nbg2_cell);
+    __jo_pc_text_font(2, nbg2_cell, mapping);
     jo_nbg2_clear();
     if (enabled)
     {
@@ -5209,6 +5210,7 @@ void			                jo_vdp2_set_nbg3_8bits_font(jo_img_8bits *img, char *mapp
     jo_vdp2_set_font(&nbg3_font, mapping, palette_id);
     __jo_set_nbg3_8bits_image(img, vertical_flip);
     nbg3_font.map_offset = JO_VDP2_CELL_TO_MAP_OFFSET(nbg3_cell);
+    __jo_pc_text_font(3, nbg3_cell, mapping);
     jo_nbg3_clear();
     if (enabled)
     {

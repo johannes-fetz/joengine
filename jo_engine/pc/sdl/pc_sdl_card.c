@@ -48,9 +48,9 @@ static struct { FUNCTIONS(MEMBER) FIRST_FUNCTIONS(FIRST_MEMBER) } gl;
 /*
 ** The programs of the card. The places of the textures
 */
-enum { VRAM, COMMANDS, NUMBERS, COLOR, NUMBER, VEIL, DEPTH, LIGHT, EMPTY, CHANGE, ONE, TWO, THREE, FOUR, MEMORY, PALETTE, PLACES, SEEN, LAYER_COLOR, LAYER_NUMBER, SUN_SEES, SHIFTS, LAMPS_SEE, AIRS, LETTERS, UNITS };
+enum { VRAM, COMMANDS, NUMBERS, COLOR, NUMBER, VEIL, DEPTH, LIGHT, EMPTY, CHANGE, ONE, TWO, THREE, FOUR, MEMORY, PALETTE, PLACES, SEEN, LAYER_COLOR, LAYER_NUMBER, SUN_SEES, SHIFTS, LAMPS_SEE, AIRS, LETTERS, ATLAS, UNITS };
 static const char * const unit_names[UNITS] = {"vram", "commands", "numbers", "color_of", "number_of", "veil_of", "depth_of", "light_of", "empty", "change",
-                                               "one", "two", "three", "four", "memory", "palette", "places", "seen", "layer_color", "layer_number", "sun_sees", "shifts", "lamps_see", "airs", "letters"};
+                                               "one", "two", "three", "four", "memory", "palette", "places", "seen", "layer_color", "layer_number", "sun_sees", "shifts", "lamps_see", "airs", "letters", "atlas"};
 #define VRAM_WIDTH      1024
 #define VRAM_HEIGHT     256
 #define VRAM_TEXEL      2           // bytes
@@ -150,209 +150,282 @@ static const char       lamp_vertex[] = VERSION
     "  return vec4(clamp(sum.rgb / sum.a, low, high), clamp(sum.a / all, 0.0, 1.0));\n" \
     "}\n"
 
+/* The letters of the font of the engine, kept as how far each dot is from their outline. in_cell(): how far the place p of a cell of 8 x 8 dots
+   is inside its letter, in the dots they are kept in */
+#define LETTERS_IN_A_ROW 16
+#define LETTERS_FIRST   32
+#define LETTERS_ROWS    6
+#define LETTERS_WIDTH   (LETTERS_IN_A_ROW * PC_TEXT_LETTER_SIDE)
+#define LETTERS_HEIGHT  (LETTERS_ROWS * PC_TEXT_LETTER_SIDE)
+#define SHADES_AT       (LETTERS_HEIGHT + PC_TEXT_LAYERS * PC_TEXT_LINES)
+#define TEXT_ROWS       (SHADES_AT + PC_TEXT_SHADES)       // the letters, the cells of the text, its shades
+#define PC_LETTER_OTHER 'z'         // takes the place of the backslash
+#define NUMBER_TEXT(N) NUMBER_TEXT_OF(N)
+#define NUMBER_TEXT_OF(N) #N
+#define LETTERS_OF_FONT \
+    "uniform sampler2D letters;\n" \
+    "const int side = " NUMBER_TEXT(PC_TEXT_LETTER_SIDE) ", in_a_row = 16, first_letter = 32; const float reach = " NUMBER_TEXT(PC_TEXT_LETTER_REACH) ".0, dot_size = " NUMBER_TEXT(PC_TEXT_LETTER_DOT) ".0, around_it = " NUMBER_TEXT(PC_TEXT_LETTER_AROUND) ".0;\n" \
+    "float outline(int letter, vec2 p) {\n" \
+    "  if (any(lessThan(p, vec2(0.5))) || any(greaterThan(p, vec2(float(side) - 0.5)))) return -reach;\n" \
+    "  ivec2 at = ivec2((letter - first_letter) % in_a_row, (letter - first_letter) / in_a_row) * side; vec2 q = p - 0.5, f = fract(q); ivec2 b = at + ivec2(floor(q));\n" \
+    "  return (mix(mix(texelFetch(letters, b, 0).r, texelFetch(letters, b + ivec2(1, 0), 0).r, f.x), mix(texelFetch(letters, b + ivec2(0, 1), 0).r, texelFetch(letters, b + 1, 0).r, f.x), f.y) * 2.0 - 1.0) * reach;\n" \
+    "}\n" \
+    "float in_cell(int letter, vec2 p) { return outline(letter, p * dot_size + around_it); }\n"
+
 /* As texel() and plot() of pc_vdp1.c. A number: 2 bytes; a color of RGB has its top bit, and 0.5 in alpha, for the mix */
-static const char       draw_fragment[] = VERSION
-    "#extension GL_ARB_sample_shading : enable\n"
-    "in vec2 at; in vec3 lit; in float far; flat in int number;\n"
-    "uniform isampler2D commands; uniform usampler2D vram, numbers; uniform int kind, fine, eyes, samples, of_bytes, smooth_screens, details, adding; uniform float scale; uniform vec4 water, view; uniform vec2 size;\n"
-    "layout(location = 0) out vec4 out_color; layout(location = 1) out vec2 out_number; layout(location = 2) out vec4 out_veil;\n"
-    "layout(location = 3) out float out_depth; layout(location = 4) out vec4 out_light;\n"
-         // (2 bytes in a texel, the addresses of the VDP1 are even)
-    "uvec2 pair(uint a) { a &= 0x7FFFFu; return texelFetch(vram, ivec2(a >> 1 & 1023u, a >> 11), 0).rg; }\n"
-    "uint read8(uint a) { uvec2 p = pair(a); return (a & 1u) != 0u ? p.y : p.x; }\n"
-    "uint read16(uint a) { uvec2 p = pair(a); return p.x << 8 | p.y; }\n"
-    "vec3 rgb(uint c) { return vec3(float(c & 31u), float(c >> 5 & 31u), float(c >> 10 & 31u)) * 8.0 / 255.0; }\n"
-    "uint kept() { return of_bytes != 0 ? 0xFFu : 0xFFFFu; }\n"
-    "ivec4 t; uint pmod; int width, height, tiles = 0, step_of; ivec2 one_tile;\n"
-    "bool texel(ivec2 p, out uint c) {\n"
-    "  p = clamp(p, ivec2(0), ivec2(width - 1, height - 1));\n"
-    "  uint mode = pmod >> 3 & 7u, i = uint(p.y * width + p.x), v; bool clear = (pmod & 0x40u) == 0u, ends = (pmod & 0x80u) == 0u; uint from = uint(t.x);\n"
-         // a picture in tiles, one after the other: see PC_CARD_SHINY
-    "  if (tiles > 0) { ivec2 q = p / one_tile; p -= q * one_tile; from += uint((q.y * tiles + q.x) * step_of); i = uint(p.y * one_tile.x + p.x); }\n"
-    "  c = 0u;\n"
-    "  if (mode < 2u) {\n"
-    "    v = read8(from + (i >> 1)); v = (i & 1u) != 0u ? v & 15u : v >> 4;\n"
-    "    if ((clear && v == 0u) || (ends && v == 15u)) return false;\n"
-    "    c = mode == 0u ? (uint(t.w) & 0xFFF0u) | v : read16(uint(t.w) * 8u + v * 2u) & kept(); return true;\n"
-    "  }\n"
-    "  if (mode < 5u) {\n"
-    "    v = read8(from + i);\n"
-    "    if ((clear && v == 0u) || (ends && v == 255u)) return false;\n"
-    "    uint mask = mode == 2u ? 63u : mode == 3u ? 127u : 255u; c = (uint(t.w) & (0xFFFFu ^ mask)) | (v & mask); return true;\n"
-    "  }\n"
-    "  c = read16(from + i * 2u); if ((clear && (c & 0xC000u) == 0u) || (ends && c == 0x7FFFu)) return false; c &= kept(); return true;\n"
+#define DRAW_FRAGMENT(SORT) VERSION \
+    "#extension GL_ARB_sample_shading : enable\n" SORT DRAW_BODY
+#define DRAW_BODY \
+    "in vec2 at; in vec3 lit; in float far; flat in int number;\n" \
+    "\n#ifdef PLAIN\nconst int kind = 0, eyes = 0, adding = 0;\n#else\nuniform int kind, eyes, adding;\n#endif\n" \
+    "uniform sampler2D atlas; uniform isampler2D commands; uniform usampler2D vram, numbers; uniform int fine, samples, of_bytes, smooth_screens, details; uniform float scale; uniform vec4 water, view; uniform vec2 size;\n" \
+    "layout(location = 0) out vec4 out_color; layout(location = 1) out vec2 out_number; layout(location = 2) out vec4 out_veil;\n" \
+    "layout(location = 3) out float out_depth; layout(location = 4) out vec4 out_light;\n" \
+         /* (2 bytes in a texel, the addresses of the VDP1 are even) */ \
+    "uvec2 pair(uint a) { a &= 0x7FFFFu; return texelFetch(vram, ivec2(a >> 1 & 1023u, a >> 11), 0).rg; }\n" \
+    "uint read8(uint a) { uvec2 p = pair(a); return (a & 1u) != 0u ? p.y : p.x; }\n" \
+    "uint read16(uint a) { uvec2 p = pair(a); return p.x << 8 | p.y; }\n" \
+    "vec3 rgb(uint c) { return vec3(float(c & 31u), float(c >> 5 & 31u), float(c >> 10 & 31u)) * 8.0 / 255.0; }\n" \
+    "uint kept() { return of_bytes != 0 ? 0xFFu : 0xFFFFu; }\n" \
+    "ivec4 t; uint pmod; int width, height, tiles = 0, step_of, light_on = 0; ivec2 one_tile, corner; bool decoded = false, numbered = false;\n#ifdef PLAIN\nconst int allowed = 8343;\n#else\nconst int allowed = 0xFFFF;\n#endif\n" \
+    "bool texel(ivec2 p, out uint c) {\n" \
+    "  p = clamp(p, ivec2(0), ivec2(width - 1, height - 1));\n" \
+    "  if (decoded) { vec4 d = texelFetch(atlas, corner + p, 0); uvec3 n = uvec3(d.rgb * 31.875 + 0.5); c = 0x8000u | n.x | n.y << 5 | n.z << 10; return d.a > 0.5; }\n" \
+    "\n#ifdef PLAIN\n  c = 0u; return false;\n#else\n" \
+    "  uint mode = pmod >> 3 & 7u, i = uint(p.y * width + p.x), v; bool clear = (pmod & 0x40u) == 0u, ends = (pmod & 0x80u) == 0u; uint from = uint(t.x);\n" \
+         /* a picture in tiles, one after the other: see PC_CARD_SHINY */ \
+    "  if (tiles > 0) { ivec2 q = p / one_tile; p -= q * one_tile; from += uint((q.y * tiles + q.x) * step_of); i = uint(p.y * one_tile.x + p.x); }\n" \
+    "  c = 0u;\n" \
+    "  if (mode < 2u) {\n" \
+    "    v = read8(from + (i >> 1)); v = (i & 1u) != 0u ? v & 15u : v >> 4;\n" \
+    "    if ((clear && v == 0u) || (ends && v == 15u)) return false;\n" \
+    "    c = mode == 0u ? (uint(t.w) & 0xFFF0u) | v : read16(uint(t.w) * 8u + v * 2u) & kept(); return true;\n" \
+    "  }\n" \
+    "  if (mode < 5u) {\n" \
+    "    v = read8(from + i);\n" \
+    "    if ((clear && v == 0u) || (ends && v == 255u)) return false;\n" \
+    "    uint mask = mode == 2u ? 63u : mode == 3u ? 127u : 255u; c = (uint(t.w) & (0xFFFFu ^ mask)) | (v & mask); return true;\n" \
+    "  }\n" \
+    "  c = read16(from + i * 2u); if ((clear && (c & 0xC000u) == 0u) || (ends && c == 0x7FFFu)) return false; c &= kept(); return true;\n" \
+    "\n#endif\n" \
+    "}\n" \
+         /* a color of a palette too: a number of the frame buffer, as the VDP2 shows it */ \
+    "uint known = 0u;\n" \
+    "vec3 color_of_texel(uint c) { if ((c & 0x8000u) != 0u) return rgb(c); known = c; uint n = texelFetch(numbers, ivec2(c & 255u, c >> 8), 0).r; return vec3(float(n >> 16 & 255u), float(n >> 8 & 255u), float(n & 255u)) / 255.0; }\n" \
+    "void smooth_add(vec2 p, inout vec4 sum) {\n"        /* four texels as one; one that isn't drawn leaves its part to the others */ \
+    "  if (decoded || (numbered && known != 0u)) { sum += textureLod(atlas, (vec2(corner) + clamp(p, vec2(0.5), vec2(width, height) - 0.5)) / " NUMBER_TEXT(PC_ATLAS_SIDE) ".0, 0.0); return; }\n" \
+    "  vec2 q = p - 0.5, f = fract(q); ivec2 b = ivec2(floor(q)); uint c;\n" \
+    "  if (texel(b, c)) sum += vec4(color_of_texel(c), 1.0) * (1.0 - f.x) * (1.0 - f.y);\n" \
+    "  if (texel(b + ivec2(1, 0), c)) sum += vec4(color_of_texel(c), 1.0) * f.x * (1.0 - f.y);\n" \
+    "  if (texel(b + ivec2(0, 1), c)) sum += vec4(color_of_texel(c), 1.0) * (1.0 - f.x) * f.y;\n" \
+    "  if (texel(b + ivec2(1, 1), c)) sum += vec4(color_of_texel(c), 1.0) * f.x * f.y;\n" \
+    "}\n" \
+         /* the same with 16 texels, rounder: a halo, a shadow */ \
+    "vec4 parts(float f) { vec4 n = vec4(1.0, 2.0, 3.0, 4.0) - f, c = n * n * n; float a = c.x, b = c.y - 4.0 * c.x, d = c.z - 4.0 * c.y + 6.0 * c.x; return vec4(a, b, d, 6.0 - a - b - d) / 6.0; }\n" \
+    "vec4 softest(vec2 p) {\n" \
+    "  vec2 q = p - 0.5, f = fract(q); ivec2 b = ivec2(floor(q)); vec4 across = parts(f.x), down = parts(f.y), sum = vec4(0.0); uint c;\n" \
+    "  for (int j = 0; j < 4; ++j) for (int i = 0; i < 4; ++i) { ivec2 o = b + ivec2(i, j) - 1; if (all(greaterThanEqual(o, ivec2(0))) && o.x < width && o.y < height && texel(o, c)) sum += vec4(color_of_texel(c), 1.0) * across[i] * down[j]; }\n" \
+    "  return sum;\n" \
+    "}\n" \
+         /* a halo, a flame of a layer of lights: what isn't drawn is black, no light has an outline. The 32 levels of a color make rings when it */ \
+         /* fades slowly: the texels around that differ by a level or so are one with it */ \
+    "vec4 light_of(vec2 p) {\n" \
+    "  vec4 here = softest(p), sum = here * 0.3; float weight = 0.3; vec2 q = p - 0.5, f = fract(q); ivec2 b = ivec2(floor(q)); uint c;\n" \
+    "  for (int j = -3; j <= 4; ++j) for (int i = -3; i <= 4; ++i) {\n" \
+    "    vec2 d = vec2(i, j) - f; float near = max(1.0 - dot(d, d) / 14.0, 0.0); ivec2 o = b + ivec2(i, j); if (near <= 0.0) continue;\n" \
+    "    vec4 one = all(greaterThanEqual(o, ivec2(0))) && o.x < width && o.y < height && texel(o, c) ? vec4(rgb(c), 1.0) : vec4(0.0); vec3 apart = abs(one.rgb - here.rgb);\n" \
+    "    float w = near * near * (1.0 - smoothstep(0.03, 0.07, max(apart.r, max(apart.g, apart.b)))); sum += one * w; weight += w;\n" \
+    "  }\n" \
+    "  return sum / weight;\n" \
+    "}\n" \
+         /* the outline of a leaf, of a trunk: a curve through its big texels, not the stairs that they make. How much of the dot is in it */ \
+    "float inside_of(vec2 p, vec2 dx, vec2 dy) {\n" \
+    "  vec2 q = p - 0.5, f = fract(q); ivec2 b = ivec2(floor(q)); vec4 across = parts(f.x), down = parts(f.y), next_x = parts(max(f.x - 0.05, 0.0)), next_y = parts(max(f.y - 0.05, 0.0)), last_x = parts(min(f.x + 0.05, 1.0)), last_y = parts(min(f.y + 0.05, 1.0));\n" \
+    "  float all = 0.0; vec2 slope = vec2(0.0); uint c;\n" \
+    "  for (int j = 0; j < 4; ++j) for (int i = 0; i < 4; ++i) if (texel(b + ivec2(i, j) - 1, c)) { all += across[i] * down[j]; slope += vec2((last_x[i] - next_x[i]) * down[j], across[i] * (last_y[j] - next_y[j])); }\n" \
+    "  slope /= vec2(min(f.x + 0.05, 1.0) - max(f.x - 0.05, 0.0), min(f.y + 0.05, 1.0) - max(f.y - 0.05, 0.0));\n" \
+    "  return (all - 0.42) / max(length(vec2(dot(slope, dx), dot(slope, dy))), 0.01) + 0.5;\n" \
+    "}\n" \
+         /* a color of the frame buffer: RGB, or a number, then as the VDP2 shows it */ \
+    "vec4 dot_of(ivec2 p) {\n" \
+    "  if ((decoded || numbered) && all(greaterThanEqual(p, ivec2(0))) && p.x < width && p.y < height) return texelFetch(atlas, corner + p, 0);\n" \
+    "  uint c; if (any(lessThan(p, ivec2(0))) || p.x >= width || p.y >= height || !texel(p, c)) return vec4(0.0); if ((c & 0x8000u) != 0u) return vec4(rgb(c), 1.0);\n" \
+    "  uint n = texelFetch(numbers, ivec2(c & 255u, c >> 8), 0).r; return vec4(float(n >> 16 & 255u), float(n >> 8 & 255u), float(n & 255u), 255.0) / 255.0;\n" \
+    "}\n" \
+    ROUNDED \
+    "vec4 dot_inside(ivec2 p) { return dot_of(clamp(p, ivec2(0), ivec2(width, height) - 1)); }\n" \
+    FINER("dot_inside") \
+         /* a sprite: its colors between its dots, when they are of the same sort. The nearest one that is drawn tells the number. Its sides */ \
+         /* go on over the end of the picture: another sprite can be beside it */ \
+    "bool is_fine(vec2 p, inout uint c) {\n" \
+    "  if (kind == 3) return false; vec2 q = p - 0.5, f = fract(q); ivec2 b = ivec2(floor(q)); float most = -1.0; uint d, sort = 99u;\n" \
+    "  for (int k = 0; k < 4; ++k) {\n" \
+    "    if (!texel(b + ivec2(k & 1, k >> 1), d)) continue; uint own = (d & 0x8000u) != 0u ? 98u : texelFetch(numbers, ivec2(d & 255u, d >> 8), 0).r >> 24; if (sort != 99u && own != sort) return false; sort = own;\n" \
+    "    float w = ((k & 1) == 0 ? 1.0 - f.x : f.x) * (k < 2 ? 1.0 - f.y : f.y); if (w > most) { most = w; c = d; }\n" \
+    "  }\n" \
+    "  return sort != 99u && (sort == 98u || (kind == 0 && (pmod & 4u) == 0u && sort < 15u));\n" \
+    "}\n" \
+         /* a texture seen from near: between its texels as finer() does, and a grain smaller than them, as strong as they differ from each */ \
+         /* other: a wood, a sand, a wall have one, a paint has none, the outline of a letter neither */ \
+    "float chance(vec2 i) { vec3 q = fract(vec3(i.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }\n" \
+    "float bumps(vec2 p) { vec2 i = floor(p), f = p - i; f *= f * (3.0 - 2.0 * f); return mix(mix(chance(i), chance(i + vec2(1.0, 0.0)), f.x), mix(chance(i + vec2(0.0, 1.0)), chance(i + 1.0), f.x), f.y) - 0.5; }\n" \
+    "vec3 detailed(vec2 p, float size, vec3 plain) {\n" \
+    "  vec4 seen = finer(p); if (seen.a < 0.5) return plain; vec2 f = fract(p - 0.5); vec4 across = parts(f.x), down = parts(f.y); float all = 0.0, mean = 0.0, squares = 0.0;\n" \
+    "  for (int n = 0; n < 16; ++n) { float w = across[n & 3] * down[n >> 2] * around[n].a, l = dot(around[n].rgb, vec3(0.299, 0.587, 0.114)); all += w; mean += w * l; squares += w * l * l; }\n" \
+    "  mean /= all; float differ = sqrt(max(squares / all - mean * mean, 0.0)), strong = min(differ / max(mean, 0.05), 0.2) * (1.0 - smoothstep(0.12, 0.25, differ)), grain = 0.0;\n" \
+    "  const vec3 sorts[3] = vec3[3](vec3(2.0, 0.7, 1.0), vec3(4.3, -1.1, 0.8), vec3(8.9, 2.0, 0.6));\n"        /* (how many in a texel, their turn, how much) */ \
+    "  for (int k = 0; k < 3; ++k) { vec3 o = sorts[k]; vec2 a = vec2(cos(o.y), sin(o.y)) * o.x; grain += bumps(vec2(p.x * a.x - p.y * a.y, p.x * a.y + p.y * a.x) + 100.0 * float(k + 1)) * o.z * (1.0 - smoothstep(0.35, 0.7, size * o.x)); }\n" \
+    "  return mix(clamp(seen.rgb * (1.0 + grain * strong * 1.6), 0.0, 1.0), plain, smoothstep(0.35, 0.7, size));\n" \
+    "}\n" \
+    LETTERS_OF_FONT \
+    "void main() {\n" \
+    "\n#ifdef GL_ARB_sample_shading\n" \
+    "  gl_SampleMask[0] = -1;\n" \
+    "\n#endif\n" \
+    "  t = texelFetch(commands, ivec2(number * 4 % 1024, number * 4 / 1024), 0);\n" \
+    "  pmod = uint(t.z) & 0xFFFFu; int flags = t.z >> 16 & allowed; width = t.y & 0xFFFF; height = t.y >> 16;\n" \
+    "  if ((flags & 24576) != 0) { ivec2 more = texelFetch(commands, ivec2(number * 4 % 1024 + 3, number * 4 / 1024), 0).zw; int of = more.y; decoded = (flags & 8192) != 0; light_on = decoded ? more.x : 0; numbered = !decoded; corner = ivec2(of & 0xFFFF, of >> 16); }\n" \
+    "  if ((flags & 512) != 0) { ivec4 more = texelFetch(commands, ivec2(number * 4 % 1024 + 3, number * 4 / 1024), 0); one_tile = ivec2(width, height); tiles = more.z; step_of = more.w; width *= tiles; height *= tiles; }\n" \
+    "  vec2 dx = dFdx(at), dy = dFdy(at); uint c = uint(t.w); float there = 1.0; vec4 sum = vec4(0.0); bool smoothed = false, in_palette = false; float covered = 1.0;\n" \
+         /* the sides alone: how far the nearest one is, in dots of the picture */ \
+    "\n#ifndef PLAIN\n" \
+    "  if ((flags & 32768) != 0) {\n" \
+    "    vec2 each = vec2(length(vec2(dx.x, dy.x)), length(vec2(dx.y, dy.y))), away = min(at, 1.0 - at) / max(each, vec2(0.000001));\n" \
+    "    float inside = max(scale * 0.35, 1.3) - min(away.x, away.y) + 0.5; if (inside <= (samples > 1 ? 0.5 / float(samples) : 0.5)) discard;\n" \
+    "\n#ifdef GL_ARB_sample_shading\n" \
+    "    if (samples > 1 && inside < 1.0) gl_SampleMask[0] = (1 << int(inside * float(samples) + 0.5)) - 1;\n" \
+    "\n#endif\n" \
+    "  }\n" \
+         /* a letter of the font of the engine: its color is the one of a dot of the sprite */ \
+    "  if ((flags & 2048) != 0) {\n" \
+    "    ivec4 more = texelFetch(commands, ivec2(number * 4 % 1024 + 3, number * 4 / 1024), 0); int other = more.z >> 8 & 3; vec2 move = vec2(0.0), grow = vec2(1.0);\n" \
+    "    if (more.x != 0) { move = (vec2(more.x & 255, more.x >> 8 & 255) - 128.0) / 16.0; grow = vec2(more.x >> 16 & 255, more.x >> 24 & 255) / 128.0; }\n" \
+    "    vec2 p = at * grow + move, ex = dx * grow, ey = dy * grow; float fine_dot = dot_size * max(sqrt(max(dot(ex, ex), dot(ey, ey))), 0.0001), weight = float(more.z >> 11 & 7) * 0.5, d = in_cell(more.z & 255, p);\n" \
+    "    float inside = d <= -reach ? 0.0 : (d + weight) / fine_dot + 0.5, all_of_it = inside;\n" \
+             /* the border of a font of the game, or its shadow: a dot to the right and under */ \
+    "    if (other == 1 && d > -reach) all_of_it = max(inside, (d + 3.0) / fine_dot + 0.5);\n" \
+    "    if (other == 2) { float under = in_cell(more.z & 255, p - grow); if (under > -reach) all_of_it = max(inside, (under + weight) / fine_dot + 0.5); }\n" \
+    "    if (all_of_it <= (samples > 1 ? 0.5 / float(samples) : 0.5)) discard;\n" \
+    "\n#ifdef GL_ARB_sample_shading\n" \
+    "    if (samples > 1 && all_of_it < 1.0) gl_SampleMask[0] = (1 << int(all_of_it * float(samples) + 0.5)) - 1;\n" \
+    "\n#endif\n" \
+    "    int lit_dot = more.w & 4095, other_dot = more.w >> 12; uint o = 0u; if (other != 0) texel(ivec2(other_dot % width, other_dot / width), o);\n" \
+    "    texel(ivec2(lit_dot % width, lit_dot / width), c); vec3 own = rgb(c);\n" \
+             /* its shades: of the first dot of the letter in the rows over and under */ \
+    "    if ((more.z >> 10 & 1) != 0) {\n" \
+    "      float row = clamp(at.y - 0.5, 0.0, float(height - 1)); uint two_rows[2] = uint[2](c, c);\n" \
+    "      for (int k = 0; k < 2; ++k) { bool found = false; for (int far_row = 0; far_row < height && !found; ++far_row) for (int way = -1; way < 2 && !found; way += 2) { int y = int(row) + k + far_row * way; if (y >= 0 && y < height) for (int x = 0; x < width && !found; ++x) { uint one = 0u; if (texel(ivec2(x, y), one) && (other == 0 || one != o)) { found = true; two_rows[k] = one; } } } }\n" \
+    "      c = two_rows[fract(row) < 0.5 ? 0 : 1]; own = mix(rgb(two_rows[0]), rgb(two_rows[1]), fract(row));\n" \
+    "    }\n" \
+    "    if ((c & 0x8000u) != 0u && (other == 0 || (o & 0x8000u) != 0u)) { sum = vec4(other == 0 ? own : mix(rgb(o), own, clamp(inside, 0.0, 1.0)), 1.0); smoothed = true; c = 0x8000u; }\n" \
+    "    else if (other != 0 && inside < 0.5) c = o;\n" \
+    "  } else\n#endif\n  if ((flags & 1) != 0) {\n" \
+    "    bool drawn = texel(ivec2(floor(at)), c);\n" \
+    "    uint mode = pmod >> 3 & 7u; if (numbered && drawn && (c & 0x8000u) == 0u) known = c;\n" \
+    "    if (kind == 3 && ((flags & 4192) != 0 || (flags & 6) == 6)) { sum = softest(at); there = sum.a; if (there < 0.002) discard; smoothed = true; if (known == 0u) c = 0x8000u; else { c = known; in_palette = true; } }\n"      /* (their sides: little by little) */ \
+    "    else if (adding != 0 && kind == 0 && (flags & 4) != 0 && (mode == 1u || mode >= 5u) && !(drawn && (c & 0x8000u) == 0u)) {\n" \
+    "      float size_of = sqrt(max(dot(dx, dx), dot(dy, dy)));\n" \
+    "      if (size_of < 1.0) sum = light_of(at);\n" \
+    "      else { int one_way = int(min(ceil(size_of), 6.0)); for (int i = 0; i < one_way * one_way; ++i) { vec2 o = (vec2(i % one_way, i / one_way) + 0.5) / float(one_way) - 0.5; smooth_add(at + dx * o.x + dy * o.y, sum); } sum /= float(one_way * one_way); }\n" \
+    "      if (sum.a < 0.002) discard; covered = sum.a; sum.a = 1.0; smoothed = true; c = 0x8000u;\n" \
+    "    } else if ((flags & 4) != 0 && (mode == 1u || mode >= 5u || ((pmod & 4u) == 0u && kind == 0))) {\n" \
+             /* a texture seen from the side: several texels along the way it is squeezed */ \
+    "      bool along = dot(dx, dx) > dot(dy, dy); vec2 way = along ? dx : dy, across = along ? dy : dx; int one_way = int(clamp(ceil(length(way)), 1.0, 6.0)), other_way = int(clamp(ceil(length(across) * 0.8), 1.0, 5.0)), taps = one_way * other_way;\n" \
+    "      for (int i = 0; i < taps; ++i) smooth_add(at + way * ((float(i % one_way) + 0.5) / float(one_way) - 0.5) + across * ((float(i / one_way) + 0.5) / float(other_way) - 0.5), sum);\n" \
+    "      if (sum.a < 0.999 * float(taps)) {\n" \
+    "        bool big = max(dot(dx, dx), dot(dy, dy)) < 0.6; float inside = sum.a == 0.0 ? 0.0 : big ? inside_of(at, dx, dy) : sum.a / float(taps);\n" \
+    "        if (inside <= (samples > 1 ? 0.5 / float(samples) : 0.5)) discard;\n" \
+    "\n#ifdef GL_ARB_sample_shading\n" \
+    "        if (samples > 1) gl_SampleMask[0] = (1 << int(clamp(inside, 0.0, 1.0) * float(samples) + 0.5)) - 1;\n" \
+    "\n#endif\n" \
+    "      }\n" \
+    "      float near_size = sqrt(max(dot(dx, dx), dot(dy, dy))); if (details != 0 && tiles == 0 && near_size < 0.7 && sum.a > 0.0) sum = vec4(detailed(at, near_size, sum.rgb / sum.a), 1.0);\n" \
+    "      if (known != 0u && !(drawn && (c & 0x8000u) != 0u)) { if (kind == 0 && (pmod & 4u) == 0u) { smoothed = in_palette = true; c = known; } else if (!drawn) { smoothed = true; c = 0x8000u; } }\n" \
+    "      else if (drawn ? (c & 0x8000u) != 0u : true) { smoothed = true; c = 0x8000u; }\n" \
+    "    }\n#ifndef PLAIN\n" \
+    "    else if ((flags & 8) != 0 && smooth_screens > 1 && max(dot(dx, dx), dot(dy, dy)) < 0.6 && is_fine(at, c)) {\n" \
+    "      sum = finer(at); float inside = (sum.a - 0.5) / sqrt(max(max(dot(dx, dx), dot(dy, dy)), 0.0001)) + 0.5; if (inside <= (samples > 1 ? 0.5 / float(samples) : 0.5)) discard;\n" \
+    "\n#ifdef GL_ARB_sample_shading\n" \
+    "      if (samples > 1 && inside < 1.0) gl_SampleMask[0] = (1 << int(inside * float(samples) + 0.5)) - 1;\n" \
+    "\n#endif\n" \
+    "      sum.a = 1.0; smoothed = true; if ((c & 0x8000u) != 0u) c = 0x8000u; else in_palette = true;\n" \
+    "    } else if ((flags & 8) != 0 && max(dot(dx, dx), dot(dy, dy)) < 0.6) {\n" \
+             /* a sprite made bigger: a color of RGB can be between two, a number is one or the other */ \
+    "      ivec2 e = clamp(ivec2(floor(at)), ivec2(0), ivec2(width, height) - 1), o; uint d = 0u; float w = rounded(e, at - vec2(e), sqrt(max(dot(dx, dx), dot(dy, dy))) * 0.7, o);\n" \
+    "      if (w > 0.0) {\n" \
+    "        bool there = !any(lessThan(o, ivec2(0))) && o.x < width && o.y < height && texel(o, d);\n" \
+    "        if (drawn && there && (c & d & 0x8000u) != 0u) { smoothed = true; sum = vec4(mix(rgb(c), rgb(d), w), 1.0); }\n" \
+    "        else if (w >= 0.5) { drawn = there; c = d; }\n" \
+    "      }\n" \
+    "      if (!drawn) discard;\n" \
+    "    }\n#endif\n    else if (!drawn) discard;\n" \
+    "  }\n" \
+    "\n#ifdef SHADOW\n  return;\n#endif\n" \
+    "  if ((pmod & 0x600u) == 0x600u) {\n" \
+    "    ivec4 user = texelFetch(commands, ivec2(number * 4 % 1024 + 2, number * 4 / 1024), 0); vec2 dot_at = gl_FragCoord.xy / scale;\n" \
+    "    if (all(greaterThanEqual(dot_at, vec2(user.xy))) && all(lessThan(dot_at, vec2(user.zw)))) discard;\n" \
+    "  }\n" \
+    "  if ((pmod & 0x100u) != 0u && kind != 3) { ivec2 o = ivec2(gl_FragCoord.xy / scale); if (((o.x ^ o.y) & 1) != 0) discard; }\n" \
+    "  bool is_rgb = (c & 0x8000u) != 0u; vec3 color = smoothed ? sum.rgb / sum.a : is_rgb ? rgb(c) : vec3(0.0);\n" \
+    "  if (light_on != 0) color *= vec3(float(light_on & 1023), float(light_on >> 10 & 1023), float(light_on >> 20 & 1023)) / " NUMBER_TEXT(PC_ATLAS_LIGHT) ".0;\n" \
+    "  if ((pmod & 4u) != 0u) {\n" \
+    "    if (is_rgb) color = clamp(color + lit * covered * 8.0 / 255.0, 0.0, 248.0 / 255.0);\n" \
+    "    uvec3 n = uvec3(clamp(ivec3(uvec3(c, c >> 5, c >> 10) & 31u) + ivec3(floor(lit + 16.0)) - 16, 0, 31)); c = (c & 0x8000u) | n.x | n.y << 5 | n.z << 10;\n" \
+    "  }\n" \
+    "  if (fine == 0) color = floor(color * 255.0 / 8.0 + 0.01) * 8.0 / 255.0;\n" \
+    "  if ((pmod & 3u) == 2u) color *= 0.5;\n" \
+    "  out_depth = (flags & 2) != 0 ? (flags & 128) != 0 ? -far : far : 0.0; out_light = vec4(0.0);\n"      /* (less than 0: the surface of a water) */ \
+    "  if (kind == 3) {\n" \
+    "    uint n = texelFetch(numbers, ivec2(c & 255u, c >> 8), 0).r;\n" \
+    "    float covers = (flags & 4096) != 0 ? 13.0 : 8.0, grain = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));\n" \
+    "    if ((flags & 64) != 0) { out_light.a = there * 0.5; out_veil = vec4(0.0); out_color = vec4(0.0); out_number = vec2(0.0); return; }\n"        /* (a shadow of the game: put later, with soft sides) */ \
+    "    if (!is_rgb && n >> 24 >= 15u) discard; if (!is_rgb && !in_palette) { color = vec3(float(n >> 16 & 255u), float(n >> 8 & 255u), float(n & 255u)) / 255.0; }\n" \
+         /* how much it covers: in 16 parts, over the number of its class */ \
+         /* a halo: nothing is left of it where it was cut */ \
+    "    if ((flags & 32) != 0) {\n" \
+    "      color *= there; float rim = float(texelFetch(commands, ivec2(number * 4 % 1024 + 3, number * 4 / 1024), 0).x) / 255.0, left = smoothstep(rim * 0.7, max(rim * 2.0, 0.4), max(color.r, max(color.g, color.b)));\n" \
+    "      if (left <= 0.0) discard; color *= left; out_veil = vec4(color * 0.5, (floor(covers * left + grain) * 16.0 + (is_rgb ? 0.0 : float(n >> 24)) + 1.0) / 255.0);\n" \
+    "      out_color = vec4(0.0); out_number = vec2(0.0); if ((flags & 16) == 0) out_light = vec4(color * color * 0.5, 0.0); return;\n" \
+    "    }\n" \
+         /* a polished floor over what it reflects: from above it is the floor that is seen, from the side the reflection */ \
+    "    if ((flags & 1024) != 0) {\n" \
+    "      vec3 to_it = vec3(gl_FragCoord.xy / scale / size * view.zw - view.xy, 1.0), here = to_it * far; float facing = abs(dot(normalize(cross(dFdx(here), dFdy(here))), normalize(to_it)));\n" \
+    "      covers = floor(16.0 * (1.0 - mix(0.42, 0.9, pow(1.0 - clamp(facing, 0.0, 1.0), 3.0))) + grain);\n" \
+    "    }\n" \
+    "    if (there < 1.0) { covers = floor(covers * smoothstep(0.1, 0.9, there) + grain); if (covers < 1.0) discard; }\n" \
+    "    out_veil = vec4(color * covers / 16.0, (covers * 16.0 + float(n >> 24) + 1.0) / 255.0); out_color = vec4(0.0); out_number = vec2(0.0);\n" \
+    "    if ((flags & 16) == 0 && ((flags & 1) != 0 || (pmod & 4u) != 0u)) out_light = vec4(color * color * 0.5, 0.0); return;\n" \
+    "  }\n" \
+         /* half transparent: a sprite is a light (a halo, a flame). A polygon of a model can be glass or water: only strong colors */ \
+    "  if (kind == 1 || kind == 5) {\n" \
+    "    float most = max(color.r, max(color.g, color.b)), least = min(color.r, min(color.g, color.b)), shines = (flags & 16) != 0 || ((flags & 1) == 0 && (pmod & 4u) == 0u) ? 0.0 : 1.0;\n" \
+    "    if ((flags & 2) != 0) shines *= smoothstep(0.5, 0.8, most) * smoothstep(0.4, 0.7, (most - least) / max(most, 0.01));\n" \
+         /* (what isn't a light is a surface: a floor that reflects, a glass) */ \
+    "    if (kind == 5 && ((flags & 2) == 0 || shines > 0.3)) discard; out_light = vec4(color * color * shines, 0.0);\n" \
+    "  }\n" \
+         /* (a number with its color already made, smoother: marked by the least alpha) */ \
+    "  out_color = vec4(color, is_rgb ? 0.5 : in_palette ? 1.0 / 255.0 : 0.0); out_number = vec2(float(c & 255u), float(c >> 8)) / 255.0; out_veil = vec4(0.0);\n" \
+    "  if (kind == 4) out_number = vec2(0.0, 128.0 / 255.0);\n" \
+         /* lights over lights: each leaves the more of the others the weaker it is. The color 0 takes them all away (jo_3d_transparency_mask()) */ \
+    "  if (adding != 0 && kind == 0) out_color = is_rgb ? vec4(color, max(color.r, max(color.g, color.b))) : vec4(0.0, 0.0, 0.0, 1.0);\n" \
+         /* under a water: less and less of it is left with what there is of water before it (its depth, 512 in a unit) */ \
+    "  if ((flags & 256) != 0 && water.w > 0.0) {\n" \
+    "    vec3 ray = vec3(gl_FragCoord.xy / scale / size * view.zw - view.xy, 1.0); float smaller = float(texelFetch(commands, ivec2(number * 4 % 1024 + 3, number * 4 / 1024), 0).y) / 65536.0;\n" \
+    "    float deep = max(dot(ray * far / 512.0 / smaller, water.xyz) - water.w, 0.0), left = exp(-deep / max(dot(normalize(ray), water.xyz), 0.05) / 200.0);\n" \
+    "    float grain = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))); int count = samples > 1 ? int(left * float(samples) + grain) : 1; if (count == 0) discard;\n" \
+    "    if (samples > 1) gl_SampleMask[0] = gl_SampleMask[0] & ((1 << count) - 1);\n" \
+         /* (as far as the surface before it: it is seen through its waves) */ \
+    "    out_depth = -512.0 * water.w / max(dot(ray, water.xyz), 0.01);\n" \
+    "  }\n" \
+    "  if (eyes != 0) out_light = vec4(1.0);\n"           /* (for glasses: no light, but which colors the eyes have drawn) */ \
     "}\n"
-         // a color of a palette too: a number of the frame buffer, as the VDP2 shows it
-    "uint known = 0u;\n"
-    "vec3 color_of_texel(uint c) { if ((c & 0x8000u) != 0u) return rgb(c); known = c; uint n = texelFetch(numbers, ivec2(c & 255u, c >> 8), 0).r; return vec3(float(n >> 16 & 255u), float(n >> 8 & 255u), float(n & 255u)) / 255.0; }\n"
-    "void smooth_add(vec2 p, inout vec4 sum) {\n"        // four texels as one; one that isn't drawn leaves its part to the others
-    "  vec2 q = p - 0.5, f = fract(q); ivec2 b = ivec2(floor(q)); uint c;\n"
-    "  if (texel(b, c)) sum += vec4(color_of_texel(c), 1.0) * (1.0 - f.x) * (1.0 - f.y);\n"
-    "  if (texel(b + ivec2(1, 0), c)) sum += vec4(color_of_texel(c), 1.0) * f.x * (1.0 - f.y);\n"
-    "  if (texel(b + ivec2(0, 1), c)) sum += vec4(color_of_texel(c), 1.0) * (1.0 - f.x) * f.y;\n"
-    "  if (texel(b + ivec2(1, 1), c)) sum += vec4(color_of_texel(c), 1.0) * f.x * f.y;\n"
-    "}\n"
-         // the same with 16 texels, rounder: a halo, a shadow
-    "vec4 parts(float f) { vec4 n = vec4(1.0, 2.0, 3.0, 4.0) - f, c = n * n * n; float a = c.x, b = c.y - 4.0 * c.x, d = c.z - 4.0 * c.y + 6.0 * c.x; return vec4(a, b, d, 6.0 - a - b - d) / 6.0; }\n"
-    "vec4 softest(vec2 p) {\n"
-    "  vec2 q = p - 0.5, f = fract(q); ivec2 b = ivec2(floor(q)); vec4 across = parts(f.x), down = parts(f.y), sum = vec4(0.0); uint c;\n"
-    "  for (int j = 0; j < 4; ++j) for (int i = 0; i < 4; ++i) { ivec2 o = b + ivec2(i, j) - 1; if (all(greaterThanEqual(o, ivec2(0))) && o.x < width && o.y < height && texel(o, c)) sum += vec4(color_of_texel(c), 1.0) * across[i] * down[j]; }\n"
-    "  return sum;\n"
-    "}\n"
-         // a halo, a flame of a layer of lights: what isn't drawn is black, no light has an outline. The 32 levels of a color make rings when it
-         // fades slowly: the texels around that differ by a level or so are one with it
-    "vec4 light_of(vec2 p) {\n"
-    "  vec4 here = softest(p), sum = here * 0.3; float weight = 0.3; vec2 q = p - 0.5, f = fract(q); ivec2 b = ivec2(floor(q)); uint c;\n"
-    "  for (int j = -3; j <= 4; ++j) for (int i = -3; i <= 4; ++i) {\n"
-    "    vec2 d = vec2(i, j) - f; float near = max(1.0 - dot(d, d) / 14.0, 0.0); ivec2 o = b + ivec2(i, j); if (near <= 0.0) continue;\n"
-    "    vec4 one = all(greaterThanEqual(o, ivec2(0))) && o.x < width && o.y < height && texel(o, c) ? vec4(rgb(c), 1.0) : vec4(0.0); vec3 apart = abs(one.rgb - here.rgb);\n"
-    "    float w = near * near * (1.0 - smoothstep(0.03, 0.07, max(apart.r, max(apart.g, apart.b)))); sum += one * w; weight += w;\n"
-    "  }\n"
-    "  return sum / weight;\n"
-    "}\n"
-         // the outline of a leaf, of a trunk: a curve through its big texels, not the stairs that they make. How much of the dot is in it
-    "float inside_of(vec2 p, vec2 dx, vec2 dy) {\n"
-    "  vec2 q = p - 0.5, f = fract(q); ivec2 b = ivec2(floor(q)); vec4 across = parts(f.x), down = parts(f.y), next_x = parts(max(f.x - 0.05, 0.0)), next_y = parts(max(f.y - 0.05, 0.0)), last_x = parts(min(f.x + 0.05, 1.0)), last_y = parts(min(f.y + 0.05, 1.0));\n"
-    "  float all = 0.0; vec2 slope = vec2(0.0); uint c;\n"
-    "  for (int j = 0; j < 4; ++j) for (int i = 0; i < 4; ++i) if (texel(b + ivec2(i, j) - 1, c)) { all += across[i] * down[j]; slope += vec2((last_x[i] - next_x[i]) * down[j], across[i] * (last_y[j] - next_y[j])); }\n"
-    "  slope /= vec2(min(f.x + 0.05, 1.0) - max(f.x - 0.05, 0.0), min(f.y + 0.05, 1.0) - max(f.y - 0.05, 0.0));\n"
-    "  return (all - 0.42) / max(length(vec2(dot(slope, dx), dot(slope, dy))), 0.01) + 0.5;\n"
-    "}\n"
-         // a color of the frame buffer: RGB, or a number, then as the VDP2 shows it
-    "vec4 dot_of(ivec2 p) {\n"
-    "  uint c; if (any(lessThan(p, ivec2(0))) || p.x >= width || p.y >= height || !texel(p, c)) return vec4(0.0); if ((c & 0x8000u) != 0u) return vec4(rgb(c), 1.0);\n"
-    "  uint n = texelFetch(numbers, ivec2(c & 255u, c >> 8), 0).r; return vec4(float(n >> 16 & 255u), float(n >> 8 & 255u), float(n & 255u), 255.0) / 255.0;\n"
-    "}\n"
-    ROUNDED
-    "vec4 dot_inside(ivec2 p) { return dot_of(clamp(p, ivec2(0), ivec2(width, height) - 1)); }\n"
-    FINER("dot_inside")
-         // a sprite: its colors between its dots, when they are of the same sort. The nearest one that is drawn tells the number. Its sides
-         // go on over the end of the picture: another sprite can be beside it
-    "bool is_fine(vec2 p, inout uint c) {\n"
-    "  if (kind == 3) return false; vec2 q = p - 0.5, f = fract(q); ivec2 b = ivec2(floor(q)); float most = -1.0; uint d, sort = 99u;\n"
-    "  for (int k = 0; k < 4; ++k) {\n"
-    "    if (!texel(b + ivec2(k & 1, k >> 1), d)) continue; uint own = (d & 0x8000u) != 0u ? 98u : texelFetch(numbers, ivec2(d & 255u, d >> 8), 0).r >> 24; if (sort != 99u && own != sort) return false; sort = own;\n"
-    "    float w = ((k & 1) == 0 ? 1.0 - f.x : f.x) * (k < 2 ? 1.0 - f.y : f.y); if (w > most) { most = w; c = d; }\n"
-    "  }\n"
-    "  return sort != 99u && (sort == 98u || (kind == 0 && (pmod & 4u) == 0u && sort < 15u));\n"
-    "}\n"
-         // a texture seen from near: between its texels as finer() does, and a grain smaller than them, as strong as they differ from each
-         // other: a wood, a sand, a wall have one, a paint has none, the outline of a letter neither
-    "float chance(vec2 i) { vec3 q = fract(vec3(i.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }\n"
-    "float bumps(vec2 p) { vec2 i = floor(p), f = p - i; f *= f * (3.0 - 2.0 * f); return mix(mix(chance(i), chance(i + vec2(1.0, 0.0)), f.x), mix(chance(i + vec2(0.0, 1.0)), chance(i + 1.0), f.x), f.y) - 0.5; }\n"
-    "vec3 detailed(vec2 p, float size, vec3 plain) {\n"
-    "  vec4 seen = finer(p); if (seen.a < 0.5) return plain; vec2 f = fract(p - 0.5); vec4 across = parts(f.x), down = parts(f.y); float all = 0.0, mean = 0.0, squares = 0.0;\n"
-    "  for (int n = 0; n < 16; ++n) { float w = across[n & 3] * down[n >> 2] * around[n].a, l = dot(around[n].rgb, vec3(0.299, 0.587, 0.114)); all += w; mean += w * l; squares += w * l * l; }\n"
-    "  mean /= all; float differ = sqrt(max(squares / all - mean * mean, 0.0)), strong = min(differ / max(mean, 0.05), 0.2) * (1.0 - smoothstep(0.12, 0.25, differ)), grain = 0.0;\n"
-    "  const vec3 sorts[3] = vec3[3](vec3(2.0, 0.7, 1.0), vec3(4.3, -1.1, 0.8), vec3(8.9, 2.0, 0.6));\n"        // (how many in a texel, their turn, how much)
-    "  for (int k = 0; k < 3; ++k) { vec3 o = sorts[k]; vec2 a = vec2(cos(o.y), sin(o.y)) * o.x; grain += bumps(vec2(p.x * a.x - p.y * a.y, p.x * a.y + p.y * a.x) + 100.0 * float(k + 1)) * o.z * (1.0 - smoothstep(0.35, 0.7, size * o.x)); }\n"
-    "  return mix(clamp(seen.rgb * (1.0 + grain * strong * 1.6), 0.0, 1.0), plain, smoothstep(0.35, 0.7, size));\n"
-    "}\n"
-    "void main() {\n"
-    "\n#ifdef GL_ARB_sample_shading\n"
-    "  gl_SampleMask[0] = -1;\n"
-    "\n#endif\n"
-    "  t = texelFetch(commands, ivec2(number * 4 % 1024, number * 4 / 1024), 0);\n"
-    "  pmod = uint(t.z) & 0xFFFFu; int flags = t.z >> 16; width = t.y & 0xFFFF; height = t.y >> 16;\n"
-    "  if ((flags & 512) != 0) { ivec4 more = texelFetch(commands, ivec2(number * 4 % 1024 + 3, number * 4 / 1024), 0); one_tile = ivec2(width, height); tiles = more.z; step_of = more.w; width *= tiles; height *= tiles; }\n"
-    "  vec2 dx = dFdx(at), dy = dFdy(at); uint c = uint(t.w); float there = 1.0; vec4 sum = vec4(0.0); bool smoothed = false, in_palette = false; float covered = 1.0;\n"
-    "  if ((flags & 1) != 0) {\n"
-    "    bool drawn = texel(ivec2(floor(at)), c);\n"
-    "    uint mode = pmod >> 3 & 7u;\n"
-    "    if (kind == 3 && ((flags & 96) != 0 || (flags & 6) == 6)) { sum = softest(at); there = sum.a; if (there < 0.002) discard; smoothed = true; if (known == 0u) c = 0x8000u; else { c = known; in_palette = true; } }\n"      // (their sides: little by little)
-    "    else if (adding != 0 && kind == 0 && (flags & 4) != 0 && (mode == 1u || mode >= 5u) && !(drawn && (c & 0x8000u) == 0u)) {\n"
-    "      float size_of = sqrt(max(dot(dx, dx), dot(dy, dy)));\n"
-    "      if (size_of < 1.0) sum = light_of(at);\n"
-    "      else { int one_way = int(min(ceil(size_of), 6.0)); for (int i = 0; i < one_way * one_way; ++i) { vec2 o = (vec2(i % one_way, i / one_way) + 0.5) / float(one_way) - 0.5; smooth_add(at + dx * o.x + dy * o.y, sum); } sum /= float(one_way * one_way); }\n"
-    "      if (sum.a < 0.002) discard; covered = sum.a; sum.a = 1.0; smoothed = true; c = 0x8000u;\n"
-    "    } else if ((flags & 4) != 0 && (mode == 1u || mode >= 5u || ((pmod & 4u) == 0u && kind == 0))) {\n"
-             // a texture seen from the side: several texels along the way it is squeezed
-    "      bool along = dot(dx, dx) > dot(dy, dy); vec2 way = along ? dx : dy, across = along ? dy : dx; int one_way = int(clamp(ceil(length(way)), 1.0, 6.0)), other_way = int(clamp(ceil(length(across) * 0.8), 1.0, 5.0)), taps = one_way * other_way;\n"
-    "      for (int i = 0; i < taps; ++i) smooth_add(at + way * ((float(i % one_way) + 0.5) / float(one_way) - 0.5) + across * ((float(i / one_way) + 0.5) / float(other_way) - 0.5), sum);\n"
-    "      if (sum.a < 0.999 * float(taps)) {\n"
-    "        bool big = max(dot(dx, dx), dot(dy, dy)) < 0.6; float inside = sum.a == 0.0 ? 0.0 : big ? inside_of(at, dx, dy) : sum.a / float(taps);\n"
-    "        if (inside <= (samples > 1 ? 0.5 / float(samples) : 0.5)) discard;\n"
-    "\n#ifdef GL_ARB_sample_shading\n"
-    "        if (samples > 1) gl_SampleMask[0] = (1 << int(clamp(inside, 0.0, 1.0) * float(samples) + 0.5)) - 1;\n"
-    "\n#endif\n"
-    "      }\n"
-    "      float near_size = sqrt(max(dot(dx, dx), dot(dy, dy))); if (details != 0 && tiles == 0 && near_size < 0.7 && sum.a > 0.0) sum = vec4(detailed(at, near_size, sum.rgb / sum.a), 1.0);\n"
-    "      if (known != 0u && !(drawn && (c & 0x8000u) != 0u)) { if (kind == 0 && (pmod & 4u) == 0u) { smoothed = in_palette = true; c = known; } else if (!drawn) { smoothed = true; c = 0x8000u; } }\n"
-    "      else if (drawn ? (c & 0x8000u) != 0u : true) { smoothed = true; c = 0x8000u; }\n"
-    "    } else if ((flags & 8) != 0 && smooth_screens > 1 && max(dot(dx, dx), dot(dy, dy)) < 0.6 && is_fine(at, c)) {\n"
-    "      sum = finer(at); float inside = (sum.a - 0.5) / sqrt(max(max(dot(dx, dx), dot(dy, dy)), 0.0001)) + 0.5; if (inside <= (samples > 1 ? 0.5 / float(samples) : 0.5)) discard;\n"
-    "\n#ifdef GL_ARB_sample_shading\n"
-    "      if (samples > 1 && inside < 1.0) gl_SampleMask[0] = (1 << int(inside * float(samples) + 0.5)) - 1;\n"
-    "\n#endif\n"
-    "      sum.a = 1.0; smoothed = true; if ((c & 0x8000u) != 0u) c = 0x8000u; else in_palette = true;\n"
-    "    } else if ((flags & 8) != 0 && max(dot(dx, dx), dot(dy, dy)) < 0.6) {\n"
-             // a sprite made bigger: a color of RGB can be between two, a number is one or the other
-    "      ivec2 e = clamp(ivec2(floor(at)), ivec2(0), ivec2(width, height) - 1), o; uint d = 0u; float w = rounded(e, at - vec2(e), sqrt(max(dot(dx, dx), dot(dy, dy))) * 0.7, o);\n"
-    "      if (w > 0.0) {\n"
-    "        bool there = !any(lessThan(o, ivec2(0))) && o.x < width && o.y < height && texel(o, d);\n"
-    "        if (drawn && there && (c & d & 0x8000u) != 0u) { smoothed = true; sum = vec4(mix(rgb(c), rgb(d), w), 1.0); }\n"
-    "        else if (w >= 0.5) { drawn = there; c = d; }\n"
-    "      }\n"
-    "      if (!drawn) discard;\n"
-    "    } else if (!drawn) discard;\n"
-    "  }\n"
-    "  if ((pmod & 0x600u) == 0x600u) {\n"
-    "    ivec4 user = texelFetch(commands, ivec2(number * 4 % 1024 + 2, number * 4 / 1024), 0); vec2 dot_at = gl_FragCoord.xy / scale;\n"
-    "    if (all(greaterThanEqual(dot_at, vec2(user.xy))) && all(lessThan(dot_at, vec2(user.zw)))) discard;\n"
-    "  }\n"
-    "  if ((pmod & 0x100u) != 0u && kind != 3) { ivec2 o = ivec2(gl_FragCoord.xy / scale); if (((o.x ^ o.y) & 1) != 0) discard; }\n"
-    "  bool is_rgb = (c & 0x8000u) != 0u; vec3 color = smoothed ? sum.rgb / sum.a : is_rgb ? rgb(c) : vec3(0.0);\n"
-    "  if ((pmod & 4u) != 0u) {\n"
-    "    if (is_rgb) color = clamp(color + lit * covered * 8.0 / 255.0, 0.0, 248.0 / 255.0);\n"
-    "    uvec3 n = uvec3(clamp(ivec3(uvec3(c, c >> 5, c >> 10) & 31u) + ivec3(floor(lit + 16.0)) - 16, 0, 31)); c = (c & 0x8000u) | n.x | n.y << 5 | n.z << 10;\n"
-    "  }\n"
-    "  if (fine == 0) color = floor(color * 255.0 / 8.0 + 0.01) * 8.0 / 255.0;\n"
-    "  if ((pmod & 3u) == 2u) color *= 0.5;\n"
-    "  out_depth = (flags & 2) != 0 ? (flags & 128) != 0 ? -far : far : 0.0; out_light = vec4(0.0);\n"      // (less than 0: the surface of a water)
-    "  if (kind == 3) {\n"
-    "    uint n = texelFetch(numbers, ivec2(c & 255u, c >> 8), 0).r;\n"
-    "    float covers = 8.0, grain = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));\n"
-    "    if ((flags & 64) != 0) { out_light.a = there * 0.5; out_veil = vec4(0.0); out_color = vec4(0.0); out_number = vec2(0.0); return; }\n"        // (a shadow of the game: put later, with soft sides)
-    "    if (!is_rgb && n >> 24 >= 15u) discard; if (!is_rgb && !in_palette) { color = vec3(float(n >> 16 & 255u), float(n >> 8 & 255u), float(n & 255u)) / 255.0; }\n"
-         // how much it covers: in 16 parts, over the number of its class
-         // a halo: nothing is left of it where it was cut
-    "    if ((flags & 32) != 0) {\n"
-    "      color *= there; float rim = float(texelFetch(commands, ivec2(number * 4 % 1024 + 3, number * 4 / 1024), 0).x) / 255.0, left = smoothstep(rim * 0.7, max(rim * 2.0, 0.4), max(color.r, max(color.g, color.b)));\n"
-    "      if (left <= 0.0) discard; color *= left; out_veil = vec4(color * 0.5, (floor(covers * left + grain) * 16.0 + (is_rgb ? 0.0 : float(n >> 24)) + 1.0) / 255.0);\n"
-    "      out_color = vec4(0.0); out_number = vec2(0.0); if ((flags & 16) == 0) out_light = vec4(color * color * 0.5, 0.0); return;\n"
-    "    }\n"
-         // a polished floor over what it reflects: from above it is the floor that is seen, from the side the reflection
-    "    if ((flags & 1024) != 0) {\n"
-    "      vec3 to_it = vec3(gl_FragCoord.xy / scale / size * view.zw - view.xy, 1.0), here = to_it * far; float facing = abs(dot(normalize(cross(dFdx(here), dFdy(here))), normalize(to_it)));\n"
-    "      covers = floor(16.0 * (1.0 - mix(0.42, 0.9, pow(1.0 - clamp(facing, 0.0, 1.0), 3.0))) + grain);\n"
-    "    }\n"
-    "    if (there < 1.0) { covers = floor(covers * smoothstep(0.1, 0.9, there) + grain); if (covers < 1.0) discard; }\n"
-    "    out_veil = vec4(color * covers / 16.0, (covers * 16.0 + float(n >> 24) + 1.0) / 255.0); out_color = vec4(0.0); out_number = vec2(0.0);\n"
-    "    if ((flags & 16) == 0 && ((flags & 1) != 0 || (pmod & 4u) != 0u)) out_light = vec4(color * color * 0.5, 0.0); return;\n"
-    "  }\n"
-         // half transparent: a sprite is a light (a halo, a flame). A polygon of a model can be glass or water: only strong colors
-    "  if (kind == 1 || kind == 5) {\n"
-    "    float most = max(color.r, max(color.g, color.b)), least = min(color.r, min(color.g, color.b)), shines = (flags & 16) != 0 || ((flags & 1) == 0 && (pmod & 4u) == 0u) ? 0.0 : 1.0;\n"
-    "    if ((flags & 2) != 0) shines *= smoothstep(0.5, 0.8, most) * smoothstep(0.4, 0.7, (most - least) / max(most, 0.01));\n"
-         // (what isn't a light is a surface: a floor that reflects, a glass)
-    "    if (kind == 5 && ((flags & 2) == 0 || shines > 0.3)) discard; out_light = vec4(color * color * shines, 0.0);\n"
-    "  }\n"
-         // (a number with its color already made, smoother: marked by the least alpha)
-    "  out_color = vec4(color, is_rgb ? 0.5 : in_palette ? 1.0 / 255.0 : 0.0); out_number = vec2(float(c & 255u), float(c >> 8)) / 255.0; out_veil = vec4(0.0);\n"
-    "  if (kind == 4) out_number = vec2(0.0, 128.0 / 255.0);\n"
-         // lights over lights: each leaves the more of the others the weaker it is. The color 0 takes them all away (jo_3d_transparency_mask())
-    "  if (adding != 0 && kind == 0) out_color = is_rgb ? vec4(color, max(color.r, max(color.g, color.b))) : vec4(0.0, 0.0, 0.0, 1.0);\n"
-         // under a water: less and less of it is left with what there is of water before it (its depth, 512 in a unit)
-    "  if ((flags & 256) != 0 && water.w > 0.0) {\n"
-    "    vec3 ray = vec3(gl_FragCoord.xy / scale / size * view.zw - view.xy, 1.0); float smaller = float(texelFetch(commands, ivec2(number * 4 % 1024 + 3, number * 4 / 1024), 0).y) / 65536.0;\n"
-    "    float deep = max(dot(ray * far / 512.0 / smaller, water.xyz) - water.w, 0.0), left = exp(-deep / max(dot(normalize(ray), water.xyz), 0.05) / 200.0);\n"
-    "    float grain = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))); int count = samples > 1 ? int(left * float(samples) + grain) : 1; if (count == 0) discard;\n"
-    "    if (samples > 1) gl_SampleMask[0] = gl_SampleMask[0] & ((1 << count) - 1);\n"
-         // (as far as the surface before it: it is seen through its waves)
-    "    out_depth = -512.0 * water.w / max(dot(ray, water.xyz), 0.01);\n"
-    "  }\n"
-    "  if (eyes != 0) out_light = vec4(1.0);\n"           // (for glasses: no light, but which colors the eyes have drawn)
-    "}\n";
+
+/* All of it, then what most of the polygons of the 3D need: a texture of pc_atlas.c or a color, opaque. Much shorter, so much faster on a small
+   card. And the ones that the sun and the lamps see: only where there is something */
+#define PLAIN_FLAGS     (PC_CARD_TEXTURED | PC_CARD_SOLID | PC_CARD_SMOOTH | PC_CARD_DULL | PC_CARD_WATER | PC_CARD_DECODED)
+static const char       draw_fragment[] = DRAW_FRAGMENT("");
+static const char       plain_fragment[] = DRAW_FRAGMENT("#define PLAIN\n");
+static const char       shadow_fragment[] = DRAW_FRAGMENT("#define SHADOW\n");
 
 static const char       whole_vertex[] = VERSION
     "out vec2 at; void main() { at = vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2.0; gl_Position = vec4(at * 2.0 - 1.0, 0.0, 1.0); }\n";
@@ -484,7 +557,7 @@ static const char       join_fragment[] = VERSION GROUND
          // in a fine mode, most screens have the dots of the usual ones: 2 x 2 the same
     "bool is_block(ivec2 p) { p *= 2; vec3 c = texelFetch(empty, p, 0).rgb; return texelFetch(empty, p + ivec2(1, 0), 0).rgb == c && texelFetch(empty, p + ivec2(0, 1), 0).rgb == c && texelFetch(empty, p + 1, 0).rgb == c; }\n"
     "const int fine_width = 640;\n"
-    "layout(location = 0) out vec4 out_color; layout(location = 1) out float out_depth; layout(location = 2) out vec4 out_light; layout(location = 3) out vec4 out_under; layout(location = 4) out vec2 out_shade;\n"
+    "layout(location = 0) out vec4 out_color; layout(location = 1) out float out_depth; layout(location = 2) out vec4 out_light; layout(location = 3) out vec4 out_under; layout(location = 4) out vec4 out_shade;\n"
     RIPPLES
          // between the dots of the VDP2, evenly, where their colors are near: a sky, a ground. A text keeps its edges
     "vec3 screen(ivec2 place, vec3 own) {\n"
@@ -541,31 +614,17 @@ static const char       join_fragment[] = VERSION GROUND
     "  vec2 size = vec2(textureSize(empty, 0)); float down = max(dot(normalize(vec3(here / size * view.zw - view.xy, 1.0)), water.xyz), 0.02);\n"
     "  return 3.0 * (1.0 - pow(1.0 - down, 5.0)) * exp(-0.22 / down);\n"
     "}\n"
-    "bool is_covered(ivec2 p, int s, ivec2 place) {\n"
-    "  uvec2 two = uvec2(texelFetch(number_of, p, s).rg * 255.0 + 0.5); uint n = two.x | two.y << 8; if (n == 0u || (lit != 0 && texelFetch(veil_of, p, s).a > 0.0)) return false;\n"
-    "  uint sort = texelFetch(numbers, ivec2(n & 255u, n >> 8), 0).r >> 24; return sort < 15u && change_at(place, int(sort)).a > 0.96;\n"
+         // the same surface on all the samples of the dot, and nothing of the screens through it
+    "bool is_hidden(ivec2 from, ivec2 place) {\n"
+    "  vec2 own = texelFetch(number_of, from, 0).rg; if (own == vec2(0.0)) return false;\n"
+    "  for (int k = 0; k < inside * inside; ++k) {\n"
+    "    ivec2 p = from + ivec2(k % inside, k / inside); if (texelFetch(number_of, p, samples - 1).rg != own || (samples > 2 && texelFetch(number_of, p, samples / 2).rg != own)) return false;\n"
+    "    if (lit != 0 && (texelFetch(veil_of, p, 0).a > 0.0 || texelFetch(veil_of, p, samples - 1).a > 0.0 || texelFetch(veil_of, p, samples / 2).a > 0.0)) return false;\n"
+    "  }\n"
+    "  uvec2 two = uvec2(own * 255.0 + 0.5); uint sort = texelFetch(numbers, ivec2(two.x, two.y), 0).r >> 24; return sort < 15u && change_at(place, int(sort)).a > 0.96;\n"
     "}\n"
          // the text of jo_printf(): its letters are kept as how far each dot is from their outline, then the cells of the screen
-    "uniform sampler2D letters; uniform int text_on; uniform float text_priority; uniform vec4 text_place;\n"
-    "const int side = 40, em = 32, in_a_row = 16, first_letter = 32, cells_from = 240, text_lines = 66; const float baseline = 31.0, reach = 3.0, tall = 9.0, foot = 7.0, bold = 0.35;\n"
-    "float outline(int letter, vec2 p) {\n"
-    "  if (any(lessThan(p, vec2(0.5))) || any(greaterThan(p, vec2(float(side) - 0.5)))) return -reach;\n"
-    "  ivec2 at = ivec2((letter - first_letter) % in_a_row, (letter - first_letter) / in_a_row) * side; vec2 q = p - 0.5, f = fract(q); ivec2 b = at + ivec2(floor(q));\n"
-    "  return (mix(mix(texelFetch(letters, b, 0).r, texelFetch(letters, b + ivec2(1, 0), 0).r, f.x), mix(texelFetch(letters, b + ivec2(0, 1), 0).r, texelFetch(letters, b + 1, 0).r, f.x), f.y) * 2.0 - 1.0) * reach;\n"
-    "}\n"
-    "vec4 text_at(vec2 p) {\n"
-    "  vec4 found = vec4(0.0); vec2 cell = (p - text_place.xy) / text_place.zw; ivec2 c = ivec2(floor(cell)); float dot_size = float(em) / tall, fine_dot = dot_size * 8.0 / (text_place.w * float(dots));\n"
-         // (the foot of a letter goes under its cell, the top of a tall one over it)
-    "  for (int up = -1; up < 2; ++up) {\n"
-    "    ivec2 k = c - ivec2(0, up); if (k.x < 0 || k.y < 0 || k.y >= text_lines) continue; vec4 own = texelFetch(letters, ivec2(k.x, k.y + cells_from), 0); int letter = int(own.a * 255.0 + 0.5); if (letter == 0) continue;\n"
-    "    vec2 inside_it = (cell - vec2(k)) * 8.0; ivec2 at = ivec2((letter - first_letter) % in_a_row, (letter - first_letter) / in_a_row) * side; float wide = texelFetch(letters, at, 0).g * 255.0, narrow = min(1.2, 7.7 * dot_size / wide);\n"
-    "    vec2 q = vec2(4.0 + wide * 0.5 + (inside_it.x - 4.0) * dot_size / narrow, baseline + (inside_it.y - foot) * dot_size);\n"
-    "    float d = outline(letter, q) + bold, covers = clamp(d / fine_dot + 0.5, 0.0, 1.0); vec4 border = texelFetch(letters, ivec2(k.x, k.y + cells_from + text_lines), 0);\n"
-    "    if (border.a > 0.0) { float around = clamp((d + 2.2) / fine_dot + 0.5, 0.0, 1.0); own.rgb = mix(border.rgb, own.rgb, covers); covers = around; }\n"
-    "    if (covers > found.a) found = vec4(own.rgb, covers);\n"
-    "  }\n"
-    "  return found;\n"
-    "}\n"
+    "uniform int text_on; uniform float text_priority;\n"
     "void main() {\n"
     "  ivec2 to = ivec2(gl_FragCoord.xy), place = to / dots; here = gl_FragCoord.xy / float(dots);\n"
          // a screen that scrolls by a part of a dot: where it really is, unless another one is there
@@ -574,7 +633,9 @@ static const char       join_fragment[] = VERSION GROUND
     "    if (texelFetch(shifts, p, 0).z == by.z) { here = there; place = p; }\n"
     "  }\n"
     "  vec4 base = texelFetch(empty, place, 0); vec3 bare_dot = base.rgb; float other = base.a * 255.0, bare = 0.0, clean = 0.0;\n"
-    "  if (smooth_screens != 0) {\n"
+         // (behind the 3D, nobody sees the screens: most of the work of this program)
+    "  bool hidden = is_hidden(to * inside, place);\n"
+    "  if (smooth_screens != 0 && !hidden) {\n"
     "    ivec2 o, twice = place / 2, last_one = textureSize(empty, 0) / 2 - 1; float w = 0.0; vec3 own = screen(place, base.rgb);\n"
     "    if (last_one.x * 2 + 2 >= fine_width && all(greaterThan(twice, ivec2(0))) && all(lessThan(twice, last_one)) && is_block(twice) && is_block(twice + ivec2(1, 0)) && is_block(twice - ivec2(1, 0)) && is_block(twice + ivec2(0, 1)) && is_block(twice - ivec2(0, 1))) {\n"
     "      block = 2; if (smooth_screens > 1) own = finer(here / 2.0).rgb; else w = rounded(twice, here / 2.0 - vec2(twice), 0.35 / float(dots), o);\n"
@@ -584,13 +645,13 @@ static const char       join_fragment[] = VERSION GROUND
     "  }\n"
          // between two frames: the place is where its direction is in the picture that the VDP2 shows
     "  vec2 on = here; ivec2 spot = place;\n"
-    "  if (ground == 1 && sky[0].w > 0.0 && at_dot(place).z >= 0.0 && texelFetch(seen, place, 0).a > 0.0) {\n"
+    "  if (!hidden && ground == 1 && sky[0].w > 0.0 && at_dot(place).z >= 0.0 && texelFetch(seen, place, 0).a > 0.0) {\n"
     "    vec2 size = vec2(textureSize(empty, 0)); vec3 way = vec3(on / size * view.zw - view.xy, 1.0); way = way.x * sky[0].xyz + way.y * sky[1].xyz + way.z * sky[2].xyz;\n"
     "    vec2 to_there = (way.xy / way.z + view.xy) / view.zw * size; ivec2 there = clamp(ivec2(floor(to_there)), ivec2(0), ivec2(size) - 1);\n"
     "    if (at_dot(there).z >= 0.0 && texelFetch(seen, there, 0).a > 0.0) { on = to_there; spot = there; }\n"
     "  }\n"
-    "  base.rgb = with_ground(spot, on, 1.0 / float(dots), base.rgb);\n"
-    "  if (ground != 0 && inside * samples > 1) {\n"
+    "  if (!hidden) base.rgb = with_ground(spot, on, 1.0 / float(dots), base.rgb);\n"
+    "  if (!hidden && ground != 0 && inside * samples > 1) {\n"
     "    vec2 off = on - vec2(spot) - 0.5; same_ground = at_dot(spot).z; ivec2 nx = ivec2(off.x < 0.0 ? -1 : 1, 0), ny = ivec2(0, off.y < 0.0 ? -1 : 1), n = ivec2(0); vec2 best = vec2(0.0);\n"
     "    if (!on_ground(spot + ny)) { best = edge(spot, ny, ivec2(1, 0), off.x); n = ny; }\n"
     "    if (!on_ground(spot + nx)) { vec2 e = edge(spot, nx, ivec2(0, 1), off.y); if (e.y > best.y) { best = e; n = nx; } }\n"
@@ -599,7 +660,7 @@ static const char       join_fragment[] = VERSION GROUND
     "      if (covers < 1.0) base.rgb = mix(with_ground(spot + n, on, 1.0 / float(dots), there), base.rgb, covers);\n"
     "    }\n"
     "  }\n"
-    "  if (bands != 0 && dots > 1 && !(is_covered(to * inside, 0, place) && is_covered(to * inside + inside - 1, samples - 1, place))) base.rgb = clamp(base.rgb + without_bands(place, bare_dot), 0.0, 1.0);\n"
+    "  if (bands != 0 && dots > 1 && !hidden) base.rgb = clamp(base.rgb + without_bands(place, bare_dot), 0.0, 1.0);\n"
     "  float clear = water.w > 0.0 ? clear_water() : 1.0; vec3 sum = vec3(0.0), light = vec3(0.0); float near = 0.0, solid = 0.0, over = 0.0, shade = 0.0, wet = 0.0, under_text = 0.0, deep;\n"
     "  for (int j = 0; j < inside; ++j) for (int i = 0; i < inside; ++i) {\n"
          // (inside a polygon all the samples are the same: one tells for all)
@@ -637,8 +698,7 @@ static const char       join_fragment[] = VERSION GROUND
     "    sum += c * each; light += more * part * each; clean += n == 0u ? 0.0 : part * each;\n"
     "   }\n"
     "  }\n"
-    "  float all = float(inside * inside * samples), text = 0.0; vec3 text_color = vec3(0.0);\n"
-    "  if (text_on != 0 && under_text > 0.0) { vec4 t = text_at(gl_FragCoord.xy / float(dots)); text = t.a * under_text / all; text_color = t.rgb; }\n"
+    "  float all = float(inside * inside * samples);\n"
          // the transparency layer, over it: its color where it is drawn
     "  if (over > 0.0) {\n"
     "    vec4 layer = vec4(0.0);\n"
@@ -647,8 +707,38 @@ static const char       join_fragment[] = VERSION GROUND
     "    if (under_part < 1.0) clean *= 1.0 - layer.a / all;\n"
     "    if (layer.a > 0.0) sum = mix(sum, clamp(sum * under_part + (layer.rgb / layer.a * layer_part + layer_more.rgb) * all, 0.0, all), layer.a / all * over / all);\n"
     "  }\n"
-    "  if (text > 0.0) { sum = mix(sum, text_color * all, text); light *= 1.0 - text; clean *= 1.0 - text; near *= 1.0 - text; solid *= 1.0 - text; }\n"
-    "  out_color = vec4(sum / all, solid / all); out_depth = solid > 0.0 ? near / solid : 0.0; out_light = vec4(light / all, clean / all); out_under = vec4(base.rgb, bare / all); out_shade = vec2(shade, wet) / all;\n"
+    "  out_color = vec4(sum / all, solid / all); out_depth = solid > 0.0 ? near / solid : 0.0; out_light = vec4(light / all, clean / all); out_under = vec4(base.rgb, bare / all); out_shade = vec4(shade, wet, under_text, 0.0) / all;\n"
+    "}\n";
+
+/* The picture at the size it is seen, and the text of jo_printf(): its letters are kept as how far each dot is from their outline, then the
+   cells of the screen. After all the rest, in the dots of the window: as sharp as it can be. two: how much of it is seen, in blue. kind: 1:
+   between the dots of the picture */
+static const char       write_fragment[] = VERSION
+    "uniform sampler2D one, two; uniform vec2 size; uniform float lines; uniform int kind; in vec2 at; out vec4 color;\n"
+    LETTERS_OF_FONT
+    "uniform int text_on; uniform vec4 text_place; const int cells_from = " NUMBER_TEXT(LETTERS_ROWS) " * side, text_lines = 66;\n"
+    "vec4 text_at(vec2 p) {\n"
+    "  vec4 found = vec4(0.0); vec2 cell = (p - text_place.xy) / text_place.zw; ivec2 c = ivec2(floor(cell)); float fine_dot = dot_size * 8.0 * lines / (text_place.w * size.y);\n"
+         // (the foot of a letter goes under its cell, the top of a tall one over it)
+    "  for (int near = 0; near < 5; ++near) {\n"
+    "    ivec2 aside = near < 3 ? ivec2(0, near - 1) : ivec2(near * 2 - 7, 0), k = c - aside; if (k.x < 0 || k.y < 0 || k.y >= text_lines) continue; vec4 own = texelFetch(letters, ivec2(k.x, k.y + cells_from), 0); int letter = int(own.a * 255.0 + 0.5); if (letter == 0) continue;\n"
+         // the shades of a font of the game
+    "    ivec4 more = ivec4(texelFetch(letters, ivec2(k.x, k.y + cells_from + 2 * text_lines), 0) * 255.0 + 0.5); int shade = more.r - 1, turn = more.b; if (aside.x != 0 && turn == 0 || aside.y != 0 && turn != 0) continue;\n"
+         // (a letter lies on its side for a TV that does: jo_tate_set())
+    "    vec2 p = (cell - vec2(k)) * 8.0; if (turn == 1) p = vec2(p.y, 8.0 - p.x); else if (turn == 3) p = vec2(8.0 - p.y, p.x);\n"
+    "    if (shade >= 0) { float row = clamp(p.y - 0.5, 0.0, 7.0); ivec2 r = ivec2(int(row), shade + cells_from + 3 * text_lines); own.rgb = mix(texelFetch(letters, r, 0).rgb, texelFetch(letters, ivec2(min(r.x + 1, 7), r.y), 0).rgb, fract(row)); }\n"
+    "    float weight = float(more.g) * 0.5;\n"
+    "    float d = in_cell(letter, p), covers = clamp((d + (d > -reach ? weight : 0.0)) / fine_dot + 0.5, 0.0, 1.0); vec4 border = texelFetch(letters, ivec2(k.x, k.y + cells_from + text_lines), 0);\n"
+    "    if (border.a > 0.0) { float under = in_cell(letter, p - 1.0), around = border.a > 0.75 ? clamp((d + 3.0) / fine_dot + 0.5, 0.0, 1.0) * clamp((d + reach) * 3.0, 0.0, 1.0) : max(covers, clamp((under + (under > -reach ? weight : 0.0)) / fine_dot + 0.5, 0.0, 1.0)); own.rgb = mix(border.rgb, own.rgb, covers); covers = around; }\n"
+    "    if (covers > found.a) found = vec4(own.rgb, covers);\n"
+    "  }\n"
+    "  return found;\n"
+    "}\n"
+    "void main() {\n"
+    "  color = vec4(kind != 0 ? textureLod(one, at, 0.0).rgb : texelFetch(one, ivec2(at * vec2(textureSize(one, 0))), 0).rgb, 1.0); if (text_on == 0) return;\n"
+    "  vec2 q = at * vec2(textureSize(two, 0)) - 0.5, f = fract(q); ivec2 b = ivec2(floor(q)), last_one = textureSize(two, 0) - 1; float seen_there = 0.0;\n"
+    "  for (int k = 0; k < 4; ++k) { ivec2 o = ivec2(k & 1, k >> 1); seen_there += texelFetch(two, clamp(b + o, ivec2(0), last_one), 0).b * (o.x != 0 ? f.x : 1.0 - f.x) * (o.y != 0 ? f.y : 1.0 - f.y); }\n"
+    "  vec4 t = text_at(at * vec2(lines * size.x / size.y, lines)); color.rgb = mix(color.rgb, t.rgb, t.a * seen_there);\n"
     "}\n";
 
 /* A thin line of the background with the same surface on both sides is a hole between two polygons: closed */
@@ -885,8 +975,8 @@ static const char       steady_fragment[] = VERSION
     "  color = kept = vec4(c, 1.0);\n"
     "}\n";
 
-typedef struct { GLuint name; GLint size, shake, details, adding, path, quads, lit, even, shades, bands, shifted, penumbra, classes, kind, fine, eyes, of_bytes, text_on, text_priority, text_place, layered, layer_priority, layer_part, under_part, layer_more, scale, inside, samples, dots, priority, glows, shadows, smooth_screens, lamp_places, lamp_colors, view, sun, lamps, lights, ground, maps, soft, sun_map, sharp, spot, sky, water, water_across, water_time, lamp, face, bulbs, bulb_ways, inner, haze, clear; } program;
-static program          drawing, sun_drawing, lamp_drawing, joining, mending, hollow, calm, lighting, airing, wetting, bright, smaller, bigger, last, steady;
+typedef struct { GLuint name; GLint size, shake, details, adding, path, quads, lit, even, shades, bands, shifted, penumbra, classes, kind, fine, eyes, of_bytes, text_on, text_priority, text_place, lines, layered, layer_priority, layer_part, under_part, layer_more, scale, inside, samples, dots, priority, glows, shadows, smooth_screens, lamp_places, lamp_colors, view, sun, lamps, lights, ground, maps, soft, sun_map, sharp, spot, sky, water, water_across, water_time, lamp, face, bulbs, bulb_ways, inner, haze, clear; } program;
+static program          drawing, drawing_plain, sun_drawing, lamp_drawing, joining, mending, hollow, calm, lighting, airing, wetting, bright, smaller, bigger, last, steady, writing;
 
 static SDL_Window       *behind = NULL;         // (OpenGL asks for a window: never shown)
 static SDL_GLContext    context = NULL;
@@ -1076,7 +1166,7 @@ static bool             take_program(int n)
     for (int i = 0; i < UNITS; ++i)
         gl.Uniform1i(gl.GetUniformLocation(p->name, unit_names[i]), i);
 #define PLACE_OF(X) p->X = gl.GetUniformLocation(p->name, #X)
-    PLACE_OF(size); PLACE_OF(shake); PLACE_OF(path); PLACE_OF(quads); PLACE_OF(lit); PLACE_OF(even); PLACE_OF(shades); PLACE_OF(bands); PLACE_OF(shifted); PLACE_OF(penumbra); PLACE_OF(classes); PLACE_OF(kind); PLACE_OF(fine); PLACE_OF(eyes); PLACE_OF(of_bytes); PLACE_OF(text_on); PLACE_OF(text_priority); PLACE_OF(text_place); PLACE_OF(layered); PLACE_OF(layer_priority); PLACE_OF(layer_part); PLACE_OF(under_part); PLACE_OF(layer_more); PLACE_OF(scale); PLACE_OF(inside); PLACE_OF(samples); PLACE_OF(dots); PLACE_OF(priority);
+    PLACE_OF(size); PLACE_OF(shake); PLACE_OF(path); PLACE_OF(quads); PLACE_OF(lit); PLACE_OF(even); PLACE_OF(shades); PLACE_OF(bands); PLACE_OF(shifted); PLACE_OF(penumbra); PLACE_OF(classes); PLACE_OF(kind); PLACE_OF(fine); PLACE_OF(eyes); PLACE_OF(of_bytes); PLACE_OF(text_on); PLACE_OF(text_priority); PLACE_OF(text_place); PLACE_OF(lines); PLACE_OF(layered); PLACE_OF(layer_priority); PLACE_OF(layer_part); PLACE_OF(under_part); PLACE_OF(layer_more); PLACE_OF(scale); PLACE_OF(inside); PLACE_OF(samples); PLACE_OF(dots); PLACE_OF(priority);
     PLACE_OF(glows); PLACE_OF(shadows); PLACE_OF(smooth_screens); PLACE_OF(details); PLACE_OF(adding);
     PLACE_OF(lamp_places); PLACE_OF(lamp_colors); PLACE_OF(view); PLACE_OF(sun); PLACE_OF(lamps); PLACE_OF(lights);
     PLACE_OF(ground); PLACE_OF(maps); PLACE_OF(soft); PLACE_OF(sun_map); PLACE_OF(sharp); PLACE_OF(spot); PLACE_OF(sky); PLACE_OF(water); PLACE_OF(water_across); PLACE_OF(water_time); PLACE_OF(lamp); PLACE_OF(face); PLACE_OF(bulbs); PLACE_OF(bulb_ways); PLACE_OF(inner); PLACE_OF(haze); PLACE_OF(clear);
@@ -1113,36 +1203,22 @@ static GLuint           texture(int unit, GLenum kind)
 
 static GLuint           memory, palette, places, seen;     // of the screen that turns
 static GLuint           letters;        // the shapes of the letters of a text, then its cells
-static GLuint           vram, commands, numbers, empty, shifts, change, shape, nothing, corners, order;
-
-/* The numbers of join_fragment. A letter: its outline, its width */
-#define LETTERS_IN_A_ROW 16
-#define LETTERS_FIRST   32
-#define LETTERS_ROWS    6
-#define LETTERS_WIDTH   (LETTERS_IN_A_ROW * PC_LETTER_SIDE)
-#define LETTERS_HEIGHT  (LETTERS_ROWS * PC_LETTER_SIDE)
-#define PC_LETTER_OTHER 'z'         // takes the place of the backslash
+static GLuint           atlas, sorted_order, vram, commands, numbers, empty, shifts, change, shape, nothing, corners, order;
 
 static void             make_letters(void)
 {
-    static unsigned char all[LETTERS_HEIGHT + 2 * PC_TEXT_LINES][LETTERS_WIDTH][4];
+    static unsigned char all[TEXT_ROWS][LETTERS_WIDTH][4];
 
-    for (int n = 0; n < pc_letter_count; ++n)
-    {
-        const pc_letter * const l = &pc_letters[n];
-        const int       at = l->code - LETTERS_FIRST;
-
-        if (at < 0 || at >= LETTERS_IN_A_ROW * LETTERS_ROWS)
-            continue;
-        for (int i = 0; i < PC_LETTER_SIDE * PC_LETTER_SIDE; ++i)
+    for (int code = PC_FIRST_GLYPH; code <= PC_COPYRIGHT; ++code)
+        for (int i = 0; i < PC_TEXT_LETTER_SIDE * PC_TEXT_LETTER_SIDE; ++i)
         {
-            unsigned char * const to = all[at / LETTERS_IN_A_ROW * PC_LETTER_SIDE + i / PC_LETTER_SIDE][at % LETTERS_IN_A_ROW * PC_LETTER_SIDE + i % PC_LETTER_SIDE];
+            const int   at = code - LETTERS_FIRST;
+            const char  dot = pc_text_letters[code - PC_FIRST_GLYPH][i];
 
-            to[0] = (unsigned char)(((l->dots[i] == PC_LETTER_OTHER ? '\\' : l->dots[i]) - PC_LETTER_FIRST) * 255 / PC_LETTER_LEVELS);
-            to[1] = l->width;
+            all[at / LETTERS_IN_A_ROW * PC_TEXT_LETTER_SIDE + i / PC_TEXT_LETTER_SIDE][at % LETTERS_IN_A_ROW * PC_TEXT_LETTER_SIDE + i % PC_TEXT_LETTER_SIDE][0] =
+                (unsigned char)(((dot == PC_LETTER_OTHER ? '\\' : dot) - PC_LETTER_FIRST) * 255 / PC_LETTER_LEVELS);
         }
-    }
-    gl.TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, LETTERS_WIDTH, LETTERS_HEIGHT + 2 * PC_TEXT_LINES, 0, GL_RGBA, GL_UNSIGNED_BYTE, all);
+    gl.TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, LETTERS_WIDTH, TEXT_ROWS, 0, GL_RGBA, GL_UNSIGNED_BYTE, all);
 }
 
 static bool             open_card(void)
@@ -1168,6 +1244,7 @@ static bool             open_card(void)
     pc_start_done("OpenGL");
     open_binaries();
     ask_program(&drawing, draw_vertex, draw_fragment);
+    ask_program(&drawing_plain, draw_vertex, plain_fragment);
     ask_program(&joining, whole_vertex, join_fragment);
     ask_program(&mending, whole_vertex, mend_fragment);
     ask_program(&wetting, whole_vertex, wet_fragment);
@@ -1178,11 +1255,12 @@ static bool             open_card(void)
     ask_program(&bigger, whole_vertex, bigger_fragment);
     ask_program(&last, whole_vertex, last_fragment);
     ask_program(&steady, whole_vertex, steady_fragment);
+    ask_program(&writing, whole_vertex, write_fragment);
     needed = asked_count;
     ask_program(&lighting, lamps_vertex, lamps_fragment);
     ask_program(&airing, lamps_vertex, air_fragment);
-    ask_program(&sun_drawing, sun_vertex, draw_fragment);
-    ask_program(&lamp_drawing, lamp_vertex, draw_fragment);
+    ask_program(&sun_drawing, sun_vertex, shadow_fragment);
+    ask_program(&lamp_drawing, lamp_vertex, shadow_fragment);
     can_light = true;
     for (int n = 0; n < asked_count; ++n)
         if (!take_program(n))
@@ -1196,6 +1274,10 @@ static bool             open_card(void)
     pc_start_done(kept == asked_count ? "programs kept" : "programs made");
     vram = texture(VRAM, GL_TEXTURE_2D);
     gl.TexImage2D(GL_TEXTURE_2D, 0, GL_RG8UI, VRAM_WIDTH, VRAM_HEIGHT, 0, GL_RG_INTEGER, GL_UNSIGNED_BYTE, NULL);
+    atlas = texture(ATLAS, GL_TEXTURE_2D);
+    gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    gl.TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, PC_ATLAS_SIDE, PC_ATLAS_SIDE, 0, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, NULL);
     commands = texture(COMMANDS, GL_TEXTURE_2D);
     gl.TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32I, COMMANDS_WIDTH, COMMANDS_HEIGHT, 0, GL_RGBA_INTEGER, GL_INT, NULL);
     numbers = texture(NUMBERS, GL_TEXTURE_2D);
@@ -1216,6 +1298,7 @@ static bool             open_card(void)
     gl.BindVertexArray(shape);
     gl.GenBuffers(1, &corners);
     gl.GenBuffers(1, &order);
+    gl.GenBuffers(1, &sorted_order);
     gl.BindBuffer(GL_ARRAY_BUFFER, corners);
     gl.BindBuffer(GL_ELEMENT_ARRAY_BUFFER, order);
 #define FIELD(PLACE, COUNT, NAME) \
@@ -1269,6 +1352,7 @@ const char              *pc_card_name(void)
 */
 typedef enum { STEP_START, STEP_OPAQUE, STEP_MIXED, STEP_SUN, STEP_JOIN, STEP_MEND, STEP_CORNERS, STEP_LAMPS, STEP_GLOW, STEP_LAST, STEPS } card_step;
 #define STAMPS          512         // on their way: many pictures, the card has made the oldest one for long
+#define FIRST_ONES      8           // pictures: the card makes its programs ready
 #define ONE_IN          16          // pictures: to ask the time makes the processor wait a little
 static struct { bool on; GLuint names[STAMPS]; unsigned char steps[STAMPS]; unsigned int count, pictures, all_pictures; Uint64 before; double all[STEPS]; } stamps;
 
@@ -1287,7 +1371,7 @@ static void             step_done(card_step step)
     const unsigned int  at = stamps.count % STAMPS;
 
     if (step == STEP_START)
-        stamps.on = stamps.all_pictures % ONE_IN == 0 || pc_device_script();
+        stamps.on = stamps.all_pictures >= FIRST_ONES && (stamps.all_pictures % ONE_IN == 0 || pc_device_script());
     stamps.all_pictures += step == STEP_LAST;
     if (!stamps.on)
         return;
@@ -1453,6 +1537,21 @@ static void             fail(void)
 #define SUN_SIDE        2048
 #define SHARP_REACH     0.4f        // of a dot of the Saturn
 
+/* What is new in pc_atlas.c */
+static void             send_atlas(void)
+{
+    const pc_atlas_part *parts;
+    const int           count = pc_atlas_parts(&parts);
+
+    if (count == 0)
+        return;
+    gl.ActiveTexture(GL_TEXTURE0 + ATLAS);
+    gl.PixelStorei(GL_UNPACK_ROW_LENGTH, PC_ATLAS_SIDE);
+    for (int i = 0; i < count; ++i)
+        gl.TexSubImage2D(GL_TEXTURE_2D, 0, parts[i].x, parts[i].y, parts[i].width, parts[i].height, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, parts[i].pixels);
+    gl.PixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+}
+
 /* The corners of the quads from the first one, then from the last one: its 2 triangles too */
 #define QUAD_CORNERS    6
 static int              ordered = 0;            // quads
@@ -1605,9 +1704,56 @@ static bool             can_sort(const pc_card_list *list)
     return !pc_no_light;
 }
 
+static bool             is_plain(const pc_card_command *c)
+{
+    const unsigned int  flags = c->texture[2] >> 16;
+
+    if (!(flags & PC_CARD_TEXTURED))
+        return (flags & ~(unsigned int)(PLAIN_FLAGS | PC_CARD_ROUNDED)) == 0;
+    return (flags & PC_CARD_DECODED) && (flags & ~(unsigned int)PLAIN_FLAGS) == 0;
+}
+
+/* The corners of the opaque quads, from the last one: the ones of plain_fragment, then the others. Their depths tell which one is seen, in any
+   order */
+static GLuint           *sorted_corners = NULL;
+
+static void             sort_opaque(const pc_card_list *list, int of[2])       // of: how many corners of each, the plain ones are of[1]
+{
+    static const GLuint backward[QUAD_CORNERS] = {0, 3, 2, 0, 1, 3};
+    static size_t       room = 0;
+    const size_t        needed = (size_t)list->vertex_count / 4 * QUAD_CORNERS;
+    GLuint              *to;
+
+    if (needed > room)
+    {
+        room = needed * 2;
+        sorted_corners = SDL_realloc(sorted_corners, room * sizeof(*sorted_corners));
+        if (sorted_corners == NULL)
+            exit(1);
+    }
+    to = sorted_corners;
+    for (int plain = 1; plain >= 0; --plain)
+    {
+        const GLuint * const from = to;
+
+        for (int i = list->batch_count - 1; i >= 0; --i)
+        {
+            const pc_card_batch * const b = &list->batches[i];
+
+            for (int q = b->first + b->quads - 1; b->kind == PC_CARD_REPLACE && !b->layer && q >= b->first; --q)
+                for (int k = 0; k < QUAD_CORNERS && is_plain(&list->commands[(int)(list->vertices[q * 4].command + 0.5f)]) == plain; ++k)
+                    *to++ = (GLuint)q * 4 + backward[k];
+        }
+        of[plain] = (int)(to - from);
+    }
+    gl.BindBuffer(GL_ELEMENT_ARRAY_BUFFER, sorted_order);
+    gl.BufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)((size_t)(of[0] + of[1]) * sizeof(*sorted_corners)), sorted_corners, GL_STREAM_DRAW);
+}
+
 static void             draw_opaque(const pc_card_list *list)
 {
     static const float  nothing_yet = 0;
+    int                 of[2];
 
     gl.DepthMask(GL_TRUE);
     gl.ClearBufferfv(GL_DEPTH, 0, &nothing_yet);
@@ -1616,9 +1762,12 @@ static void             draw_opaque(const pc_card_list *list)
     prepare(PC_CARD_REPLACE, 0);
     gl.ColorMaski(VEIL - COLOR, GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);        // (nothing yet, and an opaque one leaves nothing there)
     gl.ColorMaski(LIGHT - COLOR, GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
-    for (int i = list->batch_count - 1; i >= 0; --i)
-        if (list->batches[i].kind == PC_CARD_REPLACE && !list->batches[i].layer)
-            draw_quads(&list->batches[i], true);
+    sort_opaque(list, of);
+    gl.UseProgram(drawing_plain.name);
+    gl.DrawElements(GL_TRIANGLES, of[1], GL_UNSIGNED_INT, NULL);
+    gl.UseProgram(drawing.name);
+    gl.DrawElements(GL_TRIANGLES, of[0], GL_UNSIGNED_INT, (const void *)((size_t)of[1] * sizeof(GLuint)));
+    gl.BindBuffer(GL_ELEMENT_ARRAY_BUFFER, order);
     gl.DepthMask(GL_FALSE);
 }
 
@@ -1722,6 +1871,7 @@ void                    pc_card_draw(int number, const pc_card_list *list)
     if (list->command_count == 0)
         return;
     send_vram();
+    send_atlas();
     gl.ActiveTexture(GL_TEXTURE0 + COMMANDS);
     {
         static pc_card_command  whole[COMMANDS_WIDTH * COMMANDS_HEIGHT / 4];    // (whole lines of the texture)
@@ -1736,24 +1886,27 @@ void                    pc_card_draw(int number, const pc_card_list *list)
     gl.BindBuffer(GL_ARRAY_BUFFER, corners);
     gl.BufferData(GL_ARRAY_BUFFER, (GLsizeiptr)((size_t)list->vertex_count * sizeof(*list->vertices)), list->vertices, GL_STREAM_DRAW);
     make_order(list->vertex_count / 4);
-    gl.UseProgram(drawing.name);
-    gl.Uniform2f(drawing.size, (float)pc_mode.width, (float)pc_mode.height);
-    gl.Uniform1f(drawing.quads, (float)(list->vertex_count / 4 + 1));
-    gl.Uniform1i(drawing.fine, pc_set.smooth_colors);
-    gl.Uniform1i(drawing.smooth_screens, screens_smoothed());
-    gl.Uniform1i(drawing.details, pc_set.detailed_textures);
-    gl.Uniform1i(drawing.adding, 0);
-    if (pc_set.light_antialiasing)
-        gl.Uniform2f(drawing.shake, (part_of(serial % SHAKES + 1, 2) - 0.5f) / (float)dots, (part_of(serial % SHAKES + 1, 3) - 0.5f) / (float)dots);
-    else
-        gl.Uniform2f(drawing.shake, 0, 0);
-    gl.Uniform1i(drawing.of_bytes, list->bytes);
-    gl.Uniform4fv(drawing.water, 1, f->lights.water);
-    gl.Uniform4fv(drawing.view, 1, (const float [4]){f->lights.middle[0] / f->lights.focal, f->lights.middle[1] / f->lights.focal, (float)pc_mode.width / f->lights.focal, (float)pc_mode.height / f->lights.focal});
-    gl.Uniform1i(drawing.samples, f->samples);
-    gl.Uniform1i(drawing.eyes, pc_no_light);
+    for (const program *p = &drawing_plain; p != NULL; p = p == &drawing ? NULL : &drawing)     // (the last one is the one in use)
+    {
+        gl.UseProgram(p->name);
+        gl.Uniform2f(p->size, (float)pc_mode.width, (float)pc_mode.height);
+        gl.Uniform1f(p->quads, (float)(list->vertex_count / 4 + 1));
+        gl.Uniform1i(p->fine, pc_set.smooth_colors);
+        gl.Uniform1i(p->smooth_screens, screens_smoothed());
+        gl.Uniform1i(p->details, pc_set.detailed_textures);
+        gl.Uniform1i(p->adding, 0);
+        if (pc_set.light_antialiasing)
+            gl.Uniform2f(p->shake, (part_of(serial % SHAKES + 1, 2) - 0.5f) / (float)dots, (part_of(serial % SHAKES + 1, 3) - 0.5f) / (float)dots);
+        else
+            gl.Uniform2f(p->shake, 0, 0);
+        gl.Uniform1i(p->of_bytes, list->bytes);
+        gl.Uniform4fv(p->water, 1, f->lights.water);
+        gl.Uniform4fv(p->view, 1, (const float [4]){f->lights.middle[0] / f->lights.focal, f->lights.middle[1] / f->lights.focal, (float)pc_mode.width / f->lights.focal, (float)pc_mode.height / f->lights.focal});
+        gl.Uniform1i(p->samples, f->samples);
+        gl.Uniform1i(p->eyes, pc_no_light);
+        gl.Uniform1f(p->scale, (float)(dots * inside));
+    }
     f->eyes = pc_no_light;
-    gl.Uniform1f(drawing.scale, (float)(dots * inside));
     gl.LogicOp(GL_OR);
     for (GLenum i = 0; i < 4; ++i)
         gl.Enable(GL_CLIP_DISTANCE0 + i);
@@ -1810,7 +1963,7 @@ void                    pc_card_draw(int number, const pc_card_list *list)
     for (GLuint i = 0; i < TARGETS; ++i)
         gl.ColorMaski(i, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     step_done(STEP_MIXED);
-    for (int i = 0; can_light && pc_set.lights && pc_set.precise_3d && i < list->light_count; ++i)
+    for (int i = 0; can_light && pc_set.lights && pc_set.precise_3d && !pc_set.wireframe && i < list->light_count; ++i)
     {
         if (list->lights[i].day > 0)
             see_from_sun(f, list, i);
@@ -1892,7 +2045,8 @@ static bool             send_screens(const pc_card_screens *s)
         if (s->text.on)
         {
             bind(LETTERS, GL_TEXTURE_2D, letters);
-            gl.TexSubImage2D(GL_TEXTURE_2D, 0, 0, LETTERS_HEIGHT, PC_TEXT_COLUMNS, 2 * PC_TEXT_LINES, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, s->text.cells);
+            gl.TexSubImage2D(GL_TEXTURE_2D, 0, 0, LETTERS_HEIGHT, PC_TEXT_COLUMNS, PC_TEXT_LAYERS * PC_TEXT_LINES, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, s->text.cells);
+            gl.TexSubImage2D(GL_TEXTURE_2D, 0, 0, SHADES_AT, PC_TEXT_SHADE_ROWS, PC_TEXT_SHADES, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, s->text.shades);
             bind(EMPTY, GL_TEXTURE_2D, empty);
         }
         new = true;
@@ -2001,6 +2155,39 @@ void                    pc_card_open_window(void (*open)(void))
     SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, 0);
 }
 
+/* The text of the last picture, put as it is shown */
+typedef struct { bool on; float place[4], lines; } written;
+static written          text;
+static canvas           with_text;
+
+/* The last picture with its text, in a picture of width x height. between: the dots of the picture don't show, if it is bigger */
+static void             write_on(GLuint to, int width, int height, bool between)
+{
+    const canvas        c = {.name = to, .width = width, .height = height};
+    const bool          same_size = width == picture_width && height == picture_height;
+    const GLint         how = between && !same_size ? GL_LINEAR : GL_NEAREST;
+
+    gl.UseProgram(writing.name);
+    gl.BindVertexArray(nothing);
+    gl.Uniform1i(writing.kind, how == GL_LINEAR);
+    gl.Uniform1i(writing.text_on, text.on);
+    gl.Uniform1f(writing.lines, text.lines);
+    gl.Uniform4fv(writing.text_place, 1, text.place);
+    bind(LETTERS, GL_TEXTURE_2D, letters);
+    paint(&c, &writing, shown->textures[0], joined.textures[4], width, height);
+}
+
+/* The same, to go to the memory */
+static const canvas     *for_memory(void)
+{
+    static const GLenum format[] = {GL_RGBA8};
+
+    if (!text.on || !canvas_room(&with_text, picture_width, picture_height, 1, format))
+        return shown;
+    write_on(with_text.name, picture_width, picture_height, false);
+    return &with_text;
+}
+
 /* texture: one of the window's. false: the card hasn't got it, the pictures go through the memory */
 bool                    pc_card_can_show(GLuint in)
 {
@@ -2014,8 +2201,8 @@ void                    pc_card_finish(void)
         gl.Finish();
 }
 
-/* The last picture, in a texture of the window. false: it is in the memory */
-bool                    pc_card_show(GLuint in)
+/* The last picture, in a texture of the window, of width x height. false: it is in the memory */
+bool                    pc_card_show(GLuint in, int width, int height)
 {
     static GLuint       to = 0;
 
@@ -2023,17 +2210,16 @@ bool                    pc_card_show(GLuint in)
         return false;
     if (to == 0)
         gl.GenFramebuffers(1, &to);
-    gl.BindFramebuffer(GL_READ_FRAMEBUFFER, shown->name);
-    gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER, to);
-    gl.FramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, in, 0);
-    gl.BlitFramebuffer(0, 0, picture_width, picture_height, 0, 0, picture_width, picture_height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    gl.BindFramebuffer(GL_FRAMEBUFFER, to);
+    gl.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, in, 0);
+    write_on(to, width, height, pc_set.screen != PC_SHARP);
     gl.Flush();
     return true;
 }
 
 static void             read_picture(unsigned int *picture)
 {
-    gl.BindFramebuffer(GL_FRAMEBUFFER, shown->name);
+    gl.BindFramebuffer(GL_FRAMEBUFFER, for_memory()->name);
     gl.ReadPixels(0, 0, picture_width, picture_height, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, picture);
 }
 
@@ -2171,12 +2357,12 @@ static void             make_steady(const frame *f, int width, int height, bool 
 
 _Bool                   pc_card_picture(int number, const pc_card_screens *s, unsigned int *picture, int dots)
 {
-    static const GLenum of_joined[] = {GL_RGBA8, GL_R32F, GL_RGBA16F, GL_RGBA8, GL_RG8}, of_dark[] = {GL_RG8}, of_light[] = {GL_RGBA16F}, of_result[] = {GL_RGBA8};
+    static const GLenum of_joined[] = {GL_RGBA8, GL_R32F, GL_RGBA16F, GL_RGBA8, GL_RGBA8}, of_dark[] = {GL_RG8}, of_light[] = {GL_RGBA16F}, of_result[] = {GL_RGBA8};
     const frame * const f = &frames[number];
     const int           width = pc_mode.width * dots, height = pc_mode.height * dots;
-    const bool          shadows = pc_set.soft_shadows && pc_set.precise_3d && !f->eyes;
-    const bool          lamps = can_light && !f->eyes && pc_set.lights && pc_set.precise_3d && is_lit(f);
-    const bool          wet = !f->eyes && f->lights.water[3] > 0, airy = lamps && pc_set.air;
+    const bool          shadows = pc_set.soft_shadows && pc_set.precise_3d && !f->eyes && !pc_set.wireframe;
+    const bool          lamps = can_light && !f->eyes && pc_set.lights && pc_set.precise_3d && !pc_set.wireframe && is_lit(f);
+    const bool          wet = !f->eyes && f->lights.water[3] > 0, airy = lamps && pc_set.air, glows = pc_set.glow && !f->eyes && !pc_set.wireframe;
     GLuint              seen;
     float               priority[PC_CLASSES + 1] = {0};
     made_of             now;
@@ -2246,7 +2432,7 @@ _Bool                   pc_card_picture(int number, const pc_card_screens *s, un
     gl.Uniform1i(joining.ground, s->ground);
     gl.Uniform1i(joining.text_on, s->text.on);
     gl.Uniform1f(joining.text_priority, (float)s->text.priority);
-    gl.Uniform4fv(joining.text_place, 1, (const float [4]){s->text.left, s->text.top, s->text.wide, s->text.high});
+    text = (written){s->text.on, {s->text.left, s->text.top, s->text.wide, s->text.high}, (float)pc_mode.height};
     gl.Uniform1i(joining.layered, f->has_layer && s->layered);
     if (f->has_layer)
     {
@@ -2261,7 +2447,7 @@ _Bool                   pc_card_picture(int number, const pc_card_screens *s, un
     paint(&joined, &joining, 0, 0, width, height);
     step_done(STEP_JOIN);
     gl.UseProgram(mending.name);
-    gl.Uniform1i(mending.dots, dots);
+    gl.Uniform1i(mending.dots, pc_set.wireframe ? 0 : dots);        // (nothing to mend between two wires)
     bind(THREE, GL_TEXTURE_2D, joined.textures[1]);
     paint(&mended, &mending, joined.textures[0], joined.textures[3], width, height);
     seen = mended.textures[0];
@@ -2298,7 +2484,7 @@ _Bool                   pc_card_picture(int number, const pc_card_screens *s, un
         }
     }
     step_done(STEP_LAMPS);
-    if (pc_set.glow && !f->eyes)
+    if (glows)
     {
         paint(&lights[0], &bright, seen, joined.textures[2], width, height);
         for (int i = 1; i < LEVELS; ++i)
@@ -2309,8 +2495,8 @@ _Bool                   pc_card_picture(int number, const pc_card_screens *s, un
     }
     step_done(STEP_GLOW);
     gl.UseProgram(last.name);
-    gl.Uniform1f(last.glows, pc_set.glow && !f->eyes ? 1 : 0);
-    gl.Uniform1f(last.sharp, pc_set.sharp_details && !f->eyes ? (float)dots * SHARP_REACH : 0);
+    gl.Uniform1f(last.glows, glows ? 1 : 0);
+    gl.Uniform1f(last.sharp, pc_set.sharp_details && !f->eyes && !pc_set.wireframe ? (float)dots * SHARP_REACH : 0);
     gl.Uniform4fv(last.spot, 1, (const float [4]){f->lights.spot[0], f->lights.spot[1], lamps ? f->lights.spot[2] * f->lights.day : 0, (float)width / (float)height});
     gl.Uniform1i(last.kind, f->eyes ? 0 : pc_set.colors);
     gl.Uniform1f(last.shadows, shadows ? 1 : 0);
@@ -2343,6 +2529,7 @@ _Bool                   pc_card_picture(int number, const pc_card_screens *s, un
 
         if (coming == size)
             take_picture(picture);
+        gl.BindFramebuffer(GL_FRAMEBUFFER, for_memory()->name);
         if (on_the_way == 0)
             gl.GenBuffers(1, &on_the_way);
         gl.BindBuffer(GL_PIXEL_PACK_BUFFER, on_the_way);

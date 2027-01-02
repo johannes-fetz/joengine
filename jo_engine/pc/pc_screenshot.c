@@ -188,7 +188,7 @@ static bool             write_png(FILE *f, const unsigned int *picture, int widt
 }
 
 /* Beside the program, or with the saves when nothing can be written there (a game in the folder of the programs) */
-_Bool                   pc_screenshot(const unsigned int *picture, int width, int height)
+_Bool                   pc_screenshot(const unsigned int *picture, int width, int height, char name[PC_PATH])
 {
     char                folder[PC_PATH], path[PC_PATH * 2];
     int                 now[7];
@@ -213,7 +213,8 @@ _Bool                   pc_screenshot(const unsigned int *picture, int width, in
 
             if (n > 1)
                 snprintf(again, sizeof(again), "_%d", n);
-            snprintf(path, sizeof(path), "%s/%s_%04d-%02d-%02d_%02d-%02d-%02d%s.png", folder, pc_program, now[0], now[1], now[2], now[4], now[5], now[6], again);
+            snprintf(name, PC_PATH, "%s_%04d-%02d-%02d_%02d-%02d-%02d%s.png", pc_program, now[0], now[1], now[2], now[4], now[5], now[6], again);
+            snprintf(path, sizeof(path), "%s/%s", folder, name);
             if ((f = pc_file_open(path, "rb")) == NULL)
                 break;
             fclose(f);

@@ -194,6 +194,44 @@ void                    pc_system_beside(const char *name, char path[PC_PATH])
 
 /* Windows' folder for them, then the program's name (not its folder: Steam deletes that one with the game) */
 /* (the times of the system: 100 ns) */
+/* The driver of the card takes a part of a second to be loaded, at the first window that asks for it: a small one never shown, in a
+   thread. Nothing waits for it, nothing depends on it */
+typedef HGLRC (WINAPI *make_context)(HDC);
+typedef BOOL (WINAPI *end_context)(HGLRC);
+
+static DWORD WINAPI     warm(LPVOID unused)
+{
+    const PIXELFORMATDESCRIPTOR wanted = {.nSize = sizeof(wanted), .nVersion = 1, .dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER,
+                                          .iPixelType = PFD_TYPE_RGBA, .cColorBits = 32};
+    const HMODULE       library = LoadLibraryA("opengl32.dll");
+    const make_context  make = library != NULL ? (make_context)(void *)GetProcAddress(library, "wglCreateContext") : NULL;
+    const end_context   end = library != NULL ? (end_context)(void *)GetProcAddress(library, "wglDeleteContext") : NULL;
+    const HWND          window = make != NULL && end != NULL ? CreateWindowExA(0, "STATIC", "", WS_POPUP, 0, 0, 1, 1, NULL, NULL, NULL, NULL) : NULL;
+    const HDC           place = window != NULL ? GetDC(window) : NULL;
+
+    (void)unused;
+    if (place != NULL && SetPixelFormat(place, ChoosePixelFormat(place, &wanted), &wanted))
+    {
+        const HGLRC     context = make(place);
+
+        if (context != NULL)
+            end(context);
+    }
+    if (place != NULL)
+        ReleaseDC(window, place);
+    if (window != NULL)
+        DestroyWindow(window);
+    return 0;
+}
+
+void                    pc_system_warm_card(void)
+{
+    const HANDLE        thread = CreateThread(NULL, 0, warm, NULL, 0, NULL);
+
+    if (thread != NULL)
+        CloseHandle(thread);
+}
+
 double                  pc_system_age(void)
 {
     FILETIME            made, unused[3], now;
@@ -281,6 +319,49 @@ void                    pc_folder_list(const char *path, void (*each)(const char
             each(name);
     while (FindNextFileW(h, &found));
     FindClose(h);
+}
+
+/* The stack of the game, always at the same place, among the memories of the Saturn that nothing uses: pc_state.c keeps it with the rest.
+   Before it, a page that can't be written (its end: a crash, not something else written over), then the one of pc_system_aside().
+   Windows wants to know where the stack is: in the block of the thread, as its own fibers have it */
+#define STACK           0x10000000u
+#define ASIDE_SIZE      0x100000u
+#define STACK_SIZE      0x1000000u
+#define PAGE            0x1000u
+#define SHADOW          64              // bytes over the first call: the room it may use, and the alignment
+#define STACK_FREED_FROM 0x1478         // in the block of the thread: DeallocationStack
+
+extern int              pc_game_main(void);
+
+char                    *pc_stack_now;
+char                    *pc_system_stack_start(void) { return (char *)(size_t)(STACK + ASIDE_SIZE + PAGE); }
+char                    *pc_system_stack_end(void) { return (char *)(size_t)(STACK + ASIDE_SIZE + STACK_SIZE); }
+
+static void             on_our_stack(void) { exit(pc_game_main()); }
+
+int                     main(void)
+{
+    NT_TIB * const      thread = (NT_TIB *)NtCurrentTeb();
+    DWORD               before;
+
+    VirtualProtect((void *)(size_t)(STACK + ASIDE_SIZE), PAGE, PAGE_NOACCESS, &before);
+    thread->StackBase = pc_system_stack_end();
+    thread->StackLimit = (void *)(size_t)STACK;
+    *(void **)((char *)thread + STACK_FREED_FROM) = (void *)(size_t)STACK;
+    __asm__ volatile ("movq %0, %%rsp\n\tcallq *%1" : : "r" (pc_system_stack_end() - SHADOW), "r" (on_our_stack) : "memory");
+    __builtin_unreachable();
+}
+
+__attribute__((noinline)) _Bool pc_system_aside(void (*work)(void))
+{
+    char                *top = (char *)(size_t)(STACK + ASIDE_SIZE - SHADOW);
+
+    __asm__ volatile ("pushq %%rbp\n\tmovq %%rsp, %2\n\tmovq %0, %%rsp\n\tcallq *%1\n\tmovq %2, %%rsp\n\tpopq %%rbp"
+                      : "+a" (top), "+d" (work), "+m" (pc_stack_now) :
+                      : "rbx", "rcx", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "memory", "cc",
+                        "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7", "xmm8", "xmm9", "xmm10", "xmm11",
+                        "xmm12", "xmm13", "xmm14", "xmm15");
+    return true;
 }
 
 /* The second stack: of the jobs of the slave CPU (pc_slave.c) */

@@ -180,6 +180,30 @@ static void             go_to(int t, unsigned int s)
     playing = true;
 }
 
+void                    pc_cd_stop(void) { stop(); }
+
+void                    pc_cd_goes_on(void)
+{
+    const unsigned int  in_sector = byte;
+
+    if (!playing)
+        return;
+    go_to(now, sector);
+    byte = in_sector;
+}
+
+void                    pc_cd_state(void)
+{
+    pc_state_part(&playing, sizeof(playing));
+    pc_state_part(&now, sizeof(now));
+    pc_state_part(&first, sizeof(first));
+    pc_state_part(&last, sizeof(last));
+    pc_state_part(&left, sizeof(left));
+    pc_state_part(&sector, sizeof(sector));
+    pc_state_part(&byte, sizeof(byte));
+    pc_state_part(data, sizeof(data));
+}
+
 void                    __jo_pc_cd_play(int from, int to, unsigned int fad, int repeat)
 {
     pc_audio_lock();
@@ -201,6 +225,8 @@ void                    __jo_pc_cd_pause(void)
     stop();
     pc_audio_unlock();
 }
+
+_Bool                   pc_cd_plays(void) { return playing; }
 
 _Bool                   __jo_pc_cd_playing(unsigned int *fad)
 {

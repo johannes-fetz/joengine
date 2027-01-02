@@ -69,6 +69,11 @@ static jo_smooth_camera_background background_function = JO_NULL;
 static unsigned int             shown_tag = 0;
 static int                      shown_fields = 0;
 static int                      last_duration = 1;
+#ifdef JO_PC
+/** @brief The pictures between 2 frames are drawn by the computer: nothing slides, the functions of the game are still called */
+static bool                     replaced = false;
+static int                      asked_margin = 0;
+#endif
 
 /** @brief How far the view turned since the image was drawn (the angle of the next image: drawn when this one is displayed) */
 static short                    turned_since(const view_image * const image)
@@ -116,9 +121,17 @@ static void                     each_field(void)
             JO_ZERO(turned);
         most = jo_int2fixed(current_margin);
         slide = JO_CLAMP(jo_fixed_mult(image->distance, jo_tan_angle((jo_angle)turned)), -most, most);
+#ifdef JO_PC
+        if (replaced)
+            JO_ZERO(turned);
+#endif
         if (background_function != JO_NULL)
             background_function((jo_angle)(image->yaw + turned));
     }
+#ifdef JO_PC
+    if (replaced)
+        return;
+#endif
     // (the image starts at the left of its margin)
     jo_vdp2_rotate_frame_buffer(0, JO_FIXED_1, 0, 0, -jo_int2fixed(current_margin) - slide, 0);
     __jo_vdp2_commit_in_vblank();
@@ -129,8 +142,20 @@ bool                            jo_3d_smooth_camera_enable(const int margin)
     const int                   rounded = (margin + MARGIN_STEP - 1) & ~(MARGIN_STEP - 1);
 
 #ifdef JO_PC
-    if (__jo_3d_screen.width != __jo_screen.width)      // (nothing more beside a wide screen)
-        return (false);
+    asked_margin = margin;
+    if (running && replaced != __jo_pc_turns_smoothly())
+        jo_3d_smooth_camera_disable();
+    replaced = __jo_pc_turns_smoothly();
+    if (replaced)
+    {
+        if (!running)
+        {
+            jo_memset(images, 0, sizeof(images));
+            vblank_event = jo_core_add_vblank_callback(each_field);
+            running = true;
+        }
+        return (true);
+    }
 #endif
     if (__jo_screen.hires || __jo_screen.interlace || rounded < 0 || jo_core_get_screen_width() + 2 * rounded > JO_VDP1_FB_WIDTH ||
         jo_3d_transparency_is_running() || jo_3d_render_to_image_get() != JO_NULL)
@@ -168,6 +193,10 @@ void                            jo_3d_smooth_camera_disable(void)
     jo_3d_smooth_camera_end();
     running = false;
     jo_core_remove_vblank_callback(vblank_event);
+#ifdef JO_PC
+    if (replaced)
+        return;
+#endif
     __jo_vdp1_set_extra_width(0);
     JO_ZERO(current_margin);
     jo_vdp2_disable_frame_buffer_rotation();
@@ -206,6 +235,10 @@ void                            jo_3d_smooth_camera_begin(const jo_angle yaw, co
 
     if (!running || in_image)
         return;
+#ifdef JO_PC
+    if (replaced != __jo_pc_turns_smoothly())       // (the setting has changed)
+        jo_3d_smooth_camera_enable(asked_margin);
+#endif
     in_image = true;
     image = IMAGE_OF_FRAME(__jo_vdp1_frame_tag());
     sr = __jo_core_disable_interrupts();

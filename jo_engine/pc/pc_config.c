@@ -20,7 +20,7 @@
 #define LINE_ROOM       1200        // (the "mapping" of a gamepad is long)
 #define AUTO            "auto"
 
-pc_settings             pc_set = {.draw_distance = 1, .resolution = 1, .antialiasing = 1, .volume = PC_FULL_VOLUME, .show_key = 1};
+pc_settings             pc_set = {.draw_distance = 1, .resolution = 1, .antialiasing = 1, .volume = PC_FULL_VOLUME, .show_key = 1, .pause_away = 1, .menu_effects = 1};
 
 typedef struct { char section[SECTION_ROOM], name[NAME_ROOM], *value; } entry;
 static entry            entries[ENTRIES];
@@ -28,7 +28,7 @@ static int              count = 0;
 static _Bool            changed = 0;
 static char             path[PC_PATH] = "";     // "": no file (a hidden run)
 
-static const char * const resolutions[] = {"Sega Saturn", "2 x", "3 x", "4 x"};
+static const char * const resolutions[] = {"1 x", "2 x", "3 x", "4 x"};
 static const char * const drawings[PC_DRAWINGS] = {AUTO, "opengl", "software"};
 static const char * const drawings_shown[PC_DRAWINGS] = {"Automatic", "OpenGL", "Software"};
 static const char * const samples[] = {"Off", "2 x 2", "3 x 3", "4 x 4"};
@@ -106,11 +106,14 @@ static const struct
      "Colors", 1, colors, colors_shown},
     {"image", "draw_distance", &pc_set.draw_distance, NULL, 1, PC_MOST_DISTANCE, AUTO, "1 to 8: so many times farther than on the Sega Saturn",
      "Draw distance", 1, NULL, distances},
+    {"image", "wireframe", NULL, &pc_set.wireframe, 0, 1, "no", "yes: only the sides of the polygons of the 3D, to see how it is made", "Wireframe", 1, NULL, NULL},
     {"image", "full_models", NULL, &pc_set.full_models, 0, 1, AUTO, "yes: the detailed models at any distance", "Detailed models", 1, NULL, NULL},
     {"sound", "volume", &pc_set.volume, NULL, 0, PC_FULL_VOLUME, "100", "0 to 100", "Volume", 5, NULL, NULL},
     {"menu", "language", &pc_set.menu_language, NULL, 0, MENU_LANGUAGES - 1, AUTO, "auto (the computer's), english, french, german, spanish, italian, portuguese, brazilian, japanese, chinese",
-     "Language", 1, menu_languages, menu_languages_shown},
+     "Menu language", 1, menu_languages, menu_languages_shown},
     {"menu", "show_key", NULL, &pc_set.show_key, 0, 1, "yes", "no: the key of the menu isn't shown as the game starts", "Key shown at start", 1, NULL, NULL},
+    {"menu", "pause_away", NULL, &pc_set.pause_away, 0, 1, "yes", "yes: the game waits while another window is in front", "Pause when away", 1, NULL, NULL},
+    {"menu", "effects", NULL, &pc_set.menu_effects, 0, 1, "yes", "no: the menu is flat, without the glass, the lights and what moves", "Menu effects", 1, NULL, NULL},
 };
 #define SETTINGS        (sizeof(settings) / sizeof(settings[0]))
 
@@ -327,15 +330,24 @@ _Bool                   pc_config_set(const char *text)
     return pc_ports_set(text, 0);
 }
 
-/* The makefile's: "NAME=VALUE NAME=VALUE" */
-static void             makers_choices(void)
+/* (not one of these settings) */
+static _Bool            is_of_ports(const char *text)
+{
+    for (size_t k = 0; k < SETTINGS; ++k)
+        if (strncmp(settings[k].name, text, strcspn(text, "=")) == 0 && settings[k].name[strcspn(text, "=")] == 0)
+            return 0;
+    return 1;
+}
+
+/* The makefile's: "NAME=VALUE NAME=VALUE". of_ports: what is plugged in too */
+static void             makers_choices(_Bool of_ports)
 {
     char                one[NAME_ROOM * 2];
 
     for (const char *from = pc_choices; *from != 0; from += strcspn(from, " "), from += strspn(from, " "))
     {
         snprintf(one, sizeof(one), "%.*s", (int)strcspn(from, " "), from);
-        if (!pc_ports_set(one, 1) && !pc_config_set(one))
+        if (!(of_ports ? pc_ports_set(one, 1) : is_of_ports(one)) && !pc_config_set(one))
             fprintf(stderr, "PC: not a setting: %s\n", one);
     }
 }
@@ -345,7 +357,7 @@ void                    pc_config_open(const char *asked, _Bool none)
     char                name[PC_PATH], other[PC_PATH];
     FILE                *f = NULL;
 
-    makers_choices();
+    makers_choices(1);
     if (none && asked == NULL)
         return;
     if (asked != NULL)
@@ -431,30 +443,114 @@ void                    pc_config_change(int k, int step)
     pc_config_put(settings[k].section, settings[k].name, settings[k].names != NULL ? settings[k].names[n] : text);
 }
 
-/* The settings of the picture as the makers of the game chose, all as on the Saturn (which the processor draws), or all at their
-   most. (The full screen and its refresh stay: they aren't of the game. What is locked too) */
-void                    pc_config_image(pc_image all)
+/* What the lower qualities change. What costs little stays as the makers of the game chose. Low: about a tenth of the work */
+typedef struct { const char *name; int value; } lower;
+static const lower      light[] = {
+    {"resolution", 2}, {"antialiasing", 2}, {"light_antialiasing", 1}, {"detailed_textures", 0}, {"fine_2d", 0}, {"smooth_motion", 0}, {"soft_shadows", 0},
+    {"lights", 0}, {"sunlight", 0}, {"air", 0}, {"draw_distance", 2}, {"full_models", 0}, {NULL, 0}
+};
+static const lower      middle[] = {{"resolution", 3}, {"antialiasing", 2}, {"light_antialiasing", 0}, {"air", 0}, {"draw_distance", 3}, {NULL, 0}};
+
+/* -1: as the makers chose */
+static int              lower_value(pc_image all, const char *name)
 {
-    const _Bool         full = pc_set.full_screen;
-    char                text[8];
+    for (const lower *l = all == PC_IMAGE_LIGHT ? light : all == PC_IMAGE_MIDDLE ? middle : NULL; l != NULL && l->name != NULL; ++l)
+        if (strcmp(l->name, name) == 0)
+            return l->value;
+    return -1;
+}
+
+/* (The full screen and its refresh aren't of the game, the wires aren't a quality, what is locked never changes) */
+static _Bool            is_of_image(size_t k)
+{
+    return strcmp(settings[k].section, "image") == 0 && settings[k].yes != &pc_set.full_screen && settings[k].yes != &pc_set.vsync && settings[k].yes != &pc_set.wireframe && !is_locked(k);
+}
+
+/* (a choice between names has no most, a shape neither) */
+static _Bool            has_most(size_t k) { return settings[k].names == NULL && settings[k].yes != &pc_set.wide && settings[k].yes != &pc_set.light_antialiasing; }
+
+static _Bool            is_as_makers(pc_image all, size_t k)
+{
+    return all == PC_IMAGE_DEFAULT || ((all == PC_IMAGE_LIGHT || all == PC_IMAGE_MIDDLE) && lower_value(all, settings[k].name) < 0);
+}
+
+static void             give(size_t k, int value)
+{
+    if (settings[k].yes != NULL)
+        *settings[k].yes = value;
+    else
+        *settings[k].number = value;
+}
+
+static void             set_image(pc_image all)
+{
+    int                 before[SETTINGS];
 
     for (size_t k = 0; k < SETTINGS; ++k)
-        if (strcmp(settings[k].section, "image") == 0 && settings[k].yes != &pc_set.full_screen && settings[k].yes != &pc_set.vsync && !is_locked(k))
-        {
-            const _Bool most = all == PC_IMAGE_MOST && settings[k].names == NULL && settings[k].yes != &pc_set.wide && settings[k].yes != &pc_set.light_antialiasing;     // (a choice between names has no most, a shape neither)
-            const int   value = most ? settings[k].most : settings[k].number == &pc_set.drawing && all == PC_IMAGE_SATURN ? PC_BY_PROCESSOR : settings[k].least;
+        before[k] = settings[k].yes != NULL ? *settings[k].yes : *settings[k].number;
+    for (size_t k = 0; k < SETTINGS; ++k)
+        if (is_of_image(k))
+            give(k, all == PC_IMAGE_MOST && has_most(k) ? settings[k].most : settings[k].number == &pc_set.drawing && all == PC_IMAGE_SATURN ? PC_BY_PROCESSOR : settings[k].least);
+    if (all != PC_IMAGE_SATURN && all != PC_IMAGE_MOST)
+        makers_choices(0);
+    for (size_t k = 0; k < SETTINGS; ++k)
+        if (is_of_image(k) && lower_value(all, settings[k].name) >= 0)
+            give(k, lower_value(all, settings[k].name));
+    for (size_t k = 0; k < SETTINGS; ++k)
+        if (!is_of_image(k))
+            give(k, before[k]);
+}
 
-            if (settings[k].yes != NULL)
-                *settings[k].yes = value;
-            else
-                *settings[k].number = value;
+/* The settings of the picture as the makers of the game chose, all as on the Saturn (which the processor draws), lower, or all at their most */
+void                    pc_config_image(pc_image all)
+{
+    char                text[8];
+
+    set_image(all);
+    for (size_t k = 0; k < SETTINGS; ++k)
+        if (is_of_image(k))
+        {
+            const int   value = settings[k].yes != NULL ? *settings[k].yes : *settings[k].number;
+
             snprintf(text, sizeof(text), "%d", value);
-            pc_config_put("image", settings[k].name, all == PC_IMAGE_DEFAULT ? AUTO : settings[k].yes != NULL ? (value ? "yes" : "no") :
+            pc_config_put("image", settings[k].name, is_as_makers(all, k) ? AUTO : settings[k].yes != NULL ? (value ? "yes" : "no") :
                           settings[k].names != NULL ? settings[k].names[value] : text);
         }
-    if (all == PC_IMAGE_DEFAULT)
-        makers_choices();
-    pc_set.full_screen = full;
+}
+
+/* Which of these the picture is now. PC_IMAGE_OWN: none of them */
+pc_image                pc_config_image_now(void)
+{
+    static const pc_image all[] = {PC_IMAGE_DEFAULT, PC_IMAGE_MOST, PC_IMAGE_MIDDLE, PC_IMAGE_LIGHT};
+    const pc_settings   is = pc_set;
+    pc_image            found = PC_IMAGE_OWN;
+
+    for (size_t i = 0; i < sizeof(all) / sizeof(all[0]) && found == PC_IMAGE_OWN; ++i)
+    {
+        _Bool           same = 1;
+        int             wanted[SETTINGS];
+
+        pc_set = is;
+        set_image(all[i]);
+        for (size_t k = 0; k < SETTINGS; ++k)
+            wanted[k] = settings[k].yes != NULL ? *settings[k].yes : *settings[k].number;
+        pc_set = is;
+        for (size_t k = 0; k < SETTINGS && same; ++k)
+            same = !is_of_image(k) || !has_most(k) || wanted[k] == (settings[k].yes != NULL ? *settings[k].yes : *settings[k].number);
+        found = same ? all[i] : found;
+    }
+    return found;
+}
+
+/* Those that a player knows: the others are in the advanced ones */
+_Bool                   pc_config_is_usual(int k)
+{
+    static const char * const usual[] = {"full_screen", "wide", "vsync", "resolution", "antialiasing", "lights", "soft_shadows", "water", "draw_distance"};
+
+    for (size_t i = 0; i < sizeof(usual) / sizeof(usual[0]); ++i)
+        if (strcmp(settings[k].name, usual[i]) == 0)
+            return 1;
+    return 0;
 }
 
 /* The window, how fine the picture is, the effects, the game's own */
